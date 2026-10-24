@@ -593,6 +593,9 @@ validated and forwarded unchanged through matching and page hydration.
 Browser `search.filters` entries declare `key`, `label`, unique `hashParam`, and
 namespaced `disabledPreferenceKey` (`plugins.<id>.*`). They default checked,
 render beside shared result controls, and persist in preferences and URLs.
+Generated Search URLs omit these text-matching options when the query is blank;
+saved preferences still restore them, and existing explicit URL options still
+override preferences. Nonblank searches and collection URLs retain the options.
 `collection.fetch` also receives a `filters` snapshot in its request object;
 the plugin maps these to its collection API. Native collection filters remain
 hidden, and provider options do not introduce another sort or Meta section.

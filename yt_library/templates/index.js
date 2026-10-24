@@ -1714,7 +1714,7 @@ function searchUrl() {
     }
   }
   for (const plugin of browserSearchPlugins()) {
-    appendPluginSearchFilterParams(params, plugin);
+    if (query) appendPluginSearchFilterParams(params, plugin);
     const videoFacet = browserVideoFacetDefinition(plugin);
     const clipFacet = browserClipFacetDefinition(plugin);
     if (videoFacet) {

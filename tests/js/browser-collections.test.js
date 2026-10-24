@@ -34,6 +34,93 @@ function setup() {
   return {plugin, context};
 }
 
+function setupSearch() {
+  const {plugin, context} = setup();
+  plugin.search = {filters: [
+    {key: 'first', hashParam: 'example-first', disabledPreferenceKey: 'plugins.example.filters.hide_first'},
+    {key: 'second', hashParam: 'example-second', disabledPreferenceKey: 'plugins.example.filters.hide_second'},
+  ]};
+  Object.assign(context, {
+    selected: '__search__', activeSearchPreset: '', activeSearchScope: '',
+    searchPlaylistGroupKey: '', searchChannelGroupKey: '', currentPage: 1,
+    searchPresetDefinition: () => null, activeSearchFields: () => new Set(['titles']),
+    applicableSearchFields: () => ['titles'], searchMetaParamNames: {}, searchOptInMetaFilters: [],
+    browserVideoFacetDefinition: () => null, browserClipFacetDefinition: () => null,
+    searchKindEnabled: () => false, preferredSearchResultsSort: () => 'newest',
+  });
+  load(context, 'appendUrlParams', 'searchUrl');
+  return {plugin, context};
+}
+
+test('blank Search URLs stay clean for every saved provider filter combination', () => {
+  const {plugin, context} = setupSearch();
+  for (const first of [true, false]) for (const second of [true, false]) {
+    context.filterPreferenceEnabled = key => key.endsWith('hide_first') ? !first : !second;
+    for (const query of ['', '   ']) {
+      context.search.value = query;
+      context.applyPluginSearchFilterLocation(plugin);
+      assert.equal(context.searchUrl(), '/search');
+      assert.deepEqual({...context.browserPluginSearchFilters(plugin)}, {first, second});
+      const api = new URLSearchParams();
+      context.appendPluginSearchFilterParams(api, plugin, true);
+      assert.deepEqual(JSON.parse(api.get('plugin_filters_example')), {first, second});
+      // A fresh page restores the same saved choices without URL options.
+      context.pluginSearchFilters.clear();
+      context.applyPluginSearchFilterLocation(plugin, new URLSearchParams());
+      assert.deepEqual({...context.browserPluginSearchFilters(plugin)}, {first, second});
+    }
+    context.search.value = 'needle';
+    assert.equal(context.searchUrl(), `/search?q=needle&example-first=${+first}&example-second=${+second}`);
+    context.search.value = '';
+    assert.equal(context.searchUrl(), '/search');
+  }
+});
+
+test('explicit provider URLs override saved filters and remain shareable with a query', () => {
+  const {plugin, context} = setupSearch();
+  context.filterPreferenceEnabled = key => key.endsWith('hide_second');
+  const explicit = new URLSearchParams('q=needle&example-first=0&example-second=1');
+  context.applyPluginSearchFilterLocation(plugin, explicit);
+  context.search.value = explicit.get('q');
+  assert.equal(context.searchUrl(), `/search?${explicit}`);
+  context.pluginSearchFilters.clear();
+  context.applyPluginSearchFilterLocation(plugin, explicit);
+  assert.deepEqual({...context.browserPluginSearchFilters(plugin)}, {first: false, second: true});
+  // Legacy blank links still parse; URL generation does not change their in-memory selection.
+  context.search.value = '';
+  context.applyPluginSearchFilterLocation(plugin, new URLSearchParams('example-first=0&example-second=1'));
+  assert.equal(context.searchUrl(), '/search');
+  assert.deepEqual({...context.browserPluginSearchFilters(plugin)}, {first: false, second: true});
+  assert.match(context.browserCollectionUrl(plugin), /example-first=0&example-second=1/);
+});
+
+test('rapid global query edits finish at clean Search without resetting provider filters', () => {
+  const {plugin, context} = setupSearch();
+  context.filterPreferenceEnabled = key => key.endsWith('hide_second');
+  context.applyPluginSearchFilterLocation(plugin);
+  const timers = new Map();
+  let serial = 0;
+  let input;
+  let renders = 0;
+  const urls = [];
+  Object.assign(context, {
+    searchInputTimer: null, activeBrowserCollection: () => null, renderGroups: () => {},
+    updateSearchUrl: () => { urls.push(context.searchUrl()); return true; },
+    setTimeout: callback => { timers.set(++serial, callback); return serial; },
+    clearTimeout: id => timers.delete(id), render: () => { renders++; },
+  });
+  context.search.addEventListener = (_, callback) => { input = callback; };
+  const start = source.indexOf("search.addEventListener('input',");
+  vm.runInContext(source.slice(start, source.indexOf("\nhistoryNav?.addEventListener", start)), context);
+  for (const value of ['n', 'ne', 'needle', '']) { context.search.value = value; input(); }
+  assert.equal(timers.size, 1);
+  for (const callback of timers.values()) callback();
+  assert.equal(renders, 1);
+  assert.equal(urls.at(-1), '/search');
+  assert.match(urls.at(-2), /q=needle&example-first=1&example-second=0/);
+  assert.deepEqual({...context.browserPluginSearchFilters(plugin)}, {first: true, second: false});
+});
+
 test('collection deep links restore query, page and sort without applying native search filters', () => {
   const {context} = setup();
   load(context, 'selectionFromLocation');
