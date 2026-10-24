@@ -37,8 +37,8 @@ function setup() {
 function setupSearch() {
   const {plugin, context} = setup();
   plugin.search = {filters: [
-    {key: 'first', hashParam: 'example-first', disabledPreferenceKey: 'plugins.example.filters.hide_first'},
-    {key: 'second', hashParam: 'example-second', disabledPreferenceKey: 'plugins.example.filters.hide_second'},
+    {key: 'first', label: 'First', hashParam: 'example-first', disabledPreferenceKey: 'plugins.example.filters.hide_first'},
+    {key: 'second', label: 'Second', hashParam: 'example-second', disabledPreferenceKey: 'plugins.example.filters.hide_second'},
   ]};
   Object.assign(context, {
     selected: '__search__', activeSearchPreset: '', activeSearchScope: '',
@@ -160,18 +160,26 @@ test('blank collection requests only its provider, independent of disabled globa
   assert.equal(payload.results[0].pluginId, 'example');
 });
 
-test('collection hides filters, avoids checkbox creation and restores controls on leaving', () => {
-  const {context} = setup();
+test('collection shows only its provider sidebar options and restores native controls on leaving', () => {
+  const {context, plugin} = setupSearch();
+  context.selected = '__collection__:example';
+  plugin.search.label = 'Example';
+  context.applyPluginSearchFilterLocation(plugin);
   Object.assign(context, {
     searchFilters: {hidden: false}, searchFilterTree: {hidden: false},
+    collectionSearchFilters: {hidden: true, innerHTML: ''}, escapeHtml: String,
     searchInFields: {querySelectorAll: () => []},
     searchContextKind: () => '', renderedSearchFilterContext: '',
     syncBrowserPluginSearchFieldVisibility: () => {},
   });
-  load(context, 'syncSearchFiltersForSelection', 'appendSearchFilterCategory', 'appendPluginSearchFilters');
+  load(context, 'browserSearchFilterOptionsHtml', 'renderCollectionSearchFilters',
+    'syncSearchFiltersForSelection', 'appendSearchFilterCategory', 'appendPluginSearchFilters');
   context.syncSearchFiltersForSelection();
   assert.equal(context.searchFilters.hidden, true);
   assert.equal(context.searchFilterTree.hidden, true);
+  assert.equal(context.collectionSearchFilters.hidden, false);
+  assert.match(context.collectionSearchFilters.innerHTML, /data-plugin-search-option="example:first"/);
+  assert.doesNotMatch(context.collectionSearchFilters.innerHTML, /data-meta-all-filter|data-search-kind-filter/);
   assert.equal(context.search.placeholder, 'Search example');
   context.appendSearchFilterCategory(null, 'videos', 'Videos', 1);
   context.appendPluginSearchFilters(null);
@@ -179,7 +187,60 @@ test('collection hides filters, avoids checkbox creation and restores controls o
   context.syncSearchFiltersForSelection();
   assert.equal(context.searchFilters.hidden, false);
   assert.equal(context.searchFilterTree.hidden, false);
+  assert.equal(context.collectionSearchFilters.hidden, true);
+  assert.equal(context.collectionSearchFilters.innerHTML, '');
   assert.equal(context.search.placeholder, 'Search everything');
+});
+
+test('provider options render under their facet even while counts are loading or unavailable', () => {
+  const {context, plugin} = setupSearch();
+  plugin.search.label = 'Example';
+  context.filterPreferenceEnabled = key => key.endsWith('hide_second');
+  context.applyPluginSearchFilterLocation(plugin);
+  const groups = [];
+  const presence = {present: true, absent: false};
+  Object.assign(context, {
+    renderedMetaFilterTreeGroups: new Map(), registerMetaFilterTreeGroup: group => groups.push(group),
+    visibleMetaFilterDefinitions: (_visibility, _counts, definitions) => definitions,
+    escapeHtml: String, searchFilterTreeExpanded: new Set(['facet:plugin-example']),
+    browserVideoFilterPlugins: () => [plugin], browserClipFilterPlugins: () => [],
+    browserResultSearchPlugins: () => [], browserVideoFacetDefinition: () => ({}),
+    browserVideoFacetState: () => presence, searchKindEnabled: () => true,
+    searchContextKind: () => '', uploaderCategoryMetaFilterDefinitions: () => [],
+    visibleVideoMetaFilterDefinitions: () => [], completionMetaFilterDefinitions: () => [],
+    hideEmptyFilters: false, partialCompletionMinimumPercent: 1,
+    searchMetaVisibility: {}, parentFilterCheckboxHtml: () => '<input data-presence-parent>',
+    metaFilterChildrenHtml: ({definitions}) => definitions.map(({key}) => `<input data-presence="${key}">`).join(''),
+  });
+  for (const name of ['videoType', 'broadcastStatus', 'video', 'reaction', 'playlistMembership',
+    'aiDisclosure', 'note', 'playlistOwnership', 'playlistAvailability', 'channelSubscription', 'channelStatus']) {
+    context[`${name}MetaFilterDefinitions`] = [];
+  }
+  load(context, 'browserSearchFilterOptionsHtml', 'searchFilterTreeChildrenId',
+    'searchFilterTreeNodeId', 'searchFilterTreeToggleHtml', 'filterCountText', 'searchMetaFiltersHtml');
+  for (const [counts, exact] of [[null, true], [{videoPlugins: {example: {present: 2, absent: 3}}}, true], [null, false]]) {
+    const html = context.searchMetaFiltersHtml(counts, null, null, null, null, null, null, null, null, exact);
+    assert.equal((html.match(/data-plugin-search-option="example:first"/g) || []).length, 1);
+    assert.match(html, /data-search-tree-node="facet:plugin-example"/);
+    assert.match(html, /id="search-filter-tree-facet-plugin-example"[^>]*data-search-tree-children\s*>/);
+    assert.match(html, /data-plugin-search-option="example:first"\s+checked/);
+    assert.doesNotMatch(html, /data-plugin-search-option="example:second"\s+checked/);
+    assert.match(html, /class="meta-filter"/);
+    if (counts) assert.ok(html.indexOf('data-presence="present"') < html.indexOf('data-plugin-search-option'));
+  }
+  assert.deepEqual(groups.find(group => group.groupName === 'search-plugin-example').visibility, presence);
+  assert.deepEqual({...context.browserPluginSearchFilters(plugin)}, {first: true, second: false});
+  context.browserVideoFilterPlugins = () => [];
+  assert.doesNotMatch(context.searchMetaFiltersHtml(), /data-plugin-search-option/);
+});
+
+test('search toolbar never duplicates provider options and sidebar changes use the shared handler', () => {
+  const render = source.slice(source.indexOf('async function renderCurrentView()'), source.indexOf('function externalLinkSvg()'));
+  assert.doesNotMatch(render, /browserSearchFilterOptionsHtml/);
+  assert.match(source, /searchFilterRegion\.addEventListener\('change', handleMetaChange\)/);
+  const html = fs.readFileSync(path.join(process.cwd(), 'yt_library/templates/index.html'), 'utf8');
+  assert.match(html, /<aside>[\s\S]*id="collection-search-filters"[\s\S]*<\/aside>/);
+  assert.doesNotMatch(html.slice(html.indexOf('<main>')), /id="collection-search-filters"/);
 });
 
 test('rapid collection input debounces locally and never activates global search', () => {

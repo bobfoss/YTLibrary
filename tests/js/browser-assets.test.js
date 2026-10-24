@@ -1046,7 +1046,7 @@ test('search filter bootstrap defers leaves until facet counts arrive', () => {
 
   assert.match(indexSource, /const countsReady = !countsAreExact \|\| \(counts !== null && counts !== undefined\)/);
   assert.match(indexSource, /\$\{countsReady \? metaFilterChildrenHtml\(\{/);
-  assert.match(indexSource, /\$\{expanded && countsReady \? '' : 'hidden'\}/);
+  assert.match(indexSource, /\$\{expanded && \(countsReady \|\| optionsHtml\) \? '' : 'hidden'\}/);
   assert.match(indexSource, /const countsPending = metaCounts === null \|\| metaCounts === undefined/);
   assert.match(indexSource, /syncMetaFilterGroup\(`search-\$\{key\}`, countsPending\)/);
   assert.match(indexSource, /syncSearchKindFilter\(kind, true, countsPending\)/);
@@ -1345,7 +1345,7 @@ test('search filter tree folds facets and persists disclosure state', () => {
   assert.match(indexSource, /function parentFilterCheckboxHtml[\s\S]*M2\.75 6\.5h7\.5M6\.5 2\.75v7\.5/);
   assert.match(indexSource, /defaultSearchFilterTreeExpanded = \[[\s\S]*'kind:videos'[\s\S]*'kind:playlists'[\s\S]*'kind:channels'/);
   assert.match(indexSource, /data-search-tree-toggle="\$\{escapeHtml\(nodeId\)\}"/);
-  assert.match(indexSource, /class="search-meta-facet-children"[\s\S]*\$\{expanded && countsReady \? '' : 'hidden'\}[\s\S]*class="search-tree-toggle-spacer"[\s\S]*class="search-meta-controls"/);
+  assert.match(indexSource, /class="search-meta-facet-children"[\s\S]*\$\{expanded && \(countsReady \|\| optionsHtml\) \? '' : 'hidden'\}[\s\S]*class="search-tree-toggle-spacer"[\s\S]*class="search-meta-controls"/);
   assert.match(indexSource, /\/api\/settings\/search-filter-tree/);
 });
 

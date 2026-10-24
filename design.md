@@ -592,7 +592,10 @@ The HTTP parameter `plugin_filters_<plugin-id>` is a JSON boolean mapping,
 validated and forwarded unchanged through matching and page hydration.
 Browser `search.filters` entries declare `key`, `label`, unique `hashParam`, and
 namespaced `disabledPreferenceKey` (`plugins.<id>.*`). They default checked,
-render beside shared result controls, and persist in preferences and URLs.
+render inside their plugin's sidebar facet, and persist in preferences and URLs.
+Collection pages show only their provider's options in a labeled sidebar group;
+native filters remain hidden. Option choices stay separate from presence-facet
+parent toggles and remain available while counts load or search is unavailable.
 Generated Search URLs omit these text-matching options when the query is blank;
 saved preferences still restore them, and existing explicit URL options still
 override preferences. Nonblank searches and collection URLs retain the options.

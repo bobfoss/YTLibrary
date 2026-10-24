@@ -102,21 +102,23 @@ function appendPluginSearchFilterParams(params, plugin, api = false) {
   }
 }
 
-function browserSearchFilterOptionsHtml(collection = null) {
-  const plugins = collection ? [collection] : browserSearchPlugins().filter(plugin => (
-    browserPluginSearchFieldEnabled(plugin) && searchKindEnabled('videos')
-  ));
-  return plugins.map(plugin => {
-    const options = plugin.search?.filters || [];
-    if (!options.length) return '';
-    const filters = browserPluginSearchFilters(plugin);
-    return `<div class="filters" aria-label="${escapeHtml(plugin.search.label)} filters">
-      <span>${escapeHtml(plugin.search.label)}:</span>
-      ${options.map(option => `<label class="filter"><input type="checkbox"
-        data-plugin-search-option="${escapeHtml(plugin.id)}:${escapeHtml(option.key)}"
-        ${filters[option.key] ? 'checked' : ''}> ${escapeHtml(option.label)}</label>`).join('')}
-    </div>`;
-  }).join('');
+function browserSearchFilterOptionsHtml(plugin) {
+  const options = plugin.search?.filters || [];
+  if (!options.length) return '';
+  const filters = browserPluginSearchFilters(plugin);
+  return `<div class="search-meta-controls" role="group" aria-label="${escapeHtml(plugin.search.label)} options">
+    ${options.map(option => `<label class="meta-filter"><input type="checkbox"
+      data-plugin-search-option="${escapeHtml(plugin.id)}:${escapeHtml(option.key)}"
+      ${filters[option.key] ? 'checked' : ''}> <span>${escapeHtml(option.label)}</span></label>`).join('')}
+  </div>`;
+}
+
+function renderCollectionSearchFilters(collection) {
+  const options = collection ? browserSearchFilterOptionsHtml(collection) : '';
+  collectionSearchFilters.hidden = !options;
+  collectionSearchFilters.innerHTML = options
+    ? `<div class="filter-title">${escapeHtml(collection.search.label)}</div>${options}`
+    : '';
 }
 
 function browserSearchFieldDefinition(plugin) {
@@ -821,6 +823,7 @@ const searchInFields = document.getElementById('search-in-fields');
 const refresh = document.getElementById('refresh');
 const groupsEl = document.getElementById('groups');
 const searchFilterTree = document.getElementById('search-for-filters');
+const collectionSearchFilters = document.getElementById('collection-search-filters');
 const searchFilterRegion = groupsEl.parentElement;
 const searchFields = [...document.querySelectorAll('.search-field')];
 
@@ -4122,6 +4125,7 @@ function searchMetaFiltersHtml(
     filterAttribute = 'search-meta-filter',
     filterValuePrefix = `${key}:`,
     childFacets = {},
+    optionsHtml = '',
   }) => {
     registerMetaFilterTreeGroup({
       groupName,
@@ -4135,7 +4139,7 @@ function searchMetaFiltersHtml(
       searchKindEnabled(kind) && countsAreExact ? counts : null,
       definitions,
     );
-    if (!visibleDefinitions.length) return '';
+    if (!visibleDefinitions.length && !optionsHtml) return '';
     const nodeId = searchFilterTreeNodeId('facet', key);
     const expanded = searchFilterTreeExpanded.has(nodeId);
     return `
@@ -4149,7 +4153,7 @@ function searchMetaFiltersHtml(
           id="${escapeHtml(searchFilterTreeChildrenId(nodeId))}"
           class="search-meta-facet-children"
           data-search-tree-children
-          ${expanded && countsReady ? '' : 'hidden'}
+          ${expanded && (countsReady || optionsHtml) ? '' : 'hidden'}
         >
           <span class="search-tree-toggle-spacer" aria-hidden="true"></span>
           <div class="search-meta-controls">
@@ -4163,6 +4167,7 @@ function searchMetaFiltersHtml(
               childFacets,
               treePath: [key],
             }) : ''}
+            ${optionsHtml}
           </div>
         </div>
       </div>
@@ -4183,6 +4188,7 @@ function searchMetaFiltersHtml(
       ],
       allLabel: plugin.search.label || plugin.id,
       kind: 'videos',
+      optionsHtml: browserSearchFilterOptionsHtml(plugin),
     });
   };
   const pluginClipFacetHtml = plugin => {
@@ -4200,6 +4206,7 @@ function searchMetaFiltersHtml(
       ],
       allLabel: plugin.search.label || plugin.id,
       kind: 'clips',
+      optionsHtml: browserVideoFacetDefinition(plugin) ? '' : browserSearchFilterOptionsHtml(plugin),
     });
   };
   const kindHtml = (titleText, kind, count, facetsHtml) => {
@@ -4270,7 +4277,7 @@ function searchMetaFiltersHtml(
       plugin.id,
       resultCounts?.plugins?.[plugin.id]
         ?? Number(plugin.search.catalogCount?.(browserPluginStatus(plugin.id)) || 0),
-      '',
+      browserSearchFilterOptionsHtml(plugin),
     )),
   ].filter(Boolean).join('');
 }
@@ -4381,6 +4388,7 @@ function toggleSearchFilterTreeNode(nodeId) {
 
 function syncSearchFiltersForSelection() {
   const collection = activeBrowserCollection();
+  renderCollectionSearchFilters(collection);
   if (collection) {
     searchFilters.hidden = true;
     searchFilterTree.hidden = true;
@@ -6832,7 +6840,7 @@ async function renderCurrentView() {
       showSearchProgress({ preserveContent: true });
     } else {
       title.textContent = '';
-      meta.innerHTML = browserSearchFilterOptionsHtml(collection);
+      meta.textContent = '';
       if (!collection) renderSearchMetaFilters();
       showSearchProgress();
       await new Promise(resolve => requestAnimationFrame(resolve));
@@ -6850,7 +6858,7 @@ async function renderCurrentView() {
       meta.innerHTML = rightPanelListMetaHtml('Results unavailable', {
         showLayout: true,
         sortHtml: searchResultsSortHtml({}, collection?.collection.sorts),
-      }) + browserSearchFilterOptionsHtml(collection);
+      });
       if (!collection) renderSearchMetaFilters({ ...renderedSearchFilterPayload, countsAreExact: false });
       grid.replaceChildren();
       renderPager({ total: 0 });
@@ -6890,7 +6898,7 @@ async function renderCurrentView() {
     meta.innerHTML = rightPanelListMetaHtml(totalLabel, {
       showLayout: true,
       sortHtml: searchResultsSortHtml(payload.counts?.plugins, collection?.collection.sorts),
-    }) + browserSearchFilterOptionsHtml(collection);
+    });
     appendPluginSearchWarnings(meta, pluginErrors);
     if (!collection) renderSearchMetaFilters(payload);
     const pageInfo = remotePageInfo(total, rows.length, remoteLimit);

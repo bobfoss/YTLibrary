@@ -103,7 +103,8 @@ test('incomplete filter counts use unknown markers without dropping the selected
 test('fatal search removes stale cards and pager but keeps author and sort controls', () => {
   const start = source.indexOf('payload = await fetchOmniSearch(query);');
   const failure = source.slice(start, source.indexOf("if (!payload.resultsIncomplete", start));
-  assert.match(failure, /browserSearchFilterOptionsHtml\(collection\)/);
+  assert.match(failure, /renderSearchMetaFilters\(\{ \.\.\.renderedSearchFilterPayload, countsAreExact: false \}\)/);
+  assert.doesNotMatch(failure, /browserSearchFilterOptionsHtml/);
   assert.match(failure, /searchResultsSortHtml/);
   assert.match(failure, /grid.replaceChildren\(\)/);
   assert.match(failure, /renderPager\(\{ total: 0 \}\)/);
@@ -118,8 +119,8 @@ test('fatal-search recovery UI runs with unavailable plugin counts', async () =>
     title: {}, meta: {}, empty: {}, grid: {replaceChildren() { this.cleared = true; }},
     rightPanelListMetaHtml: text => text,
     searchResultsSortHtml: counts => { assert.ok(counts && typeof counts === 'object'); return 'Sort'; },
-    browserSearchFilterOptionsHtml: () => 'Author controls',
-    renderSearchMetaFilters: () => {}, renderedSearchFilterPayload: {},
+    renderSearchMetaFilters: payload => { context.sidebarCountsAreExact = payload.countsAreExact; },
+    renderedSearchFilterPayload: {},
     renderPager: info => { assert.equal(info.total, 0); },
   });
   const start = source.lastIndexOf('    let payload;', source.indexOf('payload = await fetchOmniSearch(query);'));
@@ -128,5 +129,5 @@ test('fatal-search recovery UI runs with unavailable plugin counts', async () =>
   assert.equal(context.title.textContent, 'Search unavailable');
   assert.equal(context.empty.textContent, 'Selected filter cannot be applied');
   assert.equal(context.grid.cleared, true);
-  assert.match(context.meta.innerHTML, /Author controls/);
+  assert.equal(context.sidebarCountsAreExact, false);
 });
