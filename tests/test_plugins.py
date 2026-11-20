@@ -1093,6 +1093,23 @@ class PluginManagerTests(unittest.TestCase):
             self.assertTrue(plugin.planned_params["manual"])
             self.assertEqual(queue_log["subject_id"], "abcdefghijk")
 
+            conn = core.connect(db_path)
+            try:
+                with conn:
+                    for _ in range(2):
+                        repeated = manager.enqueue_process(
+                            conn, "subtitles", "fetch",
+                            {"hook": "video_scan", "video_id": ["abcdefghijk"]},
+                            manual=False,
+                        )
+                        self.assertEqual(repeated["inserted"], 0)
+                        self.assertEqual(repeated["alreadyQueued"], 1)
+                        self.assertEqual(core.worker_queue_count(conn), 1)
+                        self.assertFalse(plugin.planned_params["manual"])
+                        self.assertEqual(plugin.planned_params["hook"], "video_scan")
+            finally:
+                conn.close()
+
             worker = PluginTaskWorker()
             self.assertTrue(worker.start(db_path, manager, row)["started"])
             deadline = time.monotonic() + 5
