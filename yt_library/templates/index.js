@@ -7374,7 +7374,7 @@ function playlistVideoCardFor(video, options = {}) {
 function searchVideoCardFor(video, options = {}) {
   return playlistVideoCardFor(video, {
     ...options,
-    resultKind: options.resultKind || 'Video',
+    resultKind: options.resultKind || video.history_provider?.label || 'Video',
     latestWatchDateHtml: options.latestWatchDateHtml === undefined
       ? latestWatchDateHtml(video)
       : options.latestWatchDateHtml,

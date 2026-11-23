@@ -81,7 +81,8 @@ class PluginSearchBoundaryTests(unittest.TestCase):
     def setUp(self) -> None:
         self.plugin = Mock()
         self.manager = object.__new__(PluginManager)
-        self.manager._records = {"example": SimpleNamespace(instance=self.plugin)}
+        self.manager._records = {"example": SimpleNamespace(instance=self.plugin, state="loaded")}
+        self.plugin.history_occurrences.return_value = []
         self.descriptor = {"id": "one", "video_id": "abcdefghijk", "title": "Title",
                            "newest_at": "2026-01-01T02:00:00+02:00", "oldest_at": None, "like_count": 0}
 

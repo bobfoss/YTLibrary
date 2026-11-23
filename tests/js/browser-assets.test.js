@@ -1878,6 +1878,15 @@ test('video-card helpers escape markup and clamp watch progress', () => {
 });
 
 
+test('Search cards use the exclusive history provider label and retain explicit overrides', () => {
+  const context = {playlistVideoCardFor: (video, options) => options, latestWatchDateHtml: () => ''};
+  vm.createContext(context);
+  vm.runInContext(namedFunctionSource(source('index.js'), 'searchVideoCardFor'), context);
+  assert.equal(context.searchVideoCardFor({history_provider: {label: 'Music'}}).resultKind, 'Music');
+  assert.equal(context.searchVideoCardFor({}).resultKind, 'Video');
+  assert.equal(context.searchVideoCardFor({history_provider: {label: 'Music'}}, {resultKind: 'Custom'}).resultKind, 'Custom');
+});
+
 test('History labels provider listens and keeps undated feed groups explicit', () => {
   const indexSource = source('index.js');
   const context = {window: {YTLibraryTime: {format: value => `local:${value}`}}};

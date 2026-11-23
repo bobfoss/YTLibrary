@@ -1705,6 +1705,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
                     conn,
                     query,
                     plugin_result_descriptors=search_cards["descriptors"],
+                    plugin_history_events=self.plugin_manager.history_occurrences()["events"],
                     search_fields=search_fields,
                     result_kinds=query_set_param(params, "kinds"),
                     playlist_group_key=playlist_group_key,

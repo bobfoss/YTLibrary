@@ -5,9 +5,9 @@ import urllib.parse
 from unittest.mock import Mock
 from yt_library import server
 
-from yt_library.history_projection import normalize_events
+from yt_library.history_projection import exclusive_history_providers, normalize_events
 from yt_library.plugins import PluginManager
-from yt_library.queries import history_activity_data, history_search_data
+from yt_library.queries import history_activity_data, history_search_data, omni_search_data
 from tests.support import migrated_connection
 from tests.test_plugins import FakeEntryPoint, FakePlugin
 
@@ -134,6 +134,61 @@ class HistoryProjectionTests(unittest.TestCase):
                 normalize_events('music', [row])
         with self.assertRaises(ValueError):
             normalize_events('music', [self.event('same'), self.event('same')])
+
+    def test_search_labels_exclusive_provider_history_using_shared_matching(self):
+        self.conn.execute("DELETE FROM history_events WHERE event_id<>'existing'")
+        data = omni_search_data(self.conn, 'Canonical', plugin_history_events=self.events)
+        item = data['results'][0]['item']
+        self.assertEqual(item['history_provider'], {'id': 'music', 'label': 'Music'})
+        self.assertEqual(item['video_id'], 'abcdefghijk')
+        self.assertEqual(item['watch_count'], 1)
+        self.assertEqual(self.search()['watch'][1]['provider_label'], 'Music')
+        self.assertNotIn('history_provider', omni_search_data(self.conn, 'Canonical')['results'][0]['item'])
+
+    def test_search_keeps_native_label_for_mixed_or_unmatched_occurrences(self):
+        def provider():
+            return omni_search_data(self.conn, '', plugin_history_events=self.events)['results'][0]['item'].get('history_provider')
+        self.assertIsNone(provider())
+        self.conn.execute("DELETE FROM history_events WHERE event_id='later'")
+        self.assertIsNone(provider())  # Date-only native watch cannot be assumed to be a listen.
+        self.conn.execute("DELETE FROM history_events WHERE event_id='date-only'")
+        self.conn.execute("INSERT INTO history_events(event_id,video_id,watched_at,time_precision) VALUES ('repeat','abcdefghijk','2026-11-23T01:00:00Z','exact')")
+        self.assertIsNone(provider())  # One listen matches only one native occurrence.
+        self.events += normalize_events('music', [self.event('repeat', '2026-11-23T01:00:00Z')])
+        self.assertEqual(provider()['label'], 'Music')
+
+    def test_search_provider_label_reserves_activity_identity_and_handles_feed_only(self):
+        self.conn.execute("DELETE FROM history_events WHERE event_id='date-only'")
+        self.conn.execute("INSERT INTO my_activity_watch_events(event_id,video_id,watched_at) VALUES ('shared','abcdefghijk','2026-11-23T01:00:00Z')")
+        self.conn.execute("UPDATE history_events SET my_activity_event_id='shared' WHERE event_id='existing'")
+        events = normalize_events('music', [self.event('time', '2026-11-23T03:00:00Z'),
+            self.event('identity', '2026-11-23T03:00:00Z', activity_id='shared')])
+        item = omni_search_data(self.conn, '', plugin_history_events=events)['results'][0]['item']
+        self.assertEqual(item['history_provider']['label'], 'Music')
+        self.conn.execute('DELETE FROM history_events')
+        events = normalize_events('music', [self.event('feed', played_label='Last week')])
+        item = omni_search_data(self.conn, '', plugin_history_events=events)['results'][0]['item']
+        self.assertEqual(item['history_provider']['label'], 'Music')
+        self.assertEqual(item['watch_count'], 0)
+        events += normalize_events('other', [self.event('other', label='Other')])
+        self.assertNotIn('history_provider', omni_search_data(self.conn, '', plugin_history_events=events)['results'][0]['item'])
+        unidentified = normalize_events('music', [self.event('unavailable', video_id='')])
+        self.assertEqual(exclusive_history_providers(self.conn, [''], unidentified), {})
+
+    def test_search_route_passes_enabled_history_providers(self):
+        self.conn.execute("DELETE FROM history_events WHERE event_id<>'existing'")
+        self.conn.commit()
+        plugin = FakePlugin()
+        plugin.history_occurrences = lambda: [self.event('same', '2026-11-23T01:00:00Z')]
+        handler = object.__new__(server.LibraryHandler)
+        handler.db_path = Path(self.temp.name) / 'test.sqlite3'
+        handler.config_data = {}
+        handler.plugin_manager = PluginManager({'plugins': {'subtitles': {'enabled': True}}},
+            entry_points=[FakeEntryPoint(lambda: plugin)])
+        handler.send_json = Mock()
+        handler._handle_library_get(urllib.parse.urlparse('/api/search?q=Canonical'))
+        item = handler.send_json.call_args.args[0]['results'][0]['item']
+        self.assertEqual(item['history_provider'], {'id': 'subtitles', 'label': 'Music'})
 
     def test_http_list_and_activity_share_projection_and_surface_errors(self):
         self.conn.commit()

@@ -3054,6 +3054,7 @@ def omni_search_data(
     offset: int = 0,
     display_timezone: str = "UTC",
     plugin_result_descriptors: Sequence[Mapping[str, Any]] = (),
+    plugin_history_events: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     query = query.strip()
     if query and plugin_result_descriptors:
@@ -3995,6 +3996,16 @@ def omni_search_data(
             }
     _hydrate_omni_videos(conn, page)
     _add_omni_video_links(conn, page)
+    if plugin_history_events:
+        from .history_projection import exclusive_history_providers
+
+        videos = [row["item"] for row in page if row["kind"] == "video"]
+        providers = exclusive_history_providers(
+            conn, (item.get("video_id", "") for item in videos), plugin_history_events,
+        )
+        for item in videos:
+            if provider := providers.get(item.get("video_id")):
+                item["history_provider"] = provider
     counts = {
         "videos": int(video_sql_data["filtered_total"] or 0)
         + len(supplemental_video_results),

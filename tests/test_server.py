@@ -622,6 +622,7 @@ class AdminServerTests(unittest.TestCase):
         handler.db_path = Path("library.sqlite3")
         handler.config_data = {}
         handler.plugin_manager = Mock()
+        handler.plugin_manager.history_occurrences.return_value = {"events": [], "errors": []}
         handler.plugin_manager.filter_videos.return_value = (
             frozenset({"available", "unavailable"}),
             frozenset({"unavailable"}),
@@ -685,6 +686,7 @@ class AdminServerTests(unittest.TestCase):
         handler.db_path = Path("library.sqlite3")
         handler.config_data = {}
         handler.plugin_manager = Mock()
+        handler.plugin_manager.history_occurrences.return_value = {"events": [], "errors": []}
         handler.plugin_manager.filter_clips.return_value = (
             frozenset({"clip-match"}),
             frozenset({"clip-match"}),
@@ -736,6 +738,7 @@ class AdminServerTests(unittest.TestCase):
         handler.db_path = Path("library.sqlite3")
         handler.config_data = {}
         handler.plugin_manager = Mock()
+        handler.plugin_manager.history_occurrences.return_value = {"events": [], "errors": []}
         handler.plugin_manager.playlist_ids_for_group.return_value = frozenset(
             {"PLparent", "PLchild"}
         )
@@ -778,6 +781,7 @@ class AdminServerTests(unittest.TestCase):
         handler.db_path = Path("library.sqlite3")
         handler.config_data = {}
         handler.plugin_manager = Mock()
+        handler.plugin_manager.history_occurrences.return_value = {"events": [], "errors": []}
         handler.plugin_manager.channel_ids_for_group.return_value = frozenset(
             {"UCparent", "UCchild"}
         )
@@ -820,6 +824,7 @@ class AdminServerTests(unittest.TestCase):
         handler.db_path = Path("library.sqlite3")
         handler.config_data = {}
         handler.plugin_manager = Mock()
+        handler.plugin_manager.history_occurrences.return_value = {"events": [], "errors": []}
         handler.send_json = Mock()
         connection = Mock()
         payload = {"results": [], "total": 0}
@@ -861,6 +866,7 @@ class AdminServerTests(unittest.TestCase):
         handler.db_path = Path("library.sqlite3")
         handler.config_data = {}
         handler.plugin_manager = Mock()
+        handler.plugin_manager.history_occurrences.return_value = {"events": [], "errors": []}
         handler.plugin_manager.filter_videos.return_value = (
             frozenset({"matching", "other"}),
             frozenset({"matching"}),
@@ -906,6 +912,7 @@ class AdminServerTests(unittest.TestCase):
         handler.db_path = Path("library.sqlite3")
         handler.config_data = {}
         handler.plugin_manager = Mock()
+        handler.plugin_manager.history_occurrences.return_value = {"events": [], "errors": []}
         video_ids = frozenset({"with-plugin-data"})
         handler.plugin_manager.filter_videos.return_value = (video_ids, frozenset())
         handler.send_json = Mock()
@@ -941,6 +948,7 @@ class AdminServerTests(unittest.TestCase):
         handler.db_path = Path("library.sqlite3")
         handler.config_data = {}
         handler.plugin_manager = Mock()
+        handler.plugin_manager.history_occurrences.return_value = {"events": [], "errors": []}
         video_ids = frozenset({"with-plugin-data"})
         handler.plugin_manager.filter_videos.return_value = (video_ids, frozenset())
         handler.send_json = Mock()

@@ -289,6 +289,10 @@ facts, transient PIDs, or other runtime-only data here.
   Grouped plugin options reuse the core collapsible facet renderer, child controls,
   group selection state and persisted expansion keys on both pages.
   Music keeps its history storage separate and requires no core schema changes.
+  Search labels canonical cards from their exclusive history provider, using
+  the same one-to-one activity-ID/exact-time matching as History. YTM-only
+  listens show Music; unmatched native watches keep Video. Provider labels
+  enrich the selected page without changing canonical identity or facet counts.
 
 ## Service, Configuration, And Queue
 

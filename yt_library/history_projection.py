@@ -46,6 +46,65 @@ def normalize_events(plugin_id: str, events: Iterable[Mapping[str, Any]]) -> lis
     return result
 
 
+def _match_history_events(
+    conn: sqlite3.Connection, events: list[dict[str, Any]],
+) -> tuple[dict[str, str], dict[str, set[str]]]:
+    """Reserve identity matches before matching remaining occurrences by exact time."""
+    by_activity: dict[tuple[str, str], list[str]] = defaultdict(list)
+    by_time: dict[tuple[str, str], list[str]] = defaultdict(list)
+    core_ids: dict[str, set[str]] = defaultdict(set)
+    ids = sorted({row["video_id"] for row in events if row["video_id"]})
+    for start in range(0, len(ids), 500):
+        batch = ids[start:start + 500]
+        for row in conn.execute(f"""SELECT event_id, video_id, watched_at, my_activity_event_id
+                FROM main.history_events WHERE video_id IN ({','.join('?' for _ in batch)}) ORDER BY event_id""", batch):
+            core_ids[row["video_id"]].add(row["event_id"])
+            if row["my_activity_event_id"]:
+                by_activity[(row["video_id"], row["my_activity_event_id"])].append(row["event_id"])
+            if row["watched_at"]:
+                by_time[(row["video_id"], exact_time(row["watched_at"]))].append(row["event_id"])
+    used = set()
+    matches = {}
+    # Reserve identity matches before timestamp matches can consume them.
+    for row in events:
+        candidates = by_activity.get((row["video_id"], row["activity_id"]), [])
+        match = next((value for value in candidates if value not in used), None)
+        if match:
+            matches[row["event_id"]] = match
+            used.add(match)
+    for row in events:
+        match = matches.get(row["event_id"])
+        if not match and row["watched_at"]:
+            candidates = by_time.get((row["video_id"], row["watched_at"]), [])
+            match = next((value for value in candidates if value not in used), None)
+            if match:
+                used.add(match)
+                matches[row["event_id"]] = match
+    return matches, core_ids
+
+
+def exclusive_history_providers(
+    conn: sqlite3.Connection, video_ids: Iterable[str], events: list[dict[str, Any]],
+) -> dict[str, dict[str, str]]:
+    """Label a video only when all known occurrences belong to one provider."""
+    selected_ids = {video_id for video_id in video_ids if video_id}
+    selected_events = [row for row in events if row["video_id"] in selected_ids]
+    matches, core_ids = _match_history_events(conn, selected_events)
+    providers: dict[str, set[tuple[str, str]]] = defaultdict(set)
+    for row in selected_events:
+        video_id = row["video_id"]
+        providers[video_id].add((row["plugin_id"], row["label"]))
+        if match := matches.get(row["event_id"]):
+            core_ids[video_id].discard(match)
+    result = {}
+    for video_id, identities in providers.items():
+        if not core_ids[video_id] and len(identities) == 1:
+            plugin_id, label = next(iter(identities))
+            if label:
+                result[video_id] = {"id": plugin_id, "label": label}
+    return result
+
+
 def prepare_history(conn: sqlite3.Connection, events: list[dict[str, Any]], display_timezone: str) -> None:
     """Overlay occurrences without persisting plugin data or changing canonical rows.
 
@@ -61,34 +120,10 @@ def prepare_history(conn: sqlite3.Connection, events: list[dict[str, Any]], disp
         event_id TEXT PRIMARY KEY, core_event_id TEXT UNIQUE, plugin_id TEXT, video_id TEXT,
         watched_at TEXT, watch_date TEXT, ordinal INTEGER, title TEXT, channel TEXT,
         duration TEXT, thumbnail_url TEXT, url TEXT, played_label TEXT, label TEXT, action TEXT)""")
-    by_activity: dict[tuple[str, str], list[str]] = defaultdict(list)
-    by_time: dict[tuple[str, str], list[str]] = defaultdict(list)
-    ids = sorted({row["video_id"] for row in events if row["video_id"]})
-    for start in range(0, len(ids), 500):
-        batch = ids[start:start + 500]
-        for row in conn.execute(f"""SELECT event_id, video_id, watched_at, my_activity_event_id
-                FROM main.history_events WHERE video_id IN ({','.join('?' for _ in batch)}) ORDER BY event_id""", batch):
-            if row["my_activity_event_id"]:
-                by_activity[(row["video_id"], row["my_activity_event_id"])].append(row["event_id"])
-            if row["watched_at"]:
-                by_time[(row["video_id"], exact_time(row["watched_at"]))].append(row["event_id"])
-    used = set()
-    matches = {}
-    # Reserve identity matches before timestamp matches can consume them.
-    for row in events:
-        candidates = by_activity.get((row["video_id"], row["activity_id"]), [])
-        match = next((value for value in candidates if value not in used), None)
-        if match:
-            matches[row["event_id"]] = match
-            used.add(match)
+    matches, _ = _match_history_events(conn, events)
     zone = ZoneInfo(display_timezone)
     for row in events:
         match = matches.get(row["event_id"])
-        if not match and row["watched_at"]:
-            candidates = by_time.get((row["video_id"], row["watched_at"]), [])
-            match = next((value for value in candidates if value not in used), None)
-            if match:
-                used.add(match)
         date = row["watch_date"]
         if row["watched_at"]:
             date = datetime.fromisoformat(row["watched_at"].replace("Z", "+00:00")).astimezone(zone).date().isoformat()
