@@ -125,6 +125,16 @@ class CookieFileTests(unittest.TestCase):
                     core.cookie_auth_statuses(conn)["google"]["status"],
                     "unknown",
                 )
+                logs = conn.execute("SELECT created_at, level, message FROM metadata_worker_log").fetchall()
+                self.assertEqual(len(logs), 1)
+                self.assertTrue(logs[0]["created_at"].endswith("Z"))
+                self.assertEqual(logs[0]["level"], "queue info")
+                self.assertEqual(
+                    logs[0]["message"],
+                    "Google My Activity cookies updated via Admin upload; "
+                    "authentication will be checked on the next request.",
+                )
+                self.assertNotIn("secret-value", repr([dict(row) for row in logs]))
             finally:
                 conn.close()
 
@@ -177,6 +187,7 @@ class CookieFileTests(unittest.TestCase):
                     core.cookie_auth_statuses(conn)["google"]["status"],
                     "valid",
                 )
+                self.assertEqual(conn.execute("SELECT COUNT(*) FROM metadata_worker_log").fetchone()[0], 0)
             finally:
                 conn.close()
 

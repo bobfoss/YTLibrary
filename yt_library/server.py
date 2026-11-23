@@ -1880,6 +1880,12 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             try:
                 with conn:
                     clear_cookie_auth_status(conn, kind)
+                    log_worker_queue_event(
+                        conn,
+                        "info",
+                        f"{cookie_config.label} cookies updated via Admin upload; "
+                        "authentication will be checked on the next request.",
+                    )
             finally:
                 conn.close()
             self.send_json({"ok": True, "kind": kind, "status": status})
