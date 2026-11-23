@@ -76,6 +76,7 @@ const pluginSearchVisibility = new Map();
 const pluginVideoFacetVisibility = new Map();
 const pluginClipFacetVisibility = new Map();
 const pluginSearchFilters = new Map();
+const collectionFilterCounts = new Map();
 
 function browserPluginSearchFilters(plugin) {
   return pluginSearchFilters.get(plugin.id) || {};
@@ -102,23 +103,32 @@ function appendPluginSearchFilterParams(params, plugin, api = false) {
   }
 }
 
-function browserSearchFilterOptionsHtml(plugin) {
+function browserSearchFilterOptionsHtml(plugin, counts = null) {
   const options = plugin.search?.filters || [];
   if (!options.length) return '';
   const filters = browserPluginSearchFilters(plugin);
-  return `<div class="search-meta-controls" role="group" aria-label="${escapeHtml(plugin.search.label)} options">
-    ${options.map(option => `<label class="meta-filter"><input type="checkbox"
-      data-plugin-search-option="${escapeHtml(plugin.id)}:${escapeHtml(option.key)}"
-      ${filters[option.key] ? 'checked' : ''}> <span>${escapeHtml(option.label)}</span></label>`).join('')}
-  </div>`;
+  const groups = new Map();
+  for (const option of options) {
+    const group = option.group || '';
+    if (!groups.has(group)) groups.set(group, []);
+    groups.get(group).push(option);
+  }
+  return [...groups].map(([group, entries]) => `
+    ${group ? `<div class="filter-title">${escapeHtml(group)}</div>` : ''}
+    <div class="search-meta-controls" role="group" aria-label="${escapeHtml(group || plugin.search.label + ' options')}">
+      ${entries.map(option => `<label class="meta-filter"><input type="checkbox"
+        data-plugin-search-option="${escapeHtml(plugin.id)}:${escapeHtml(option.key)}"
+        ${filters[option.key] ? 'checked' : ''}> <span>${escapeHtml(option.label)}</span>${counts && Number.isFinite(counts[option.key])
+          ? ` <span class="meta-filter-count">${counts[option.key].toLocaleString()}</span>` : ''}</label>`).join('')}
+    </div>`).join('');
 }
 
-function renderCollectionSearchFilters(collection) {
-  const options = collection ? browserSearchFilterOptionsHtml(collection) : '';
+function renderCollectionSearchFilters(collection, counts = null) {
+  if (collection && counts) collectionFilterCounts.set(collection.id, counts);
+  const options = collection ? browserSearchFilterOptionsHtml(collection, collectionFilterCounts.get(collection.id)) : '';
   collectionSearchFilters.hidden = !options;
-  collectionSearchFilters.innerHTML = options
-    ? `<div class="filter-title">${escapeHtml(collection.search.label)}</div>${options}`
-    : '';
+  const html = options ? `<div class="filter-title">${escapeHtml(collection.search.label)}</div>${options}` : '';
+  if (collectionSearchFilters.innerHTML !== html) collectionSearchFilters.innerHTML = html;
 }
 
 function browserSearchFieldDefinition(plugin) {
@@ -297,6 +307,7 @@ window.YTLibraryBrowserPlugins = Object.freeze({
     browserCollectionHeaders: 1,
     browserWorkerActions: 1,
     pluginSearchFilters: 1,
+    collectionFilterGroups: 1,
   }),
   register: registerBrowserPlugin,
 });
@@ -6924,7 +6935,8 @@ async function renderCurrentView() {
       }
     }
     appendPluginSearchWarnings(meta, pluginErrors);
-    if (!collection) renderSearchMetaFilters(payload);
+    if (collection) renderCollectionSearchFilters(collection, payload.filterCounts);
+    else renderSearchMetaFilters(payload);
     const pageInfo = remotePageInfo(total, rows.length, remoteLimit);
     renderPager({ ...pageInfo, resultsIncomplete: Boolean(payload.resultsIncomplete) });
     applyCardLayout('search');

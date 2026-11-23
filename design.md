@@ -307,7 +307,10 @@ With the negotiated `library_video_lookup_v1` feature, a plugin may call
 read-only canonical metadata for up to 250,000 explicit video IDs. Results
 include `video_id`, `title`, `channel_id`, `upload_date`,
 availability/playability, video type, and broadcast lifecycle fields. The host
-performs the lookup; plugins must not open the YTL database directly. Status
+performs the lookup; plugins must not open the YTL database directly.
+The additive `library_video_filter_metadata_v1` feature includes canonical
+`availability_category`, raw `reaction`, and boolean `playlist_member` (any
+current `playlist_items` row). Missing IDs are omitted, not synthesized. Status
 metrics based on this lookup should cache their result and refresh only when
 plugin data changes or after a reasonable interval rather than querying the
 full identity set on every status poll.
@@ -600,6 +603,10 @@ parent toggles and remain available while counts load or search is unavailable.
 Generated Search URLs omit these text-matching options when the query is blank;
 saved preferences still restore them, and existing explicit URL options still
 override preferences. Nonblank searches and collection URLs retain the options.
+With `browser_collection_filter_groups_v1`, options may declare a `group` label.
+Collections may return `filterCounts`, keyed by option key, for occurrence counts
+shown beside the options. Counts remain visible during refresh; the provider owns
+query matching and stable counts independent of filter selection.
 `collection.fetch` also receives a `filters` snapshot in its request object;
 the plugin maps these to its collection API. Native collection filters remain
 hidden, and provider options do not introduce another sort or Meta section.

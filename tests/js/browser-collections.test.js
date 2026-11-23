@@ -27,7 +27,7 @@ function setup() {
     paginationParams: () => new URLSearchParams('page=2'),
     appendUrlParams: (base, params) => `${base}?${params}`,
     applyPaginationParams: () => {},
-    pluginSearchFilters: new Map(), filterPreferenceEnabled: () => false,
+    pluginSearchFilters: new Map(), collectionFilterCounts: new Map(), filterPreferenceEnabled: () => false,
   };
   load(context, 'browserPluginSearchFilters', 'applyPluginSearchFilterLocation', 'appendPluginSearchFilterParams',
     'browserCollectionPlugins', 'activeBrowserCollection', 'browserCollectionUrl');
@@ -383,4 +383,27 @@ test('rapid provider toggles reset pagination and remain inside the active colle
   assert.equal(context.selected, '__collection__:example');
   assert.deepEqual(urls, [false, true, false]);
   assert.deepEqual(saved.at(-1), ['plugins.example.filters.hide_first', true]);
+});
+
+
+test('collection groups retain stable counts while a new request loads and escape labels', () => {
+  const {context, plugin} = setupSearch();
+  plugin.search.label = 'Example';
+  plugin.search.filters[0].group = 'Availability';
+  plugin.search.filters[1].group = 'Reactions';
+  context.applyPluginSearchFilterLocation(plugin);
+  context.collectionSearchFilters = {hidden: true, innerHTML: ''};
+  context.escapeHtml = value => String(value).replaceAll('<', '&lt;');
+  load(context, 'browserSearchFilterOptionsHtml', 'renderCollectionSearchFilters');
+  context.renderCollectionSearchFilters(plugin, {first: 7, second: 3});
+  assert.match(context.collectionSearchFilters.innerHTML, /role="group" aria-label="Availability"/);
+  assert.match(context.collectionSearchFilters.innerHTML, /role="group" aria-label="Reactions"/);
+  context.browserPluginSearchFilters(plugin).first = false;
+  context.renderCollectionSearchFilters(plugin);
+  assert.match(context.collectionSearchFilters.innerHTML, /meta-filter-count">7/);
+  assert.doesNotMatch(context.collectionSearchFilters.innerHTML, /example:first"\s+checked/);
+  plugin.search.filters[0].group = '<unsafe>';
+  context.renderCollectionSearchFilters(plugin, {first: 0, second: 3});
+  assert.match(context.collectionSearchFilters.innerHTML, /&lt;unsafe>/);
+  assert.match(context.collectionSearchFilters.innerHTML, /meta-filter-count">0/);
 });

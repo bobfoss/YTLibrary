@@ -272,6 +272,11 @@ facts, transient PIDs, or other runtime-only data here.
   plan work through the host contract. It must not couple core queries or
   templates to the plugin domain.
 
+- Music collection filters use live, bounded canonical video lookup projections
+  for availability category, reactions and playlist membership. The host supports
+  grouped plugin collection options with provider-owned stable occurrence counts;
+  Music keeps its history storage separate and requires no core schema changes.
+
 ## Service, Configuration, And Queue
 
 - Run the service from the project `.venv`; do not infer the active Python from

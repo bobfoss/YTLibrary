@@ -15,6 +15,24 @@ from tests.test_plugins import FakeEntryPoint, FakePlugin
 
 
 class PluginServiceTests(unittest.TestCase):
+    def test_filter_metadata_projection_uses_canonical_status_and_current_membership(self):
+        from yt_library.plugins import _library_videos_by_id
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "library.sqlite3"
+            conn = migrated_connection(path)
+            conn.execute("INSERT INTO videos(video_id,availability,reaction,is_playable) VALUES ('abcdefghijk','subscriber_only','LIKE',0)")
+            conn.execute("INSERT INTO playlists(playlist_id,title) VALUES ('PLtest','Test')")
+            conn.execute("INSERT INTO playlist_items(playlist_id,position,video_id) VALUES ('PLtest',0,'abcdefghijk')")
+            conn.commit()
+            result = _library_videos_by_id(path, ("abcdefghijk",))[0]
+            self.assertEqual(result["availability_category"], "members_only")
+            self.assertEqual(result["reaction"], "LIKE")
+            self.assertEqual(result["playlist_member"], 1)
+            conn.execute("DELETE FROM playlist_items")
+            conn.commit()
+            self.assertEqual(_library_videos_by_id(path, ("abcdefghijk",))[0]["playlist_member"], 0)
+            conn.close()
+
     def test_browse_transport_rejects_other_origins_and_cross_origin_redirects(self):
         for origin in ("https://example.com", "http://music.youtube.com", "https://music.youtube.com@evil.test"):
             with self.assertRaises(ValueError):

@@ -36,6 +36,8 @@ PLUGIN_API_VERSION = 2
 PLUGIN_HOST_FEATURES = frozenset(
     {
         "library_video_lookup_v1",
+        "library_video_filter_metadata_v1",
+        "browser_collection_filter_groups_v1",
         "plugin_json_mutations_v1",
         "youtube_watch_session_v1",
         "youtube_ytdlp_v1",
@@ -325,6 +327,8 @@ def _library_videos_by_id(
     db_path: Path,
     video_ids: tuple[str, ...],
 ) -> tuple[dict[str, Any], ...]:
+    from .core import video_availability_category_sql
+
     rows: list[dict[str, Any]] = []
     conn = connect(db_path)
     try:
@@ -337,7 +341,10 @@ def _library_videos_by_id(
                 for row in conn.execute(
                     f"""
                     SELECT video_id, title, COALESCE(channel_id, '') AS channel_id,
-                           upload_date, availability, is_playable, video_type,
+                           upload_date, availability, is_playable, video_type, reaction,
+                           {video_availability_category_sql()} AS availability_category,
+                           EXISTS(SELECT 1 FROM playlist_items pi
+                                  WHERE pi.video_id = videos.video_id) AS playlist_member,
                            {effective_broadcast_status_sql('')} AS broadcast_status, broadcast_started_at,
                            broadcast_ended_at, broadcast_status_checked_at
                     FROM videos
