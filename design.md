@@ -611,6 +611,12 @@ query matching and stable counts independent of filter selection.
 `collection.fetch` also receives a `filters` snapshot in its request object;
 the plugin maps these to its collection API. Native collection filters remain
 hidden, and provider options do not introduce another sort or Meta section.
+`browser_result_filter_groups_v1` extends the same options to standalone home
+Search providers. Their `search.fetch` receives `sort` and a `filters` snapshot
+alongside query/pagination, and may return stable `filterCounts`. Registration
+with `search.fetch` mounts the provider's controls in its declared sidebar section;
+`fetchEmptyQuery` enables blank home Search browsing. Music reuses its collection
+fetch and filters here, with independent inclusion through its Music checkbox.
 
 `partial_video_search_v1` lets `filter_videos` return a nonempty `search_error`
 alongside authoritative `video_ids` and empty `search_match_ids`. This means

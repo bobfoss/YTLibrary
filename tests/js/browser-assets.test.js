@@ -1580,6 +1580,35 @@ test('sidebar mounts omni and scoped facets under their category navigation', ()
   assert.match(indexSource, /if \(pathname === '\/' \|\| invalidPreset\) updateSearchUrl\(true\)/);
 });
 
+test('home plugin search forwards independent filters and returns stable facet counts', async () => {
+  const indexSource = source('index.js');
+  const start = indexSource.indexOf('async function fetchBrowserPluginSearches(');
+  const end = indexSource.indexOf('async function prepareBrowserSearchResultPresentations(', start);
+  const filters = {reaction_liked: false};
+  const requests = [];
+  const music = {id: 'music', search: {fetchEmptyQuery: true, fetch: async options => {
+    requests.push(options);
+    return {total: 2, results: [{id: 'listen'}], filterCounts: {reaction_liked: 3, reaction_none: 2}};
+  }}};
+  const context = {browserResultSearchPlugins: () => [music], searchKindEnabled: () => true,
+    browserVideoFacetResultPlugins: () => [], browserSearchFieldDefinition: () => null,
+    browserPluginHost: () => ({}), browserPluginSearchFilters: () => filters,
+    searchResultsSort: 'oldest'};
+  vm.runInNewContext(indexSource.slice(start, end), context);
+  const payload = await context.fetchBrowserPluginSearches('', 5, 1);
+  assert.deepEqual({...requests[0].filters}, filters);
+  assert.notEqual(requests[0].filters, filters);
+  assert.equal(requests[0].sort, 'oldest');
+  assert.equal(requests[0].offset, 1);
+  assert.equal(payload.filterCounts.music.reaction_liked, 3);
+  assert.equal(payload.counts.music, 2);
+  assert.equal(payload.results[0].pluginId, 'music');
+  context.searchKindEnabled = () => false;
+  assert.equal((await context.fetchBrowserPluginSearches('', 5, 0)).total, 0);
+  assert.equal(requests.length, 1);
+  assert.match(indexSource, /browserSearchFilterOptionsHtml\(plugin, pluginFilterCounts\[plugin.id\]\)/);
+});
+
 test('search and playlist video sorts include both title directions', () => {
   const indexSource = source('index.js');
 

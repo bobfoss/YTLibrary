@@ -283,6 +283,8 @@ facts, transient PIDs, or other runtime-only data here.
   grouped plugin collection options with provider-owned stable occurrence counts.
   Collection options mount below the active collection link in its declared
   sidebar section, including Music, rather than above the navigation;
+  Music also registers as a home Search result provider, exposing those filters
+  under Music with independent result inclusion and stable provider facet counts.
   Music keeps its history storage separate and requires no core schema changes.
 
 ## Service, Configuration, And Queue

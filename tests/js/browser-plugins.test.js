@@ -200,6 +200,8 @@ test('standalone result plugins honor their Search in field without hiding empty
     searchKindEnabled: () => true,
     browserSearchFieldDefinition: () => ({key: 'sample'}),
     browserPluginSearchFieldEnabled: () => enabled,
+    browserPluginSearchFilters: () => ({}),
+    searchResultsSort: 'newest',
     browserPluginHost: () => ({}),
     browserVideoFacetResultPlugins: () => [],
   };
@@ -230,6 +232,8 @@ test('video facets can keep separate result cards without a top-level selector',
     searchKindEnabled: () => videosEnabled,
     browserSearchFieldDefinition: () => null,
     browserPluginHost: () => ({}),
+    browserPluginSearchFilters: () => ({}),
+    searchResultsSort: 'newest',
   };
   for (const name of ['browserResultSearchPlugins', 'browserVideoFacetResultPlugins', 'fetchBrowserPluginSearches']) {
     const start = indexSource.indexOf(`${name === 'fetchBrowserPluginSearches' ? 'async ' : ''}function ${name}(`);

@@ -39,6 +39,7 @@ PLUGIN_HOST_FEATURES = frozenset(
         "library_video_filter_metadata_v1",
         "history_occurrences_v1",
         "browser_collection_filter_groups_v1",
+        "browser_result_filter_groups_v1",
         "plugin_json_mutations_v1",
         "youtube_watch_session_v1",
         "youtube_ytdlp_v1",

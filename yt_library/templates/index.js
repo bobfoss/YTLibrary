@@ -4135,6 +4135,7 @@ function searchMetaFiltersHtml(
   uploaderCategoryCounts,
   resultCounts,
   countsAreExact = true,
+  pluginFilterCounts = {},
 ) {
   renderedMetaFilterTreeGroups.clear();
   const facetHtml = ({
@@ -4300,7 +4301,7 @@ function searchMetaFiltersHtml(
       plugin.id,
       resultCounts?.plugins?.[plugin.id]
         ?? Number(plugin.search.catalogCount?.(browserPluginStatus(plugin.id)) || 0),
-      browserSearchFilterOptionsHtml(plugin),
+      browserSearchFilterOptionsHtml(plugin, pluginFilterCounts[plugin.id]),
     )),
   ].filter(Boolean).join('');
 }
@@ -4316,6 +4317,7 @@ function renderSearchMetaFilters({
   uploaderCategoryCounts = null,
   counts = null,
   countsAreExact = true,
+  pluginFilterCounts = {},
 } = {}) {
   const countsPending = metaCounts === null || metaCounts === undefined;
   renderedSearchFilterPayload = {
@@ -4329,6 +4331,7 @@ function renderSearchMetaFilters({
     uploaderCategoryCounts,
     counts,
     countsAreExact,
+    pluginFilterCounts,
   };
   renderedSearchFilterContext = searchContextKind();
   syncUploaderCategoryVisibility(uploaderCategoryCounts);
@@ -4344,6 +4347,7 @@ function renderSearchMetaFilters({
     uploaderCategoryCounts,
     counts,
     countsAreExact,
+    pluginFilterCounts,
   );
   const sections = new Map(
     [...template.content.querySelectorAll('[data-search-filter-section]')]
@@ -4932,6 +4936,7 @@ function decorateEntityCardBatch(entries, view, layout, generation) {
 
 async function fetchBrowserPluginSearches(query, limit, offset) {
   const counts = {};
+  const filterCounts = {};
   const errors = [];
   const results = [];
   let total = 0;
@@ -4948,7 +4953,8 @@ async function fetchBrowserPluginSearches(query, limit, offset) {
       && (!query || !browserSearchFieldDefinition(plugin) || browserPluginSearchFieldEnabled(plugin))) {
       try {
         payload = await plugin.search.fetch(
-          { query, limit: Math.max(1, remaining), offset: localOffset },
+          { query, limit: Math.max(1, remaining), offset: localOffset,
+            sort: searchResultsSort, filters: { ...browserPluginSearchFilters(plugin) } },
           browserPluginHost(plugin.id),
         );
       } catch (error) {
@@ -4962,6 +4968,7 @@ async function fetchBrowserPluginSearches(query, limit, offset) {
     const pluginTotal = Math.max(0, Number(payload.total || 0));
     const rows = Array.isArray(payload.results) ? payload.results : [];
     counts[plugin.id] = pluginTotal;
+    if (payload.filterCounts) filterCounts[plugin.id] = payload.filterCounts;
     total += pluginTotal;
     totalIsExact = totalIsExact && payload.totalIsExact !== false;
     if (remaining > 0 && localOffset < pluginTotal) {
@@ -4978,6 +4985,7 @@ async function fetchBrowserPluginSearches(query, limit, offset) {
   return {
     counts,
     coreOffset: localOffset,
+    filterCounts,
     errors,
     remaining,
     results,
@@ -5204,6 +5212,7 @@ async function fetchOmniSearch(query, page = currentPage) {
         plugins: {...(corePayload.counts?.plugins || {}), ...pluginPayload.counts},
       },
       pluginErrors: [...(corePayload.pluginErrors || []), ...pluginPayload.errors],
+      pluginFilterCounts: pluginPayload.filterCounts,
       results: [...pluginPayload.results, ...coreRows],
     };
     if (payload.pluginErrors.length) {
