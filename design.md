@@ -81,16 +81,17 @@ The left sidebar separates search controls from navigation:
 
 - **Search in** selects searchable fields such as titles, descriptions, notes,
   tags, and plugin-provided text fields.
-- `/search` renders one uninterrupted facet tree above navigation. Videos,
-  Clips, Playlists, Channels, and plugin result kinds are parent selectors in
-  this tree, not navigation links. Their native child facets are video
+- `/search` renders each facet tree below its category link in the matching
+  navigation section. Videos and Clips share the Videos section; Playlists
+  and Channels have their own sections. Result-kind parent checkboxes remain
+  filter controls distinct from the navigation links. Their native child facets are video
   availability, reactions, completion, playlist membership, uploader category,
   note presence, and plugin video facets; Clip ownership and note presence;
   playlist availability, ownership, and note presence; and channel subscription,
-  status, and note presence. The tree does not insert navigation
-  section headings or dividers between result kinds.
-- Navigation follows the complete broad-search facet tree and is grouped under
-  Videos, Playlists, and Channels. Category and group names are real links.
+  status, and note presence. Plugin-only result filters join their declared
+  collection section, or Meta by default. Plugin video facets remain with Videos.
+- Navigation and filters are grouped under Videos, Playlists, and Channels,
+  with plugin sections between Videos and Playlists. Category and group names are real links.
   Plain clicks use in-app navigation, while browser affordances such as
   status-bar targets and open-in-new-tab remain available.
 

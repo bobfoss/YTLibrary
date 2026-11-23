@@ -5807,10 +5807,6 @@ function searchFilterSlot(kind, className = 'search-filter-slot') {
   return slot;
 }
 
-function searchFilterMount(kind, navigationSection) {
-  return searchContextKind() === kind ? navigationSection : searchFilterTree;
-}
-
 function appendSearchFilterCategory(container, kind, label, count) {
   if (activeBrowserCollection()) return;
   const contextKind = searchContextKind();
@@ -5844,7 +5840,7 @@ function appendSearchFilterCategory(container, kind, label, count) {
   container.appendChild(root);
 }
 
-function appendPluginSearchFilters(container) {
+function appendPluginSearchFilters(sectionForPlugin) {
   if (activeBrowserCollection()) return;
   const plugins = browserResultSearchPlugins();
   if (!plugins.length || selected === '__history__' || searchContextKind()) return;
@@ -5864,7 +5860,7 @@ function appendPluginSearchFilters(container) {
       </label>
     `;
     row.appendChild(searchFilterSlot(kind));
-    container.appendChild(row);
+    sectionForPlugin(plugin).appendChild(row);
   }
 }
 
@@ -5931,7 +5927,7 @@ function renderGroups() {
   const videoSection = sectionFor('Videos');
   videoSection.appendChild(presetLink('videos', 'Videos', counts.videos || 0));
   appendSearchFilterCategory(
-    searchFilterMount('videos', videoSection),
+    videoSection,
     'videos',
     'Videos',
     counts.videos || 0,
@@ -5939,20 +5935,23 @@ function renderGroups() {
   if (Number(counts.clips || 0) > 0) {
     videoSection.appendChild(presetLink('clips', 'Clips', counts.clips));
     appendSearchFilterCategory(
-      searchFilterMount('clips', videoSection),
+      videoSection,
       'clips',
       'Clips',
       counts.clips,
     );
   }
 
+  const pluginSections = new Map();
+  const sectionForPlugin = plugin => {
+    const label = browserPluginStatus(plugin.id).browserCollection?.section || 'Meta';
+    if (!pluginSections.has(label)) pluginSections.set(label, sectionFor(label));
+    return pluginSections.get(label);
+  };
   const collections = browserCollectionPlugins();
   if (collections.length) {
-    const sections = new Map();
     for (const plugin of collections) {
       const definition = browserPluginStatus(plugin.id).browserCollection;
-      const section = definition.section || 'Meta';
-      if (!sections.has(section)) sections.set(section, sectionFor(section));
       const link = document.createElement('a');
       link.className = 'group';
       link.href = definition.path;
@@ -5961,14 +5960,15 @@ function renderGroups() {
       link.addEventListener('click', event => {
         handleSidebarLinkClick(event, () => setBrowserUrl(definition.path));
       });
-      sections.get(section).appendChild(link);
+      sectionForPlugin(plugin).appendChild(link);
     }
   }
+  appendPluginSearchFilters(sectionForPlugin);
 
   const playlistSection = sectionFor('Playlists');
   playlistSection.appendChild(presetLink('playlists', 'Playlists', counts.playlists || 0));
   appendSearchFilterCategory(
-    searchFilterMount('playlists', playlistSection),
+    playlistSection,
     'playlists',
     'Playlists',
     counts.playlists || 0,
@@ -5984,7 +5984,7 @@ function renderGroups() {
   const channelSection = sectionFor('Channels');
   channelSection.appendChild(presetLink('channels', 'Channels', counts.channels || 0));
   appendSearchFilterCategory(
-    searchFilterMount('channels', channelSection),
+    channelSection,
     'channels',
     'Channels',
     counts.channels || 0,
@@ -5996,7 +5996,6 @@ function renderGroups() {
     channelMemberships,
     channelChildren,
   );
-  appendPluginSearchFilters(searchFilterTree);
   if (!activeBrowserCollection()) renderSearchMetaFilters(renderedSearchFilterPayload);
   syncSidebarSelection();
 }

@@ -113,6 +113,10 @@ facts, transient PIDs, or other runtime-only data here.
 - Search is the default library surface. `/search` is broad omni-search;
   `/videos`, `/clips`, `/playlists`, and `/channels` provide canonical scoped
   contexts.
+- Omni-search facet trees live beneath their category navigation links, in the
+  same sections used by scoped views. Broad search retains result-kind parent
+  checkboxes; scoped views omit them. Plugin-only filters join their declared
+  collection section (Meta by default). Search fields remain near the search box.
 - History is a separate occurrence view with repeated watches, its activity
   heatmap, and chronological paging. It is not another canonical-video search
   preset.

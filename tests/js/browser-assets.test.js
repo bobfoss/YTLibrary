@@ -1552,7 +1552,7 @@ test('auto-dubbed decorator requires an observed positive', () => {
   assert.match(context.autoDubbedDecoratorHtml({ auto_dubbed: true }), /Auto-dubbed/);
 });
 
-test('sidebar keeps facet trees separate from category navigation', () => {
+test('sidebar mounts omni and scoped facets under their category navigation', () => {
   const indexSource = source('index.js');
   const indexHtml = source('index.html');
 
@@ -1560,14 +1560,16 @@ test('sidebar keeps facet trees separate from category navigation', () => {
   assert.match(indexSource, /const searchFilterTree = document\.getElementById\('search-for-filters'\)/);
   assert.match(indexSource, /const searchFilterRegion = groupsEl\.parentElement/);
   assert.match(indexSource, /function appendSearchFilterCategory[\s\S]*if \(contextKind === kind\) \{[\s\S]*container\.appendChild\(searchFilterSlot\(kind\)\)/);
-  assert.match(indexSource, /function searchFilterMount\(kind, navigationSection\)[\s\S]*searchContextKind\(\) === kind \? navigationSection : searchFilterTree/);
+  assert.doesNotMatch(indexSource, /function searchFilterMount/);
   assert.match(indexSource, /videoSection\.appendChild\(presetLink\('videos', 'Videos',/);
-  assert.match(indexSource, /searchFilterMount\('videos', videoSection\)/);
-  assert.match(indexSource, /searchFilterMount\('clips', videoSection\)/);
+  assert.match(indexSource, /appendSearchFilterCategory\(\s+videoSection,\s+'videos'/);
+  assert.match(indexSource, /appendSearchFilterCategory\(\s+videoSection,\s+'clips'/);
   assert.match(indexSource, /playlistSection\.appendChild\(presetLink\('playlists', 'Playlists',/);
-  assert.match(indexSource, /searchFilterMount\('playlists', playlistSection\)/);
+  assert.match(indexSource, /appendSearchFilterCategory\(\s+playlistSection,\s+'playlists'/);
   assert.match(indexSource, /channelSection\.appendChild\(presetLink\('channels', 'Channels',/);
-  assert.match(indexSource, /searchFilterMount\('channels', channelSection\)/);
+  assert.match(indexSource, /appendSearchFilterCategory\(\s+channelSection,\s+'channels'/);
+  assert.match(indexSource, /appendPluginSearchFilters\(sectionForPlugin\)/);
+  assert.doesNotMatch(indexSource, /appendPluginSearchFilters\(searchFilterTree\)/);
   assert.match(indexSource, /data-search-filter-slot/);
   assert.doesNotMatch(indexHtml, />Search for</);
   assert.doesNotMatch(indexSource, /presetLink\('(playlisted|liked|subscribed|terminated)'/);

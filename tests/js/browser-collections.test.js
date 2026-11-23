@@ -290,6 +290,41 @@ test('collections share default Meta or declare another section between Videos a
   assert.equal(sections[2].section.children[0].href, '/third');
 });
 
+test('omni filters mount once in their navigation sections and scoped views retain only their tree', () => {
+  for (const scope of ['', 'videos', 'playlists', 'channels', 'history', 'collection']) {
+    const sections = new Map();
+    const node = () => ({children: [], dataset: {}, replaceChildren() { this.children = []; },
+      addEventListener() {}, appendChild(child) { this.children.push(child); }});
+    const provider = {id: 'example', search: {label: 'Example', catalogCount: () => 2}};
+    const context = {
+      data: {counts: {videos: 10, clips: 2, playlists: 3, channels: 4}},
+      selected: scope === 'history' ? '__history__' : '__search__',
+      groupsEl: node(), searchFilterTree: node(), historyNav: null,
+      searchContextKind: () => ['history', 'collection'].includes(scope) ? '' : scope,
+      activeBrowserCollection: () => scope === 'collection' ? provider : null,
+      sectionFor: label => { const section = node(); sections.set(label, section); return section; },
+      presetLink: node, appendNavigationGroupTrees() {}, syncSidebarSelection() {},
+      renderSearchMetaFilters() {}, renderedSearchFilterPayload: {},
+      playlistChildren: new Map(), channelChildren: new Map(), playlistMemberships: [], channelMemberships: [],
+      document: {createElement: node}, browserCollectionPlugins: () => [provider],
+      browserResultSearchPlugins: () => [provider],
+      browserPluginStatus: () => ({browserCollection: {label: 'Example', path: '/example', section: 'Custom'}}),
+      escapeHtml: String, filterCountText: String, searchKindEnabled: () => true,
+      searchFilterTreeExpanded: new Set(['kind:videos', 'kind:playlists']),
+      searchFilterTreeToggleHtml: () => '', parentFilterCheckboxHtml: () => '',
+      searchFilterTreeChildrenId: id => id,
+    };
+    load(context, 'searchFilterSlot', 'appendSearchFilterCategory', 'appendPluginSearchFilters', 'renderGroups');
+    context.renderGroups();
+    const slots = element => element.children.flatMap(child => [child.dataset.searchFilterSlot, ...slots(child)]).filter(Boolean);
+    assert.deepEqual(slots(context.searchFilterTree), []);
+    assert.deepEqual(slots(sections.get('Videos')), scope === '' ? ['videos', 'clips'] : scope === 'videos' ? ['videos'] : []);
+    assert.deepEqual(slots(sections.get('Playlists')), ['', 'playlists'].includes(scope) ? ['playlists'] : []);
+    assert.deepEqual(slots(sections.get('Channels')), ['', 'channels'].includes(scope) ? ['channels'] : []);
+    assert.deepEqual(slots(sections.get('Custom')), scope === '' ? ['example'] : []);
+  }
+});
+
 test('multiple independent collections share Meta and require search registration', () => {
   const {context, plugin} = setup();
   const second = {id: 'second', collection: {fetch: async () => ({total: 0, results: []})}};
