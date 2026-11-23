@@ -17,7 +17,7 @@ from .annotations import (
     attach_annotations,
 )
 from .broadcasts import effective_broadcast_status, effective_broadcast_status_sql
-from .history_projection import prepare_history
+from .history_projection import apply_history_metadata, history_video_metadata, prepare_history
 from .core import (
     archivarix_media_url,
     history_match_type_label,
@@ -3997,15 +3997,12 @@ def omni_search_data(
     _hydrate_omni_videos(conn, page)
     _add_omni_video_links(conn, page)
     if plugin_history_events:
-        from .history_projection import exclusive_history_providers
-
         videos = [row["item"] for row in page if row["kind"] == "video"]
-        providers = exclusive_history_providers(
+        providers = history_video_metadata(
             conn, (item.get("video_id", "") for item in videos), plugin_history_events,
         )
         for item in videos:
-            if provider := providers.get(item.get("video_id")):
-                item["history_provider"] = provider
+            apply_history_metadata(item, providers.get(item.get("video_id")))
     counts = {
         "videos": int(video_sql_data["filtered_total"] or 0)
         + len(supplemental_video_results),
@@ -4163,10 +4160,11 @@ def history_search_data(
                    COALESCE(he.youtube_ordinal, 0) AS position,
                    COALESCE(NULLIF(he.provider_action,''),'Watched') AS action,
                    he.plugin_id, he.provider_label, he.provider_url, he.provider_thumbnail_url, he.played_label,
+                   he.provider_title, he.provider_channel, he.provider_duration, he.provider_action,
                    v.video_id IS NULL AS metadata_missing,
                    he.video_id,
-                   COALESCE(NULLIF(v.title,''),he.provider_title,'') AS title,
-                   COALESCE(ch.title, he.provider_channel, '') AS channel,
+                   COALESCE(v.title,'') AS title,
+                   COALESCE(ch.title,'') AS channel,
                    he.watched_at,
                    he.watch_date,
                    he.source_type,
@@ -4176,12 +4174,12 @@ def history_search_data(
                    COALESCE(he.takeout_history_key, '') AS takeout_history_key,
                    COALESCE(he.takeout_row_key, '') AS takeout_row_hash,
                    he.imported_at,
-                   COALESCE(NULLIF(v.title,''),he.provider_title,'') AS metadata_title,
+                   COALESCE(v.title,'') AS metadata_title,
                    v.description AS metadata_description,
                    COALESCE(v.channel_id, '') AS metadata_channel_id,
-                   COALESCE(ch.title, he.provider_channel, '') AS metadata_channel,
+                   COALESCE(ch.title,'') AS metadata_channel,
                    COALESCE(ch.aliases, '') AS metadata_channel_aliases,
-                   COALESCE(NULLIF(v.duration_text,''),he.provider_duration,'') AS metadata_duration,
+                   COALESCE(v.duration_text,'') AS metadata_duration,
                    v.uploader_category,
                    v.video_type,
                    {effective_broadcast_status_sql()} AS broadcast_status,
@@ -4230,6 +4228,7 @@ def history_search_data(
     _add_video_playlist_links(conn, rows)
     attach_annotations(conn, "video", rows)
     for row in rows:
+        apply_history_metadata(row)
         _hydrate_video_identity(row)
         row["archive_url"] = wayback_video_url(
             row.get("video_id") or "",

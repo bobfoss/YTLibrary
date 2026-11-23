@@ -2700,6 +2700,9 @@ def run_optional_account_sync(
                         subscription_events,
                         timezone_name,
                     )
+                    metadata_ids = enqueue_new_history_metadata_targets(
+                        conn, [{"video_id": video_id} for video_id in stats["new_watch_video_ids"]],
+                    )
                     gap = bool(
                         not stats["first_collection"] and not stats["overlap_events"]
                     )
@@ -2717,7 +2720,7 @@ def run_optional_account_sync(
                             f"{stats['watch_inserted']} new watches, "
                             f"{stats['subscription_inserted']} new subscriptions, "
                             f"{stats['overlap_events']} overlapping events across "
-                            f"{len(pages)} pages.{suffix}"
+                            f"{len(pages)} pages; {len(metadata_ids)} metadata queued.{suffix}"
                         ),
                     )
             finally:

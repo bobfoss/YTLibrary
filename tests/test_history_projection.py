@@ -190,6 +190,36 @@ class HistoryProjectionTests(unittest.TestCase):
         item = handler.send_json.call_args.args[0]['results'][0]['item']
         self.assertEqual(item['history_provider'], {'id': 'subtitles', 'label': 'Music'})
 
+    def test_search_and_history_share_provider_metadata_with_canonical_precedence(self):
+        self.conn.execute("DELETE FROM history_events WHERE event_id<>'existing'")
+        self.conn.execute("UPDATE videos SET title='',channel_id=NULL,duration_text='' WHERE video_id='abcdefghijk'")
+        self.events = normalize_events('music', [self.event('same', '2026-11-23T01:00:00Z',
+            title='Provider title', channel='Artist', duration='3:31',
+            thumbnail_url='https://example.test/art.jpg', url='https://music.youtube.com/watch?v=abcdefghijk')])
+
+        def cards():
+            return (omni_search_data(self.conn, '', plugin_history_events=self.events)['results'][0]['item'],
+                    self.search()['watch'][0])
+
+        search, history = cards()
+        for key, expected in {'metadata_title': 'Provider title', 'metadata_channel': 'Artist',
+                              'metadata_duration': '3:31', 'provider_thumbnail_url': 'https://example.test/art.jpg',
+                              'provider_action': 'Listened', 'provider_label': 'Music'}.items():
+            self.assertEqual(search[key], expected)
+            self.assertEqual(history[key], expected)
+        self.conn.execute("UPDATE videos SET title='Canonical',channel_id='UCtest',duration_text='3:30',thumbnail_path='thumbs/local.jpg'")
+        search, history = cards()
+        for key, expected in {'metadata_title': 'Canonical', 'metadata_channel': 'Uploader',
+                              'metadata_duration': '3:30', 'metadata_thumbnail_path': 'thumbs/local.jpg'}.items():
+            self.assertEqual(search[key], expected)
+            self.assertEqual(history[key], expected)
+        self.conn.execute("INSERT INTO history_events(event_id,video_id,time_precision) VALUES ('native','abcdefghijk','unknown')")
+        search, _ = cards()
+        self.assertNotIn('provider_label', search)
+        self.assertNotIn('provider_url', search)
+        self.assertEqual(search['provider_thumbnail_url'], 'https://example.test/art.jpg')
+        self.assertNotIn('provider_thumbnail_url', omni_search_data(self.conn, '')['results'][0]['item'])
+
     def test_http_list_and_activity_share_projection_and_surface_errors(self):
         self.conn.commit()
         handler = object.__new__(server.LibraryHandler)

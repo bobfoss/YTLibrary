@@ -105,6 +105,40 @@ def exclusive_history_providers(
     return result
 
 
+def history_video_metadata(
+    conn: sqlite3.Connection, video_ids: Iterable[str], events: list[dict[str, Any]],
+) -> dict[str, dict[str, Any]]:
+    """Project provider metadata for a page of canonical videos, newest evidence first."""
+    selected_ids = {video_id for video_id in video_ids if video_id}
+    selected = [row for row in events if row["video_id"] in selected_ids]
+    providers = exclusive_history_providers(conn, selected_ids, selected)
+    result: dict[str, dict[str, Any]] = {}
+    for row in sorted(selected, key=lambda row: (row["watched_at"] or "", -row["ordinal"]), reverse=True):
+        metadata = result.setdefault(row["video_id"], {})
+        for field in ("title", "channel", "duration", "thumbnail_url"):
+            if row[field] and not metadata.get(f"provider_{field}"):
+                metadata[f"provider_{field}"] = row[field]
+        if provider := providers.get(row["video_id"]):
+            metadata["history_provider"] = provider
+            for field in ("label", "url", "action"):
+                if row[field] and not metadata.get(f"provider_{field}"):
+                    metadata[f"provider_{field}"] = row[field]
+    return result
+
+
+def apply_history_metadata(item: dict[str, Any], provider: Mapping[str, Any] | None = None) -> None:
+    """Share canonical-first identity fallbacks between distinct and occurrence views."""
+    if provider:
+        item.update(provider)
+    for field in ("title", "channel", "duration"):
+        key = f"metadata_{field}"
+        if not item.get(key):
+            item[key] = item.get(f"provider_{field}") or ""
+    for field in ("title", "channel"):
+        if not item.get(field):
+            item[field] = item[f"metadata_{field}"]
+
+
 def prepare_history(conn: sqlite3.Connection, events: list[dict[str, Any]], display_timezone: str) -> None:
     """Overlay occurrences without persisting plugin data or changing canonical rows.
 

@@ -293,6 +293,10 @@ facts, transient PIDs, or other runtime-only data here.
   the same one-to-one activity-ID/exact-time matching as History. YTM-only
   listens show Music; unmatched native watches keep Video. Provider labels
   enrich the selected page without changing canonical identity or facet counts.
+  Search and History share canonical-first provider title/channel/duration
+  fallbacks, artwork selection and playback terminology. The shared video-card
+  builder owns cached/HTTPS thumbnail rendering and empty placeholders; Music
+  uses its feature-negotiated artwork option instead of constructing image DOM.
 
 ## Service, Configuration, And Queue
 
@@ -339,6 +343,10 @@ facts, transient PIDs, or other runtime-only data here.
   promotes its complete selected batch ahead of older backlog while retaining
   internal ordering. Rebuild replaces only regenerable core plan rows and
   preserves manual, plugin, recovery, Clip, and future non-plan work.
+  My Activity account sync queues newly imported watch IDs through the same
+  metadata helper as live YouTube history, within the import transaction.
+  Repeated account polls do not requeue unchanged occurrences; new listens
+  refresh metadata without assigning watch completion.
 - Cookie uploads are validated for the selected service and saved atomically.
   The Admin tracker retains the last authentication check's result and time
   through uploads and automatic cookie rotation; only a new check replaces it.

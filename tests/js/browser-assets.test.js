@@ -1887,6 +1887,39 @@ test('Search cards use the exclusive history provider label and retain explicit 
   assert.equal(context.searchVideoCardFor({history_provider: {label: 'Music'}}, {resultKind: 'Custom'}).resultKind, 'Custom');
 });
 
+test('shared cards prefer cached thumbnails, use safe remote artwork, and preserve progress', () => {
+  const element = tag => ({tagName: tag, children: [], style: {}, classList: {add() {}},
+    append(...children) { this.children.push(...children); }});
+  const context = {document: {createElement: element}, window: {}};
+  vm.runInNewContext(source('video-card.js'), context);
+  const create = context.window.YTLibraryVideoCard.create;
+  const local = create({thumbnailPath: 'thumbs/local.jpg', thumbnailUrl: 'https://example.test/art.jpg', progressVideo: {watch_progress_percent: 50}});
+  assert.equal(local.children[0].children[0].src, '/thumbs/local.jpg');
+  assert.equal(local.children[0].children[1].style.width, '50%');
+  const remote = create({thumbnailUrl: 'https://example.test/art.jpg'});
+  assert.equal(remote.children[0].children[0].src, 'https://example.test/art.jpg');
+  assert.equal(remote.children[0].children[0].referrerPolicy, 'no-referrer');
+  assert.equal(remote.children[0].children[0].loading, 'lazy');
+  for (const url of ['javascript:bad', 'http://example.test/art.jpg', '//example.test/art.jpg']) {
+    assert.equal(create({thumbnailUrl: url}).children.length, 1);
+  }
+  const empty = create({thumbnailPlaceholder: true});
+  assert.equal(empty.children[0].className, 'thumb-wrap');
+  assert.equal(empty.children[0].children.length, 0);
+});
+
+test('Search and History share watch terminology without inferring Music from category', () => {
+  const context = {latestWatchedAtLabel: () => 'today', escapeHtml: value => value,
+    compactWatchCountHtml: (video, terms) => ` 1 ${terms.noun}`};
+  vm.createContext(context);
+  vm.runInContext(namedFunctionSource(source('index.js'), 'videoWatchTerms') + '\n'
+    + namedFunctionSource(source('index.js'), 'latestWatchDateHtml'), context);
+  assert.match(context.latestWatchDateHtml({provider_label: 'Music', provider_action: 'Listened'}), /Last listened today 1 play/);
+  assert.match(context.latestWatchDateHtml({uploader_category: 'Music'}), /Last watched today 1 watch/);
+  assert.equal(context.videoWatchTerms({provider_label: 'Other'}).action, 'Played');
+  assert.match(namedFunctionSource(source('index.js'), 'playlistVideoCardFor'), /thumbnailUrl: video.provider_thumbnail_url/);
+});
+
 test('History labels provider listens and keeps undated feed groups explicit', () => {
   const indexSource = source('index.js');
   const context = {window: {YTLibraryTime: {format: value => `local:${value}`}}};
@@ -1896,9 +1929,10 @@ test('History labels provider listens and keeps undated feed groups explicit', (
   assert.equal(context.historyWatchedAtLabel({played_label: 'Last week'}), 'Last week');
   const card = namedFunctionSource(indexSource, 'historyRowCardFor');
   assert.match(card, /resultKind: video.provider_label/);
-  assert.match(card, /escapeHtml\(video.action \|\| 'Watched'\)/);
+  assert.match(card, /escapeHtml\(terms.action\)/);
   assert.match(card, /metadata_missing && video.provider_url/);
   assert.match(card, /titleHref: video.metadata_missing/);
-  assert.match(card, /noun: 'play', plural: 'plays'/);
+  assert.match(card, /videoWatchTerms\(video\)/);
+  assert.doesNotMatch(card, /createElement\('img'\)/);
   assert.match(indexSource, /appendPluginSearchWarnings\(meta, payload.pluginErrors/);
 });

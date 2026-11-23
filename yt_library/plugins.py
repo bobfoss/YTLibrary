@@ -58,6 +58,7 @@ PLUGIN_HOST_FEATURES = frozenset(
         "browser_collection_sections_v1",
         "browser_collection_headers_v1",
         "browser_worker_actions_v1",
+        "browser_video_card_artwork_v1",
     }
 )
 PLUGIN_ENTRY_POINT_GROUP = "yt_library.plugins"

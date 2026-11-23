@@ -112,14 +112,15 @@
     return Math.max(1, Math.min(100, Math.round(value)));
   }
 
-  function thumbnailWithProgress(path, video) {
+  function thumbnailWithProgress(path, video, remoteUrl = '') {
     const wrap = document.createElement('div');
     wrap.className = 'thumb-wrap';
     const image = document.createElement('img');
     image.className = 'thumb';
     image.loading = 'lazy';
     image.alt = '';
-    image.src = `/${path}`;
+    image.src = path ? `/${path}` : remoteUrl;
+    if (!path) image.referrerPolicy = 'no-referrer';
     wrap.append(image);
     const progress = watchProgressPercent(video);
     if (progress) {
@@ -256,8 +257,14 @@
   function create(options) {
     const article = document.createElement('article');
     article.className = ['card', options.className || ''].filter(Boolean).join(' ');
-    if (options.thumbnailPath) {
-      article.append(thumbnailWithProgress(options.thumbnailPath, options.progressVideo || {}));
+    const remoteThumbnail = typeof options.thumbnailUrl === 'string' && options.thumbnailUrl.startsWith('https://')
+      ? options.thumbnailUrl : '';
+    if (options.thumbnailPath || remoteThumbnail) {
+      article.append(thumbnailWithProgress(options.thumbnailPath, options.progressVideo || {}, remoteThumbnail));
+    } else if (options.thumbnailPlaceholder) {
+      const placeholder = document.createElement('div');
+      placeholder.className = 'thumb-wrap';
+      article.append(placeholder);
     } else if (options.noThumbnailClass) {
       article.classList.add(options.noThumbnailClass);
     }

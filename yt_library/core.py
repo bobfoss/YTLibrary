@@ -6659,6 +6659,7 @@ def save_my_activity_events(
     }
     watch_inserted = 0
     watch_existing = 0
+    new_watch_video_ids: dict[str, None] = {}
     subscription_inserted = 0
     subscription_existing = 0
 
@@ -6788,6 +6789,7 @@ def save_my_activity_events(
                 ),
             )
             watch_inserted += 1
+            new_watch_video_ids[video_id] = None
 
     for event in subscription_events:
         incoming_event_id = str(event.event_id)
@@ -6876,6 +6878,7 @@ def save_my_activity_events(
     return {
         "watch_events": len(watch_events),
         "watch_inserted": watch_inserted,
+        "new_watch_video_ids": list(new_watch_video_ids),
         "watch_existing": watch_existing,
         "subscription_events": len(subscription_events),
         "subscription_inserted": subscription_inserted,

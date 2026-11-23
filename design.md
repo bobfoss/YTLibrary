@@ -742,6 +742,15 @@ The browser `host` object passed to extension functions contains:
 - `ui.searchHighlight.snippetHtml(snippet)`: escapes everything and restores
   only literal `<mark>`/`</mark>` delimiters as YTL search-highlight markup.
 
+Shared video cards accept a cached `thumbnailPath` and an optional HTTPS
+`thumbnailUrl` fallback. The cached image takes precedence; remote artwork uses
+lazy loading and no referrer. `thumbnailPlaceholder` reserves an empty image area
+for occurrence layouts. Plugins using this option require
+`browser_video_card_artwork_v1` (browser feature `videoCardArtwork: 1`). Search,
+History and plugin adapters pass options to this renderer rather than building
+their own thumbnail DOM. Provider metadata uses the same canonical-first
+fallback helper for distinct Search results and History occurrences.
+
 Use `textContent` for ordinary plugin data. When markup is required, use host
 escaping and highlighting helpers. Never insert an untrusted API string through
 raw `innerHTML`.
