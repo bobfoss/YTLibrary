@@ -49,6 +49,11 @@ PLUGIN_HOST_FEATURES = frozenset(
         "plugin_search_filters_v1",
         "youtube_account_identity_v1",
         "partial_video_search_v1",
+        "youtube_browse_session_v1",
+        "my_activity_watch_pages_v1",
+        "browser_collection_sections_v1",
+        "browser_collection_headers_v1",
+        "browser_worker_actions_v1",
     }
 )
 PLUGIN_ENTRY_POINT_GROUP = "yt_library.plugins"
@@ -257,6 +262,7 @@ class PluginContext:
     _youtube_session_factory: Callable[[str], PluginYoutubeSession] | None = None
     _my_activity_session_factory: Callable[[], Any] | None = None
     _youtube_account_identity: Callable[[], dict[str, str]] | None = None
+    _youtube_browse_session_factory: Callable[[str], Any] | None = None
 
     def resolve_path(self, value: str | Path) -> Path:
         path = Path(value)
@@ -301,6 +307,12 @@ class PluginContext:
         if not callable(self._my_activity_session_factory):
             raise RuntimeError("My Activity sessions are unavailable")
         return self._my_activity_session_factory()
+
+    def youtube_browse_session(self, origin: str = "https://www.youtube.com") -> Any:
+        """Open a host-authenticated, read-only browse client at an allowed origin."""
+        if not callable(self._youtube_browse_session_factory):
+            raise RuntimeError("YouTube browse sessions are unavailable")
+        return self._youtube_browse_session_factory(origin)
 
     def youtube_account_identity(self) -> dict[str, str]:
         """Resolve the active cookie account's channel without exposing credentials."""
@@ -649,7 +661,13 @@ def _browser_collection(plugin_id: str, instance: Any) -> dict[str, str] | None:
         raise ValueError("Plugin browser collection requires a label")
     if plugin_id in {"search", "videos", "clips", "playlists", "channels", "history", "admin", "api", "plugins"}:
         raise ValueError("Plugin browser collection conflicts with a host route")
-    return {"path": f"/{plugin_id}", "label": str(value["label"]).strip()}
+    result = {"path": f"/{plugin_id}", "label": str(value["label"]).strip()}
+    if "section" in value:
+        section = str(value["section"]).strip()
+        if not section or len(section) > 80:
+            raise ValueError("Plugin browser collection section requires 1-80 characters")
+        result["section"] = section
+    return result
 
 
 def _asset_error(message: str) -> bytes:
@@ -1276,7 +1294,12 @@ class PluginManager:
     ) -> None:
         self._config = config
         self._db_path = Path(db_path) if db_path is not None else None
-        from .plugin_transport import PluginMyActivitySession
+        from .plugin_transport import PluginMyActivitySession, PluginYoutubeBrowseSession
+
+        self._youtube_browse_session_factory = (
+            partial(PluginYoutubeBrowseSession, Path(youtube_cookie_file), str(proxy_url or ""))
+            if youtube_cookie_file is not None else None
+        )
 
         self._my_activity_session_factory = (
             partial(PluginMyActivitySession, Path(my_activity_cookie_file), str(proxy_url or ""))
@@ -1401,6 +1424,7 @@ class PluginManager:
                 _youtube_session_factory=self._youtube_session_factory,
                 _youtube_account_identity=self._youtube_account_identity,
                 _my_activity_session_factory=self._my_activity_session_factory,
+                _youtube_browse_session_factory=self._youtube_browse_session_factory,
             )
             instance.start(context)
             record.instance = instance

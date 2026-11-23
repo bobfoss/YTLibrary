@@ -293,6 +293,9 @@ window.YTLibraryBrowserPlugins = Object.freeze({
     searchResultPresentations: 1,
     unifiedSearchCards: 1,
     browserCollections: 1,
+    browserCollectionSections: 1,
+    browserCollectionHeaders: 1,
+    browserWorkerActions: 1,
     pluginSearchFilters: 1,
   }),
   register: registerBrowserPlugin,
@@ -4834,6 +4837,14 @@ function browserPluginHost(pluginId) {
     supports: capability => browserPluginSupports(pluginId, capability),
     libraryChannels,
     libraryVideos,
+    enqueueWorker: async processId => {
+      const processes = browserPluginStatus(pluginId)?.workerProcesses || [];
+      if (!processes.some(process => process.id === processId)) throw new Error('Unknown plugin process');
+      const response = await fetch(`/api/admin/plugins/${encodeURIComponent(pluginId)}/processes/${encodeURIComponent(processId)}/enqueue`, { method: 'POST' });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(payload.error || `Could not queue work (${response.status})`);
+      return payload;
+    },
     refreshSearch: async () => {
       omniSearchCache.clear();
       currentPage = 1;
@@ -5937,9 +5948,11 @@ function renderGroups() {
 
   const collections = browserCollectionPlugins();
   if (collections.length) {
-    const metaSection = sectionFor('Meta');
+    const sections = new Map();
     for (const plugin of collections) {
       const definition = browserPluginStatus(plugin.id).browserCollection;
+      const section = definition.section || 'Meta';
+      if (!sections.has(section)) sections.set(section, sectionFor(section));
       const link = document.createElement('a');
       link.className = 'group';
       link.href = definition.path;
@@ -5948,7 +5961,7 @@ function renderGroups() {
       link.addEventListener('click', event => {
         handleSidebarLinkClick(event, () => setBrowserUrl(definition.path));
       });
-      metaSection.appendChild(link);
+      sections.get(section).appendChild(link);
     }
   }
 
@@ -6892,6 +6905,10 @@ async function renderCurrentView() {
     searchResultsRendered = true;
     title.textContent = collection ? browserPluginStatus(collection.id).browserCollection.label : '';
     if (collection) setDocumentTitle(title.textContent);
+    if (collection && Number.isFinite(payload.catalogTotal)) {
+      const count = groupsEl.querySelector(`[data-key="__collection__:${collection.id}"] .count`);
+      if (count) count.textContent = filterCountText(payload.catalogTotal);
+    }
     const totalLabel = payload.resultsIncomplete
       ? `${total.toLocaleString()} results (incomplete)`
       : `${total.toLocaleString()}${payload.totalIsExact === false ? '+' : ''} results`;
@@ -6899,6 +6916,14 @@ async function renderCurrentView() {
       showLayout: true,
       sortHtml: searchResultsSortHtml(payload.counts?.plugins, collection?.collection.sorts),
     });
+    if (collection?.collection.renderHeader) {
+      try {
+        const header = collection.collection.renderHeader(payload, browserPluginHost(collection.id));
+        if (header instanceof HTMLElement) meta.appendChild(header);
+      } catch (error) {
+        pluginErrors.push({ id: collection.id, message: error.message });
+      }
+    }
     appendPluginSearchWarnings(meta, pluginErrors);
     if (!collection) renderSearchMetaFilters(payload);
     const pageInfo = remotePageInfo(total, rows.length, remoteLimit);

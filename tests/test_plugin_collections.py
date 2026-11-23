@@ -36,6 +36,15 @@ class BrowserCollectionTests(unittest.TestCase):
             _browser_collection("example", self.plugin)
         self.assertIsNone(_browser_collection("example", object()))
 
+    def test_plugin_can_declare_its_own_sidebar_section(self) -> None:
+        self.plugin.browser_collection = {"label": "Records", "section": "Custom section"}
+        self.assertEqual(_browser_collection("example", self.plugin),
+                         {"path": "/example", "label": "Records", "section": "Custom section"})
+        for section in ("", " " * 4, "x" * 81):
+            self.plugin.browser_collection["section"] = section
+            with self.assertRaises(ValueError):
+                _browser_collection("example", self.plugin)
+
     def test_direct_collection_page_load_uses_shell_and_disabled_route_is_absent(self) -> None:
         handler = object.__new__(LibraryHandler)
         handler.plugin_manager = self.manager

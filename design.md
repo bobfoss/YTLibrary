@@ -1107,6 +1107,38 @@ both the container label and its adjacent chevron operate the same disclosure
 node. Only collapsed node IDs are saved in config, so new groups are expanded
 by default and no plugin-specific state enters the core contract.
 
+### Additional collection and authenticated browse services
+
+Optional `browser_collection.section` (feature `browser_collection_sections_v1`)
+places a plugin collection under that sidebar heading. Collections without it
+continue to share Meta. Sections appear between Videos and Playlists only while
+their providers are ready; core does not name a plugin's section.
+
+`browser_collection_headers_v1` allows `collection.renderHeader(payload, host)`
+to return an HTMLElement beneath the collection controls. Failures are contained
+as provider warnings. A collection response may include numeric `catalogTotal`
+to refresh its sidebar count independently of filtered result totals.
+`browser_worker_actions_v1` adds `host.enqueueWorker(processId)`, limited to that
+plugin's declared processes and backed by the existing Admin queue action.
+
+With `youtube_browse_session_v1`, `context.youtube_browse_session(origin)` opens
+a browse-only authenticated client at `https://www.youtube.com` or
+`https://music.youtube.com`. The returned `browse(browse_id=...)` or
+`browse(continuation=...)` uses host-owned cookies, client context, origin auth,
+account/brand headers, configured proxy and pacing. Requests are bounded to
+64 KiB, responses to 16 MiB, and cross-origin redirects are rejected. No mutation
+endpoints or authentication material are exposed.
+
+With `my_activity_watch_pages_v1`, the existing context manager returned by
+`context.my_activity_session()` offers `youtube_watch_pages()`. It yields
+`{events, complete, activityRecords}`; each event has stable `event_id`, `video_id`,
+`watched_at` in UTC, `title`, `url` and `source`. After bootstrap, pages request
+up to 1,000 activity records. Continuation/session secrets remain host-owned;
+consumers must bound pages and honor cancellation. Credential errors expose
+`authentication_required = True` so providers can distinguish fallback policy
+from transient failures. Opaque record tokens are scoped by timestamp because
+Google reuses them across distinct watch occurrences.
+
 ### Host-owned worker queue
 
 A plugin may declare worker processes through a `worker_processes` iterable or

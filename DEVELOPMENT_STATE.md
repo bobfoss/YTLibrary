@@ -165,7 +165,19 @@ facts, transient PIDs, or other runtime-only data here.
 
 ## Optional Plugin Boundary
 
-- The five implemented plugins have public repositories under `bobfoss` on
+- YT Music is a sixth local development plugin in the sibling `YT Music`
+  repository (`yt-music`, entry point `music`). It adds Music → Music at `/music`,
+  prefers exact My Activity records explicitly linked to `music.youtube.com`,
+  and uses the authenticated YTM feed when Google authentication is unavailable.
+  Exact listens and the coarse feed remain separate in its own database; neither
+  creates or removes core watch occurrences. It uses generic browse transport,
+  exact activity projections, collection sections/headers, and browser worker
+  actions. Its package is not yet published in the release catalog.
+- My Activity record identity combines Google's opaque token and timestamp;
+  the same token can identify different YouTube/Music occurrences. Exact watch
+  event identity remains video ID plus timestamp, with no schema migration.
+
+- Five plugins have public repositories under `bobfoss` on
   GitHub, listed in `plugins/catalog.json`; all five and YTL are licensed
   GPL-3.0-or-later. All five have approved, hash-verified wheel/sdist releases.
   `scripts/build_plugin_release.py`, `smoke_plugin_wheel.py`, and

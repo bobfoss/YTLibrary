@@ -3,16 +3,62 @@ from __future__ import annotations
 import tempfile
 import threading
 import unittest
+import json
+import urllib.request
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from yt_library.plugin_transport import PluginMyActivitySession
+from yt_library.plugin_transport import PluginMyActivitySession, PluginYoutubeBrowseSession, _SameOriginRedirect
 from yt_library.plugins import PluginManager, PluginWorkerRuntime, PluginYoutubeSession
 from tests.support import migrated_connection
 from tests.test_plugins import FakeEntryPoint, FakePlugin
 
 
 class PluginServiceTests(unittest.TestCase):
+    def test_browse_transport_rejects_other_origins_and_cross_origin_redirects(self):
+        for origin in ("https://example.com", "http://music.youtube.com", "https://music.youtube.com@evil.test"):
+            with self.assertRaises(ValueError):
+                PluginYoutubeBrowseSession(Path("unused"), "", origin)
+        with self.assertRaises(RuntimeError):
+            _SameOriginRedirect().redirect_request(urllib.request.Request("https://music.youtube.com/", headers={"Authorization": "secret"}),
+                                                   None, 302, "redirect", {}, "https://example.com/")
+
+    def test_browse_transport_owns_auth_context_limits_and_client_headers(self):
+        session = object.__new__(PluginYoutubeBrowseSession)
+        session._origin = "https://music.youtube.com"
+        session._lock = threading.Lock()
+        session._jar = Mock()
+        session._config = {"INNERTUBE_CONTEXT_CLIENT_NAME": 67, "SESSION_INDEX": 2, "DELEGATED_SESSION_ID": "brand"}
+        session._context = {"client": {"clientVersion": "test", "clientName": "WEB_REMIX"}}
+        session._read = Mock(return_value=b'{"contents":{}}')
+        with patch("yt_library.core.sapisid_auth_header", return_value="private"):
+            session.browse(browse_id="example")
+            request = session._read.call_args.args[0]
+            self.assertEqual(request.get_header("Origin"), "https://music.youtube.com")
+            self.assertEqual(request.get_header("X-youtube-client-name"), "67")
+            self.assertEqual(request.get_header("X-goog-authuser"), "2")
+            self.assertEqual(request.get_header("X-goog-pageid"), "brand")
+            self.assertEqual(json.loads(request.data)["context"], session._context)
+            for kwargs in ({}, {"browse_id": "one", "continuation": "two"}, {"continuation": "x" * 65536}):
+                with self.assertRaises(ValueError):
+                    session.browse(**kwargs)
+            session._read.return_value = b'{"responseContext":{"loggedOut":true}}'
+            with self.assertRaisesRegex(RuntimeError, "signed out"):
+                session.browse(browse_id="example")
+
+    def test_activity_watch_projection_paginates_without_exposing_session_secrets(self):
+        from tests.test_my_activity import bootstrap_page, activity_record
+        session = object.__new__(PluginMyActivitySession)
+        bootstrap = bootstrap_page(activity_record(1_785_376_234_140_162, "token", "Song", "Watched", "https://music.youtube.com/watch?v=abcdefghijk"))
+        terminal = json.dumps([["wrb.fr", "rpc-id", json.dumps([None, None]), None]])
+        session.request_text = Mock(side_effect=[bootstrap, terminal])
+        pages = list(session.youtube_watch_pages())
+        self.assertEqual(len(pages), 2)
+        self.assertTrue(pages[-1]["complete"])
+        self.assertEqual(pages[0]["events"][0]["url"], "https://music.youtube.com/watch?v=abcdefghijk")
+        self.assertNotIn("xsrf-token", json.dumps(pages))
+        self.assertNotIn("session-id", json.dumps(pages))
+
     def test_account_identity_is_host_owned_lazy_and_exposed_to_plugins(self):
         plugin = FakePlugin()
         identity = Mock(return_value={"channel_id": "UC" + "a" * 22, "checked_at": "2026-10-03T00:00:00Z"})

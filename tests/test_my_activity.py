@@ -72,6 +72,22 @@ def activity_payload(
 
 
 class MyActivityTests(unittest.TestCase):
+    def test_reused_token_keeps_distinct_youtube_and_music_occurrences(self) -> None:
+        rows = [activity_record(1_785_376_234_140_162, "shared", "Song", "Watched", "https://www.youtube.com/watch?v=abcdefghijk"),
+                activity_record(1_785_376_234_140_163, "shared", "Song", "Watched", "https://music.youtube.com/watch?v=abcdefghijk")]
+        page = _activity_page_from_payload(activity_payload(rows))
+        self.assertEqual(len(page.record_ids), 2)
+        self.assertEqual(len(page.events), 2)
+        self.assertNotEqual(page.events[0].event_id, page.events[1].event_id)
+        with self.assertRaises(MyActivityError):
+            _activity_page_from_payload(activity_payload([rows[0], rows[0]]))
+
+    def test_explicit_empty_bootstrap_still_requires_youtube_rpc_metadata(self) -> None:
+        page, _session = parse_my_activity_bootstrap(bootstrap_page(), allow_empty=True)
+        self.assertEqual(page.events, [])
+        with self.assertRaises(MyActivityError):
+            parse_my_activity_bootstrap(bootstrap_page())
+
     def test_parser_extracts_distinct_exact_watch_events(self) -> None:
         page = activity_page(
             activity_record(
@@ -489,6 +505,16 @@ class MyActivityTests(unittest.TestCase):
         self.assertEqual(page.activity_records, 0)
         self.assertEqual(page.events, [])
         self.assertEqual(page.continuation_token, "")
+
+    def test_continuation_parser_accepts_compact_terminal_empty_page(self) -> None:
+        response = json.dumps([["wrb.fr", "rpc-id", "[]", None]])
+        page = parse_my_activity_continuation_response(response, "rpc-id")
+        self.assertEqual(page.activity_records, 0)
+        self.assertEqual(page.events, [])
+        self.assertEqual(page.continuation_token, "")
+        for payload in ({}, "", [None, 123]):
+            with self.assertRaises(MyActivityError):
+                _activity_page_from_payload(payload)
 
     def test_continuation_walk_is_bounded_and_rejects_loops(self) -> None:
         first = _activity_page_from_payload(

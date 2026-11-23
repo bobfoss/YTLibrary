@@ -268,12 +268,26 @@ test('rapid collection input debounces locally and never activates global search
   assert.equal(context.selected, '__collection__:example');
 });
 
-test('Meta navigation sits between Videos and Playlists', () => {
-  const start = source.indexOf('function renderGroups()');
-  const end = source.indexOf('\nasync function ', start);
-  const groups = source.slice(start, end);
-  assert.ok(groups.indexOf("sectionFor('Videos')") < groups.indexOf("sectionFor('Meta')"));
-  assert.ok(groups.indexOf("sectionFor('Meta')") < groups.indexOf("sectionFor('Playlists')"));
+test('collections share default Meta or declare another section between Videos and Playlists', () => {
+  const sections = [];
+  const node = () => ({children: [], dataset: {}, replaceChildren() {}, addEventListener() {},
+    appendChild(child) { this.children.push(child); }});
+  const context = {
+    data: {counts: {}}, groupsEl: node(), searchFilterTree: node(), historyNav: null,
+    sectionFor: name => { const section = node(); sections.push({name, section}); return section; },
+    presetLink: node, searchFilterMount: () => ({}), appendSearchFilterCategory() {},
+    appendNavigationGroupTrees() {}, appendPluginSearchFilters() {}, syncSidebarSelection() {},
+    activeBrowserCollection: () => ({}), playlistChildren: new Map(), channelChildren: new Map(),
+    playlistMemberships: [], channelMemberships: [], document: {createElement: node},
+    browserCollectionPlugins: () => ['first', 'second', 'third'].map(id => ({id, search: {catalogCount: () => 2}})),
+    browserPluginStatus: id => ({browserCollection: {label: id, path: `/${id}`, ...(id === 'third' ? {section: 'Custom'} : {})}}),
+    escapeHtml: text => text, filterCountText: String,
+  };
+  load(context, 'renderGroups');
+  context.renderGroups();
+  assert.deepEqual(sections.map(item => item.name), ['Videos', 'Meta', 'Custom', 'Playlists', 'Channels']);
+  assert.equal(sections[1].section.children.length, 2);
+  assert.equal(sections[2].section.children[0].href, '/third');
 });
 
 test('multiple independent collections share Meta and require search registration', () => {
@@ -286,9 +300,6 @@ test('multiple independent collections share Meta and require search registratio
   assert.deepEqual(Array.from(context.browserCollectionPlugins(), value => value.id), ['second']);
   context.browserSearchPlugins = () => [];
   assert.equal(context.browserCollectionPlugins().length, 0);
-  const start = source.indexOf('function renderGroups()');
-  const groups = source.slice(start, source.indexOf('\nasync function ', start));
-  assert.equal((groups.match(/sectionFor\('Meta'\)/g) || []).length, 1);
 });
 
 test('provider options round-trip independent URL and preference state and forward API booleans', async () => {

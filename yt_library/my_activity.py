@@ -323,10 +323,15 @@ def _record_id(record: Any) -> str:
     token = record[5]
     if not isinstance(token, str) or not token:
         return ""
-    return hashlib.sha256(token.encode("utf-8", "replace")).hexdigest()
+    # Google can reuse a token across distinct YouTube and Music occurrences.
+    timestamp = record[4] if len(record) > 4 else None
+    identity = json.dumps([token, timestamp], separators=(",", ":"))
+    return hashlib.sha256(identity.encode("utf-8", "replace")).hexdigest()
 
 
 def _activity_page_from_payload(payload: Any) -> MyActivityPage:
+    if payload == []:
+        payload = [None, None]
     if (
         not isinstance(payload, list)
         or len(payload) < 2
@@ -459,6 +464,8 @@ def _wiz_global_data(page_text: str) -> dict[str, Any]:
 
 def parse_my_activity_bootstrap(
     page_text: str,
+    *,
+    allow_empty: bool = False,
 ) -> tuple[MyActivityPage, MyActivitySession]:
     """Parse the first activity page and the dynamic continuation parameters."""
 
@@ -474,7 +481,7 @@ def parse_my_activity_bootstrap(
             )
         except MyActivityError:
             continue
-        if not candidate_page.record_ids:
+        if not candidate_page.record_ids and not allow_empty:
             continue
         page = candidate_page
         rpc_id = candidate_rpc_id
