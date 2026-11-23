@@ -285,6 +285,8 @@ facts, transient PIDs, or other runtime-only data here.
   sidebar section, including Music, rather than above the navigation;
   Music also registers as a home Search result provider, exposing those filters
   under Music with independent result inclusion and stable provider facet counts.
+  Grouped plugin options reuse the core collapsible facet renderer, child controls,
+  group selection state and persisted expansion keys on both pages.
   Music keeps its history storage separate and requires no core schema changes.
 
 ## Service, Configuration, And Queue

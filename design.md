@@ -617,6 +617,10 @@ alongside query/pagination, and may return stable `filterCounts`. Registration
 with `search.fetch` mounts the provider's controls in its declared sidebar section;
 `fetchEmptyQuery` enables blank home Search browsing. Music reuses its collection
 fetch and filters here, with independent inclusion through its Music checkbox.
+Grouped options use the same `searchFacetHtml` and `metaFilterChildrenHtml`
+renderers as native facets, including collapsed branches, tri-state group
+selection, zero-count hiding and stable saved expansion state. Standalone plugin
+categories reuse the native category tree; ungrouped provider options stay flat.
 
 `partial_video_search_v1` lets `filter_videos` return a nonempty `search_error`
 alongside authoritative `video_ids` and empty `search_match_ids`. This means

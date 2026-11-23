@@ -113,14 +113,50 @@ function browserSearchFilterOptionsHtml(plugin, counts = null) {
     if (!groups.has(group)) groups.set(group, []);
     groups.get(group).push(option);
   }
-  return [...groups].map(([group, entries]) => `
-    ${group ? `<div class="filter-title">${escapeHtml(group)}</div>` : ''}
+  return [...groups].map(([group, entries], index) => {
+    if (group) {
+      const groupName = `search-options-${plugin.id}-${index}`;
+      const visibility = Object.fromEntries(entries.map(option => [option.key, filters[option.key]]));
+      const html = searchFacetHtml({
+        key: `options-${plugin.id}-${index}`, groupName, visibility,
+        definitions: entries, counts, allLabel: group, kind: plugin.id,
+        kindEnabled: activeBrowserCollection()?.id === plugin.id || searchKindEnabled(plugin.id),
+        filterAttribute: 'plugin-search-option', filterValuePrefix: `${plugin.id}:`,
+        showOptionsWithoutCounts: true,
+      });
+      renderedMetaFilterTreeGroups.get(groupName).pluginId = plugin.id;
+      return html;
+    }
+    return `
     <div class="search-meta-controls" role="group" aria-label="${escapeHtml(group || plugin.search.label + ' options')}">
       ${entries.map(option => `<label class="meta-filter"><input type="checkbox"
         data-plugin-search-option="${escapeHtml(plugin.id)}:${escapeHtml(option.key)}"
         ${filters[option.key] ? 'checked' : ''}> <span>${escapeHtml(option.label)}</span>${counts && Number.isFinite(counts[option.key])
           ? ` <span class="meta-filter-count">${counts[option.key].toLocaleString()}</span>` : ''}</label>`).join('')}
-    </div>`).join('');
+    </div>`;
+  }).join('');
+}
+
+function syncPluginOptionGroups() {
+  for (const [groupName, group] of renderedMetaFilterTreeGroups) {
+    if (group.pluginId) syncMetaFilterGroup(groupName);
+  }
+}
+
+function setPluginOptionGroup(groupName) {
+  const group = renderedMetaFilterTreeGroups.get(groupName);
+  const plugin = group?.pluginId ? browserSearchPlugin(group.pluginId) : null;
+  if (!plugin) return false;
+  setMetaFilterGroup(groupName, !allMetaFilterChildrenChecked(groupName));
+  const filters = browserPluginSearchFilters(plugin);
+  Object.assign(filters, group.visibility);
+  for (const option of plugin.search.filters) {
+    if (Object.prototype.hasOwnProperty.call(group.visibility, option.key)) {
+      saveFilterPreference(option.disabledPreferenceKey, !filters[option.key]);
+    }
+  }
+  syncMetaFilterGroup(groupName);
+  return true;
 }
 
 function renderCollectionSearchFilters(collection, counts = null) {
@@ -129,6 +165,7 @@ function renderCollectionSearchFilters(collection, counts = null) {
   collectionSearchFilters.hidden = !options;
   const html = options;
   if (collectionSearchFilters.innerHTML !== html) collectionSearchFilters.innerHTML = html;
+  syncPluginOptionGroups();
 }
 
 function browserSearchFieldDefinition(plugin) {
@@ -443,6 +480,9 @@ function browserPluginStateKey(plugin) {
   const parts = [plugin.id];
   const filters = browserPluginSearchFilters(plugin);
   if (Object.keys(filters).length) parts.push(JSON.stringify(filters));
+  if (!browserVideoFacetDefinition(plugin) && !browserClipFacetDefinition(plugin)) {
+    parts.push(searchKindEnabled(plugin.id) ? 'enabled' : 'disabled');
+  }
   if (browserVideoFacetDefinition(plugin)) {
     const state = browserVideoFacetState(plugin);
     parts.push(`v${state.present ? '1' : '0'}${state.absent ? '1' : '0'}`);
@@ -4124,6 +4164,69 @@ function searchFilterTreeToggleHtml(nodeId, label) {
   `;
 }
 
+function searchFacetHtml({
+  key,
+  visibility,
+  definitions,
+  counts,
+  allLabel = 'All',
+  kind,
+  groupName = `search-${key}`,
+  filterAttribute = 'search-meta-filter',
+  filterValuePrefix = `${key}:`,
+  childFacets = {},
+  optionsHtml = '',
+  countsAreExact = true,
+  kindEnabled = searchKindEnabled(kind),
+  showOptionsWithoutCounts = false,
+}) {
+  registerMetaFilterTreeGroup({
+    groupName,
+    visibility,
+    definitions,
+    childFacets,
+  });
+  const countsReady = showOptionsWithoutCounts || !countsAreExact || (counts !== null && counts !== undefined);
+  const visibleDefinitions = visibleMetaFilterDefinitions(
+    visibility,
+    kindEnabled && countsAreExact ? counts : null,
+    definitions,
+  );
+  if (!visibleDefinitions.length && !optionsHtml) return '';
+  const nodeId = searchFilterTreeNodeId('facet', key);
+  const expanded = searchFilterTreeExpanded.has(nodeId);
+  return `
+    <div class="search-meta-facet" data-search-kind-facet="${escapeHtml(kind)}" data-search-tree-node="${escapeHtml(nodeId)}">
+      ${searchFilterTreeToggleHtml(nodeId, allLabel)}
+      <label class="meta-filter meta-filter-parent">
+        ${parentFilterCheckboxHtml('data-meta-all-filter', groupName)}
+        <span>${escapeHtml(allLabel)}</span>
+      </label>
+      <div
+        id="${escapeHtml(searchFilterTreeChildrenId(nodeId))}"
+        class="search-meta-facet-children"
+        data-search-tree-children
+        ${expanded && (countsReady || optionsHtml) ? '' : 'hidden'}
+      >
+        <span class="search-tree-toggle-spacer" aria-hidden="true"></span>
+        <div class="search-meta-controls">
+          ${countsReady ? metaFilterChildrenHtml({
+            groupName,
+            filterAttribute,
+            filterValuePrefix,
+            visibility,
+            counts: kindEnabled ? counts : null,
+            definitions: visibleDefinitions,
+            childFacets,
+            treePath: [key],
+          }) : ''}
+          ${optionsHtml}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
 function searchMetaFiltersHtml(
   metaCounts,
   videoTypeCounts,
@@ -4138,65 +4241,7 @@ function searchMetaFiltersHtml(
   pluginFilterCounts = {},
 ) {
   renderedMetaFilterTreeGroups.clear();
-  const facetHtml = ({
-    key,
-    visibility,
-    definitions,
-    counts,
-    allLabel = 'All',
-    kind,
-    groupName = `search-${key}`,
-    filterAttribute = 'search-meta-filter',
-    filterValuePrefix = `${key}:`,
-    childFacets = {},
-    optionsHtml = '',
-  }) => {
-    registerMetaFilterTreeGroup({
-      groupName,
-      visibility,
-      definitions,
-      childFacets,
-    });
-    const countsReady = !countsAreExact || (counts !== null && counts !== undefined);
-    const visibleDefinitions = visibleMetaFilterDefinitions(
-      visibility,
-      searchKindEnabled(kind) && countsAreExact ? counts : null,
-      definitions,
-    );
-    if (!visibleDefinitions.length && !optionsHtml) return '';
-    const nodeId = searchFilterTreeNodeId('facet', key);
-    const expanded = searchFilterTreeExpanded.has(nodeId);
-    return `
-      <div class="search-meta-facet" data-search-kind-facet="${escapeHtml(kind)}" data-search-tree-node="${escapeHtml(nodeId)}">
-        ${searchFilterTreeToggleHtml(nodeId, allLabel)}
-        <label class="meta-filter meta-filter-parent">
-          ${parentFilterCheckboxHtml('data-meta-all-filter', groupName)}
-          <span>${escapeHtml(allLabel)}</span>
-        </label>
-        <div
-          id="${escapeHtml(searchFilterTreeChildrenId(nodeId))}"
-          class="search-meta-facet-children"
-          data-search-tree-children
-          ${expanded && (countsReady || optionsHtml) ? '' : 'hidden'}
-        >
-          <span class="search-tree-toggle-spacer" aria-hidden="true"></span>
-          <div class="search-meta-controls">
-            ${countsReady ? metaFilterChildrenHtml({
-              groupName,
-              filterAttribute,
-              filterValuePrefix,
-              visibility,
-              counts: searchKindEnabled(kind) ? counts : null,
-              definitions: visibleDefinitions,
-              childFacets,
-              treePath: [key],
-            }) : ''}
-            ${optionsHtml}
-          </div>
-        </div>
-      </div>
-    `;
-  };
+  const facetHtml = options => searchFacetHtml({...options, countsAreExact});
   const pluginVideoFacetHtml = plugin => {
     const definition = browserVideoFacetDefinition(plugin);
     return facetHtml({
@@ -4373,6 +4418,7 @@ function renderSearchMetaFilters({
   for (const plugin of browserClipFilterPlugins()) {
     syncMetaFilterGroup(`search-clip-plugin-${plugin.id}`, countsPending);
   }
+  syncPluginOptionGroups();
   for (const kind of [
     'videos',
     'clips',
@@ -5876,20 +5922,8 @@ function appendPluginSearchFilters(sectionForPlugin) {
   for (const plugin of plugins) {
     const kind = plugin.id;
     const label = plugin.search.label || kind;
-    const enabled = searchKindEnabled(kind);
-    const row = document.createElement('div');
-    row.className = `search-meta-kind${enabled ? '' : ' kind-disabled'}`;
-    row.innerHTML = `
-      <span class="search-tree-toggle-spacer" aria-hidden="true"></span>
-      <label class="search-meta-row-title">
-        ${parentFilterCheckboxHtml('data-search-kind-filter', kind)}
-        <span>${escapeHtml(label)}</span>
-        <span class="count" data-search-kind-count="${escapeHtml(kind)}">${enabled ? filterCountText(plugin.search.catalogCount?.(browserPluginStatus(kind))) : ''}</span>
-        <span class="search-meta-progress" data-search-meta-progress="${escapeHtml(kind)}" aria-hidden="true"></span>
-      </label>
-    `;
-    row.appendChild(searchFilterSlot(kind));
-    sectionForPlugin(plugin).appendChild(row);
+    appendSearchFilterCategory(sectionForPlugin(plugin), kind, label,
+      plugin.search.catalogCount?.(browserPluginStatus(kind)));
   }
 }
 
@@ -7751,7 +7785,16 @@ function handleMetaChange(event) {
     const option = plugin?.search?.filters?.find(item => item.key === key);
     if (!option) return;
     browserPluginSearchFilters(plugin)[key] = target.checked;
+    if (target.dataset.metaTreeGroup) {
+      setMetaFilterBranch(target.dataset.metaTreeGroup, key, target.checked);
+      syncMetaFilterGroup(target.dataset.metaTreeGroup);
+    }
     saveFilterPreference(option.disabledPreferenceKey, !target.checked);
+    currentPage = 1;
+    syncSearchUrlAndRender();
+    return;
+  }
+  if (target.dataset.metaAllFilter && setPluginOptionGroup(target.dataset.metaAllFilter)) {
     currentPage = 1;
     syncSearchUrlAndRender();
     return;

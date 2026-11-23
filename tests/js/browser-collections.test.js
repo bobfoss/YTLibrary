@@ -9,7 +9,7 @@ function load(context, ...names) {
   vm.createContext(context);
   for (const name of names) {
     const start = source.search(new RegExp(`(?:async )?function ${name}\\(`));
-    const end = source.indexOf('\n}', start) + 2;
+    const end = start + source.slice(start).search(/\n}\r?\n/) + 2;
     assert.ok(start >= 0 && end > start, name);
     vm.runInContext(source.slice(start, end), context);
   }
@@ -28,6 +28,7 @@ function setup() {
     appendUrlParams: (base, params) => `${base}?${params}`,
     applyPaginationParams: () => {},
     pluginSearchFilters: new Map(), collectionFilterCounts: new Map(), filterPreferenceEnabled: () => false,
+    syncPluginOptionGroups: () => {},
   };
   load(context, 'browserPluginSearchFilters', 'applyPluginSearchFilterLocation', 'appendPluginSearchFilterParams',
     'browserCollectionPlugins', 'activeBrowserCollection', 'browserCollectionUrl');
@@ -217,7 +218,7 @@ test('provider options render under their facet even while counts are loading or
     context[`${name}MetaFilterDefinitions`] = [];
   }
   load(context, 'browserSearchFilterOptionsHtml', 'searchFilterTreeChildrenId',
-    'searchFilterTreeNodeId', 'searchFilterTreeToggleHtml', 'filterCountText', 'searchMetaFiltersHtml');
+    'searchFilterTreeNodeId', 'searchFilterTreeToggleHtml', 'filterCountText', 'searchFacetHtml', 'searchMetaFiltersHtml');
   for (const [counts, exact] of [[null, true], [{videoPlugins: {example: {present: 2, absent: 3}}}, true], [null, false]]) {
     const html = context.searchMetaFiltersHtml(counts, null, null, null, null, null, null, null, null, exact);
     assert.equal((html.match(/data-plugin-search-option="example:first"/g) || []).length, 1);
@@ -398,10 +399,18 @@ test('collection groups retain stable counts while a new request loads and escap
   context.applyPluginSearchFilterLocation(plugin);
   context.collectionSearchFilters = {hidden: true, innerHTML: ''};
   context.escapeHtml = value => String(value).replaceAll('<', '&lt;');
-  load(context, 'browserSearchFilterOptionsHtml', 'renderCollectionSearchFilters');
+  Object.assign(context, {renderedMetaFilterTreeGroups: new Map(), searchFilterTreeExpanded: new Set(),
+    hideEmptyFilters: false, searchKindEnabled: () => true});
+  load(context, 'searchFacetHtml', 'registerMetaFilterTreeGroup', 'visibleMetaFilterDefinitions',
+    'searchFilterTreeNodeId', 'searchFilterTreeChildrenId', 'searchFilterTreeToggleHtml',
+    'parentFilterCheckboxHtml', 'metaFilterChildrenHtml', 'metaFilterCount', 'filterCountText',
+    'browserSearchFilterOptionsHtml', 'renderCollectionSearchFilters');
   context.renderCollectionSearchFilters(plugin, {first: 7, second: 3});
-  assert.match(context.collectionSearchFilters.innerHTML, /role="group" aria-label="Availability"/);
-  assert.match(context.collectionSearchFilters.innerHTML, /role="group" aria-label="Reactions"/);
+  assert.match(context.collectionSearchFilters.innerHTML, /aria-label="Expand Availability"/);
+  assert.match(context.collectionSearchFilters.innerHTML, /aria-label="Expand Reactions"/);
+  assert.match(context.collectionSearchFilters.innerHTML, /data-meta-all-filter="search-options-example-0"/);
+  assert.match(context.collectionSearchFilters.innerHTML, /data-meta-child-filter="search-options-example-0"/);
+  assert.doesNotMatch(context.collectionSearchFilters.innerHTML, /class="filter-title"/);
   context.browserPluginSearchFilters(plugin).first = false;
   context.renderCollectionSearchFilters(plugin);
   assert.match(context.collectionSearchFilters.innerHTML, /meta-filter-count">7/);
@@ -410,6 +419,50 @@ test('collection groups retain stable counts while a new request loads and escap
   context.renderCollectionSearchFilters(plugin, {first: 0, second: 3});
   assert.match(context.collectionSearchFilters.innerHTML, /&lt;unsafe>/);
   assert.match(context.collectionSearchFilters.innerHTML, /meta-filter-count">0/);
+  context.searchFilterTreeExpanded.add('facet:options-example-0');
+  context.renderCollectionSearchFilters(plugin);
+  assert.match(context.collectionSearchFilters.innerHTML, /aria-label="Collapse &lt;unsafe>"/);
+  context.hideEmptyFilters = true;
+  context.renderCollectionSearchFilters(plugin);
+  assert.doesNotMatch(context.collectionSearchFilters.innerHTML, /data-plugin-search-option="example:first"/);
+  assert.match(context.collectionSearchFilters.innerHTML, /data-plugin-search-option="example:second"/);
+});
+
+test('plugin group selection uses core state transitions and persists only its own children', () => {
+  const {context, plugin} = setupSearch();
+  context.applyPluginSearchFilterLocation(plugin);
+  const saved = [];
+  Object.assign(context, {renderedMetaFilterTreeGroups: new Map(),
+    browserSearchPlugin: () => plugin, searchFilterRegion: {querySelectorAll: () => []},
+    saveFilterPreference: (...args) => saved.push(args), syncMetaFilterGroup: () => {}});
+  load(context, 'registerMetaFilterTreeGroup', 'metaFilterGroupVisibility', 'metaFilterGroupExcludedKeys',
+    'setMetaFilterGroupState', 'setRenderedMetaFilterGroup', 'setMetaFilterGroup',
+    'allMetaFilterChildrenChecked', 'setPluginOptionGroup');
+  const groupName = 'search-options-example-0';
+  context.registerMetaFilterTreeGroup({groupName, visibility: {first: true}, definitions: [{key:'first'}]});
+  context.renderedMetaFilterTreeGroups.get(groupName).pluginId = plugin.id;
+  for (const expected of [false, true, false]) {
+    assert.equal(context.setPluginOptionGroup(groupName), true);
+    assert.equal(context.browserPluginSearchFilters(plugin).first, expected);
+    assert.equal(context.browserPluginSearchFilters(plugin).second, true);
+    assert.deepEqual(saved.at(-1), ['plugins.example.filters.hide_first', !expected]);
+  }
+  assert.equal(context.setPluginOptionGroup('search-videos'), false);
+  assert.match(source, /appendSearchFilterCategory\(sectionForPlugin\(plugin\), kind, label/);
+  assert.match(source, /const facetHtml = options => searchFacetHtml/);
+});
+
+test('standalone result inclusion changes the cache key even with saved child options', () => {
+  const {context, plugin} = setupSearch();
+  context.applyPluginSearchFilterLocation(plugin);
+  let enabled = false;
+  context.searchKindEnabled = () => enabled;
+  load(context, 'browserPluginStateKey');
+  const disabledKey = context.browserPluginStateKey(plugin);
+  enabled = true;
+  assert.notEqual(context.browserPluginStateKey(plugin), disabledKey);
+  enabled = false;
+  assert.equal(context.browserPluginStateKey(plugin), disabledKey);
 });
 
 

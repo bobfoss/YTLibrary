@@ -94,6 +94,7 @@ test('incomplete filter counts use unknown markers without dropping the selected
     searchContextKind: () => '', syncUploaderCategoryVisibility: () => {}, searchMetaFiltersHtml: () => '',
     searchKindFacetKeys: () => [], browserVideoFilterPlugins: () => [], browserClipFilterPlugins: () => [],
     browserResultSearchPlugins: () => [], syncSearchKindFilter: () => {}, updateSearchMetaProgress: () => {},
+    syncPluginOptionGroups: () => {},
   }, 'renderSearchMetaFilters');
   context.renderSearchMetaFilters({metaCounts: {}, countsAreExact: false});
   assert.deepEqual(counts.map(node => node.textContent), ['?', '?']);
