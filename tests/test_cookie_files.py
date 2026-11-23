@@ -94,6 +94,7 @@ class CookieFileTests(unittest.TestCase):
                         "google",
                         "valid",
                         "Authenticated request accepted.",
+                        checked_at="2026-11-23T19:31:53Z",
                     )
             finally:
                 conn.close()
@@ -123,7 +124,11 @@ class CookieFileTests(unittest.TestCase):
             try:
                 self.assertEqual(
                     core.cookie_auth_statuses(conn)["google"]["status"],
-                    "unknown",
+                    "valid",
+                )
+                self.assertEqual(
+                    core.cookie_auth_statuses(conn)["google"]["checked_at"],
+                    "2026-11-23T19:31:53Z",
                 )
                 logs = conn.execute("SELECT created_at, level, message FROM metadata_worker_log").fetchall()
                 self.assertEqual(len(logs), 1)

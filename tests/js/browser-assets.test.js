@@ -829,8 +829,36 @@ test('admin shows durable remote cookie status separately from update results', 
   assert.match(adminSource, /\['youtube', 'YouTube'\]/);
   assert.match(adminSource, /\['google', 'My Activity'\]/);
   assert.match(adminSource, /\['archivarix', 'Archivarix'\]/);
-  assert.match(adminSource, /Date\.parse\(modifiedAt\) > Date\.parse\(checkedAt\)/);
+  assert.doesNotMatch(namedFunctionSource(adminSource, 'effectiveCookieStatus'), /modifiedAt|cookieFileStatuses/);
   assert.match(adminSource, /renderUpdateCookieStatuses\(data\.cookieAuthStatuses \|\| \{\}\)/);
+});
+
+test('cookie tracker retains the last remote result through file changes until another check', () => {
+  const context = { cookieFileStatuses: {} };
+  vm.runInNewContext(namedFunctionSource(source('admin.js'), 'effectiveCookieStatus'), context);
+  for (const kind of ['youtube', 'google', 'archivarix']) {
+    for (const fileStatus of [
+      {exists: true, valid: true, modifiedAt: '2026-11-23T19:32:27Z', unexpiredMatchingCookieCount: 3},
+      {exists: true, valid: true, unexpiredMatchingCookieCount: 0},
+      {exists: false}, {exists: true, valid: false},
+    ]) {
+      context.cookieFileStatuses[kind] = fileStatus;
+      for (const status of ['valid', 'expired', 'rejected', 'error']) {
+        const result = context.effectiveCookieStatus(kind, {
+          status, checked_at: '2026-11-23T19:31:53Z', message: 'Observed response',
+        });
+        assert.equal(result.label, status);
+        assert.equal(result.checkedAt, '2026-11-23T19:31:53Z');
+        assert.equal(result.tone, status === 'valid' ? 'valid' : 'warn');
+        assert.match(result.message, /Last authentication check/);
+      }
+      const next = context.effectiveCookieStatus(kind, {status: 'expired', checked_at: '2026-11-24T12:00:00Z'});
+      assert.equal(next.label, 'expired');
+      assert.equal(next.checkedAt, '2026-11-24T12:00:00Z');
+    }
+    assert.equal(context.effectiveCookieStatus(kind, {}).label, 'not checked');
+    assert.equal(context.effectiveCookieStatus(kind, {}).checkedAt, '');
+  }
 });
 
 test('OAuth status follows the checkbox without altering cookie statuses or enabling API', () => {

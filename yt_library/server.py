@@ -84,7 +84,6 @@ from .core import (
     ROOT,
     admin_runtime_status,
     admin_status,
-    clear_cookie_auth_status,
     clear_external_service_block,
     clear_worker_queue,
     connect,
@@ -1892,7 +1891,6 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             conn = connect(self.db_path)
             try:
                 with conn:
-                    clear_cookie_auth_status(conn, kind)
                     log_worker_queue_event(
                         conn,
                         "info",

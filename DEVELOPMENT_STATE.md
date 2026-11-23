@@ -336,7 +336,9 @@ facts, transient PIDs, or other runtime-only data here.
   internal ordering. Rebuild replaces only regenerable core plan rows and
   preserves manual, plugin, recovery, Clip, and future non-plan work.
 - Cookie uploads are validated for the selected service and saved atomically.
-  Authentication status is durable current state; transition logging records
+  The Admin tracker retains the last authentication check's result and time
+  through uploads and automatic cookie rotation; only a new check replaces it.
+  File validity remains separate in cookie settings. Transition logging records
   entry into a non-valid state without repeating identical warnings. A service
   block caused by timeout, proxy, or quota evidence is separate from cookie
   validity.

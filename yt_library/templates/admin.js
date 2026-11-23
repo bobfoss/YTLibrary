@@ -214,19 +214,9 @@ function renderCookieStatus(kind, status) {
 }
 
 function effectiveCookieStatus(kind, authStatus) {
-  const fileStatus = cookieFileStatuses[kind] || {};
-  if (fileStatus.exists === false) return { label: 'not configured', tone: 'warn', checkedAt: '', message: fileStatus.message || '' };
-  if (fileStatus.exists && !fileStatus.valid) return { label: 'invalid file', tone: 'warn', checkedAt: '', message: fileStatus.message || '' };
-  if (fileStatus.exists && Number(fileStatus.unexpiredMatchingCookieCount || 0) === 0) {
-    return { label: 'expired', tone: 'warn', checkedAt: '', message: fileStatus.message || '' };
-  }
   const checkedAt = String(authStatus?.checked_at || '');
-  const modifiedAt = String(fileStatus.modifiedAt || '');
-  if (
-    !checkedAt
-    || (modifiedAt && Date.parse(modifiedAt) > Date.parse(checkedAt))
-  ) {
-    return { label: 'not checked', tone: '', checkedAt: '', message: 'The current cookie file has not been used successfully yet.' };
+  if (!checkedAt) {
+    return { label: 'not checked', tone: '', checkedAt: '', message: 'No authentication check has been recorded for this service.' };
   }
   const status = String(authStatus?.status || 'unknown');
   const labels = {
@@ -240,7 +230,7 @@ function effectiveCookieStatus(kind, authStatus) {
     label: labels[status] || 'not checked',
     tone: status === 'valid' ? 'valid' : (status === 'unknown' ? '' : 'warn'),
     checkedAt,
-    message: String(authStatus?.message || ''),
+    message: `Last authentication check. ${String(authStatus?.message || '')}`.trim(),
   };
 }
 
