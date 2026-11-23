@@ -96,6 +96,37 @@ class HistoryProjectionTests(unittest.TestCase):
         self.assertEqual(rows[0]['watch_date'], '2026-11-23')
         self.assertEqual(rows[1]['watch_date'], '2026-11-22')
 
+    def test_music_interleaves_with_mixed_precision_native_order_before_pagination(self):
+        self.conn.execute('DELETE FROM history_events')
+        self.conn.executemany("""INSERT INTO history_events
+            (event_id,video_id,watched_at,watch_date,time_precision,youtube_ordinal)
+            VALUES (?,'abcdefghijk',?,'2026-11-22',?,?)""", [
+                ('leading', None, 'date_only', 1),
+                ('newer', '2026-11-22T21:00:00Z', 'exact', 2),
+                ('middle', None, 'date_only', 3),
+                ('older', '2026-11-22T19:00:00Z', 'exact', 4),
+                ('trailing', None, 'date_only', 5)])
+        self.events = normalize_events('music', [
+            self.event('new', '2026-11-22T22:00:00Z'),
+            self.event('middle', '2026-11-22T20:00:00Z'),
+            self.event('old', '2026-11-22T18:00:00Z')])
+        expected = ['leading', 'plugin:music:new', 'newer', 'middle',
+                    'plugin:music:middle', 'older', 'trailing', 'plugin:music:old']
+        rows = self.search()['watch']
+        self.assertEqual([row['reconciled_id'] for row in rows], expected)
+        self.assertTrue(all(row['watched_at'] is None for row in rows
+                            if row['reconciled_id'] in {'leading', 'middle', 'trailing'}))
+        paged = [row['reconciled_id'] for offset in range(0, 8, 2)
+                 for row in self.search(limit=2, offset=offset)['watch']]
+        self.assertEqual(paged, expected)
+        self.assertEqual(self.search(query='Canonical')['totals']['filtered_watch_rows'], 8)
+
+    def test_conflicting_timestamps_do_not_reverse_known_native_sequence(self):
+        self.conn.execute("UPDATE history_events SET watched_at='2026-11-23T04:00:00Z' WHERE event_id='existing'")
+        self.events = normalize_events('music', [self.event('between', '2026-11-23T03:30:00Z')])
+        self.assertEqual([row['reconciled_id'] for row in self.search()['watch']],
+                         ['later', 'existing', 'plugin:music:between', 'date-only'])
+
     def test_normalization_rejects_ambiguous_time_ids_and_unsafe_links(self):
         for row in [self.event('bad', '2026-11-22T12:00:00'), self.event('bad', video_id='invalid'),
                     self.event('bad', url='javascript:alert(1)'), self.event('bad', watch_date='2026-13-01')]:

@@ -52,7 +52,6 @@ def prepare_history(conn: sqlite3.Connection, events: list[dict[str, Any]], disp
     Match one-to-one by shared activity identity, then exact video/time. A second
     listen never disappears merely because it shares a video or calendar day.
     """
-    conn.create_function("history_sort_time", 1, lambda value: exact_time(value) if value else "", deterministic=True)
     previous = conn.execute("SELECT type FROM sqlite_temp_master WHERE name='browser_history_events'").fetchone()
     if previous:
         kind = "VIEW" if previous[0] == "view" else "TABLE"
@@ -120,3 +119,44 @@ def prepare_history(conn: sqlite3.Connection, events: list[dict[str, Any]], disp
     conn.execute("CREATE UNIQUE INDEX temp.browser_history_identity ON browser_history_events(event_id)")
     conn.execute("CREATE INDEX temp.browser_history_video ON browser_history_events(video_id)")
     conn.execute("CREATE INDEX temp.browser_history_date ON browser_history_events(watch_date)")
+    _assign_history_order(conn)
+
+
+def _assign_history_order(conn: sqlite3.Connection) -> None:
+    """Merge timed events into the native sequence without fabricating times.
+
+    Live ordinals can disagree with collected timestamps after another watch.
+    Preserve that sequence by making its sorting anchors monotonic. Date-only
+    rows follow their preceding anchor; leading rows precede the timed day.
+    These anchors are private ordering keys, never occurrence timestamps.
+    """
+    days: dict[str, list[sqlite3.Row]] = defaultdict(list)
+    for row in conn.execute("""SELECT event_id, watched_at, watch_date, youtube_ordinal, source_type
+            FROM browser_history_events"""):
+        days[row["watch_date"] or (row["watched_at"] or "")[:10]].append(row)
+    ordered_ids = []
+    for day in sorted(days, reverse=True):
+        rows = days[day]
+        native = sorted((row for row in rows if row["youtube_ordinal"] is not None
+                         and row["source_type"] != "plugin"),
+                        key=lambda row: (row["youtube_ordinal"], row["event_id"]))
+        anchors = {}
+        following = ""
+        for row in reversed(native):
+            if row["watched_at"]:
+                following = max(following, exact_time(row["watched_at"]))
+                anchors[row["event_id"]] = following
+        preceding = "~"
+        positions = {}
+        for position, row in enumerate(native):
+            preceding = anchors.get(row["event_id"], preceding)
+            positions[row["event_id"]] = (preceding, -position)
+        ordered = sorted(rows, key=lambda row: (
+            *positions.get(row["event_id"], (
+                exact_time(row["watched_at"]) if row["watched_at"] else "",
+                -len(native) - (row["youtube_ordinal"] or 0))),
+            row["event_id"]), reverse=True)
+        ordered_ids.extend(row["event_id"] for row in ordered)
+    conn.execute("ALTER TABLE browser_history_events ADD COLUMN history_sort_order INTEGER")
+    conn.executemany("UPDATE browser_history_events SET history_sort_order=? WHERE event_id=?",
+                     enumerate(ordered_ids))

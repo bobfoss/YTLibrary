@@ -1797,9 +1797,12 @@ or distinct unmatched events at the same instant, remain separate. Missing core
 metadata uses supplied identity without creating canonical video rows.
 
 History list, search, totals, channel filters, bootstrap counts and heatmap use
-this same merged universe. With contributions, exact occurrences sort by instant
-within the configured local day, followed by date-only observations in their
-source order. Entries without a reliable day sort last, retain raw date-group
+this same merged universe. Within each local day, native live-history ordinals
+remain authoritative. Exact timestamps anchor additional listens into that
+sequence; date-only rows remain after their preceding anchor, with leading
+date-only rows before timed entries. Conflicting native timestamps use monotonic
+sorting anchors to preserve known watch order, without changing displayed or
+stored timestamps. Entries without a reliable day sort last, retain raw date-group
 labels, and do not enter daily heatmap counts. No midnight time is fabricated.
 
 Music contributes saved exact listens even while its standalone page uses the

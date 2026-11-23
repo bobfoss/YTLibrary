@@ -4104,8 +4104,7 @@ def history_search_data(
     where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
     ordering = _history_event_order_sql()
     if plugin_events:
-        ordering = """COALESCE(he.watch_date, substr(he.watched_at,1,10),'') DESC,
-            he.watched_at IS NULL, history_sort_time(he.watched_at) DESC, he.youtube_ordinal, he.event_id"""
+        ordering = "he.history_sort_order"
     availability_category_sql = _video_availability_category_sql(
         video_id="he.video_id",
         availability="v.availability",
