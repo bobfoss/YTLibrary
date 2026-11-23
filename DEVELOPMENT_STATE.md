@@ -293,6 +293,10 @@ facts, transient PIDs, or other runtime-only data here.
   the same one-to-one activity-ID/exact-time matching as History. YTM-only
   listens show Music; unmatched native watches keep Video. Provider labels
   enrich the selected page without changing canonical identity or facet counts.
+  Music is checked by default on Search; its off state survives URL reloads.
+  Disabled result providers also exclude their exclusively classified canonical
+  videos before Search counts and pagination, using shared history matching.
+  Scoped video views retain their independent native filters.
   Search and History share canonical-first provider title/channel/duration
   fallbacks, artwork selection and playback terminology. The shared video-card
   builder owns cached/HTTPS thumbnail rendering and empty placeholders; Music

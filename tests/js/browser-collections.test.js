@@ -496,3 +496,31 @@ test('collection options move below the active link when switching sections and 
     assert.equal(context.searchFilterTree.children.length, 0);
   }
 });
+
+test('default-on result providers preserve an explicit off choice across Search URL reloads', () => {
+  const {plugin, context} = setupSearch();
+  plugin.search.defaultEnabled = true;
+  Object.assign(context, {
+    pluginSearchVisibility: new Map(), defaultSearchMetaVisibility: {}, searchMetaVisibility: {},
+    browserSearchPlugin: () => plugin, searchFields: [],
+    searchOptInKeys: () => [], historyNavigationDate: '', pendingHistoryDate: '',
+    searchSortOptions: new Set(['newest']), currentBrowserUrl: () => '/search',
+    rememberSearchUrl() {}, updateSearchUrl() {},
+  });
+  load(context, 'resetSearchMetaVisibility', 'setSearchKindFilter', 'applySearchLocation', 'applyMetaFilterParam');
+  context.applySearchPresetState = () => context.resetSearchMetaVisibility();
+  context.searchKindEnabled = () => context.pluginSearchVisibility.get(plugin.id) === true;
+  context.applySearchLocation('/search', new URLSearchParams());
+  assert.equal(context.searchKindEnabled(), true);
+  context.setSearchKindFilter(plugin.id, false);
+  const url = context.searchUrl();
+  assert.equal(new URLSearchParams(url.split('?')[1]).get('plugin-example'), '0');
+  context.applySearchLocation('/search', new URLSearchParams(url.split('?')[1]));
+  assert.equal(context.searchKindEnabled(), false);
+  for (const enabled of [true, false, true, false, true]) context.setSearchKindFilter(plugin.id, enabled);
+  context.applySearchLocation('/search', new URLSearchParams(context.searchUrl().split('?')[1]));
+  assert.equal(context.searchKindEnabled(), true);
+  delete plugin.search.defaultEnabled;
+  context.applySearchLocation('/search', new URLSearchParams());
+  assert.equal(context.searchKindEnabled(), false);
+});

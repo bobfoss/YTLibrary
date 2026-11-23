@@ -324,7 +324,7 @@ function registerBrowserPlugin(plugin) {
     if (!videoFacet && !clipFacet) {
       pluginSearchVisibility.set(
         pluginId,
-        filterPreferenceEnabled(String(plugin.search.preferenceKey || '')),
+        plugin.search.defaultEnabled === true || filterPreferenceEnabled(String(plugin.search.preferenceKey || '')),
       );
     }
   }
@@ -1555,7 +1555,7 @@ function resetSearchMetaVisibility() {
     if (!browserVideoFacetDefinition(plugin) && !browserClipFacetDefinition(plugin)) {
       pluginSearchVisibility.set(
         plugin.id,
-        filterPreferenceEnabled(String(plugin.search.preferenceKey || '')),
+        plugin.search.defaultEnabled === true || filterPreferenceEnabled(String(plugin.search.preferenceKey || '')),
       );
     }
   }
@@ -1811,8 +1811,9 @@ function searchUrl() {
         );
       }
     }
-    if (!videoFacet && !clipFacet && searchKindEnabled(plugin.id)) {
-      params.set(plugin.search.hashParam || `plugin-${plugin.id}`, '1');
+    if (!videoFacet && !clipFacet
+      && (searchKindEnabled(plugin.id) || plugin.search.defaultEnabled === true)) {
+      params.set(plugin.search.hashParam || `plugin-${plugin.id}`, searchKindEnabled(plugin.id) ? '1' : '0');
     }
   }
   if (searchSortExplicit || searchResultsSort !== preferredSearchResultsSort(query)) {
@@ -1953,7 +1954,7 @@ function applySearchLocation(pathname, params) {
     }
     if (!videoFacet && !clipFacet) {
       const hashParam = plugin.search.hashParam || `plugin-${plugin.id}`;
-      if (params.get(hashParam) === '1') pluginSearchVisibility.set(plugin.id, true);
+      if (params.has(hashParam)) pluginSearchVisibility.set(plugin.id, params.get(hashParam) === '1');
     }
   }
   const requestedSort = params.get('sort') || '';
@@ -5177,8 +5178,14 @@ async function fetchOmniSearch(query, page = currentPage) {
     .filter(Boolean)
     .join(',');
   for (const plugin of browserServerSearchPlugins(query)) coreParams.append('result_plugin', plugin.id);
+  if (!activeSearchScope && !activeSearchPreset) {
+    for (const plugin of browserResultSearchPlugins()) {
+      if (!searchKindEnabled(plugin.id)) coreParams.append('exclude_history_plugin', plugin.id);
+    }
+  }
   for (const plugin of browserSearchPlugins()) appendPluginSearchFilterParams(coreParams, plugin, true);
   const videoPluginFacetCountsKey = JSON.stringify([
+    pluginKey,
     query,
     searchFieldsValue,
     kindsValue,

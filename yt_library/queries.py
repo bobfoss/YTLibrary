@@ -17,7 +17,9 @@ from .annotations import (
     attach_annotations,
 )
 from .broadcasts import effective_broadcast_status, effective_broadcast_status_sql
-from .history_projection import apply_history_metadata, history_video_metadata, prepare_history
+from .history_projection import (
+    apply_history_metadata, exclusive_history_providers, history_video_metadata, prepare_history,
+)
 from .core import (
     archivarix_media_url,
     history_match_type_label,
@@ -3055,8 +3057,17 @@ def omni_search_data(
     display_timezone: str = "UTC",
     plugin_result_descriptors: Sequence[Mapping[str, Any]] = (),
     plugin_history_events: list[dict[str, Any]] | None = None,
+    excluded_history_plugins: Collection[str] = (),
 ) -> dict[str, Any]:
     query = query.strip()
+    if excluded_history_plugins and plugin_history_events:
+        providers = exclusive_history_providers(
+            conn, (event["video_id"] for event in plugin_history_events), plugin_history_events,
+        )
+        video_id_exclusion_filters = (*video_id_exclusion_filters, {
+            video_id for video_id, provider in providers.items()
+            if provider["id"] in excluded_history_plugins
+        })
     if query and plugin_result_descriptors:
         video_search_match_ids = set(video_search_match_ids) | {
             row["video_id"] for row in plugin_result_descriptors

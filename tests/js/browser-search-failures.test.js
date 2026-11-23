@@ -19,6 +19,7 @@ function load(context, ...names) {
 function setup(fetch) {
   const context = {
     URLSearchParams, currentPage: 1, pageSizeNumber: () => 50,
+    activeSearchScope: '', activeSearchPreset: '', browserResultSearchPlugins: () => [],
     activeBrowserCollection: () => null, searchFieldParamValue: () => 'titles',
     selectedSearchResultKinds: () => ['video'], searchPlaylistGroupKey: '', searchChannelGroupKey: '',
     partialCompletionMinimumPercent: 1, searchResultsSort: 'newest', searchMetaVisibility: {},
@@ -57,6 +58,25 @@ test('partial search is explicit and is not cached as a complete result or facet
   assert.equal(context.omniSearchCache.size, 1);
   await context.fetchOmniSearch('needle');
   assert.equal(calls, 2);
+});
+
+test('provider exclusion reaches canonical search and invalidates cached results', async () => {
+  const requests = [];
+  const context = setup(async url => {
+    requests.push(new URL(url, 'http://localhost').searchParams);
+    return {ok: true, json: async () => ({total: 0, results: []})};
+  });
+  context.browserResultSearchPlugins = () => [{id: 'example'}];
+  context.searchKindEnabled = () => true;
+  await context.fetchOmniSearch('needle');
+  assert.equal(requests[0].has('exclude_history_plugin'), false);
+  context.searchKindEnabled = () => false;
+  await context.fetchOmniSearch('needle');
+  assert.equal(requests[1].get('exclude_history_plugin'), 'example');
+  context.activeSearchScope = 'videos';
+  context.omniSearchCache.clear();
+  await context.fetchOmniSearch('needle');
+  assert.equal(requests[2].has('exclude_history_plugin'), false);
 });
 
 test('restrictive search failures show the server explanation and are retryable', async () => {

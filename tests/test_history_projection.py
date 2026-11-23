@@ -157,6 +157,27 @@ class HistoryProjectionTests(unittest.TestCase):
         self.events += normalize_events('music', [self.event('repeat', '2026-11-23T01:00:00Z')])
         self.assertEqual(provider()['label'], 'Music')
 
+    def test_disabled_history_provider_excludes_canonical_cards_before_pagination(self):
+        self.conn.execute("DELETE FROM history_events WHERE event_id<>'existing'")
+        self.conn.execute("INSERT INTO videos(video_id,title) VALUES ('native00001','Native video')")
+        options = dict(plugin_history_events=self.events, result_kinds={'video'}, limit=1)
+        self.assertEqual(omni_search_data(self.conn, '', **options)['total'], 2)
+        hidden = omni_search_data(self.conn, '', excluded_history_plugins={'music'}, **options)
+        self.assertEqual(hidden['total'], 1)
+        self.assertEqual(hidden['counts']['videos'], 1)
+        self.assertEqual(hidden['results'][0]['item']['video_id'], 'native00001')
+        clamped = omni_search_data(self.conn, '', offset=1,
+            excluded_history_plugins={'music'}, **options)
+        self.assertEqual(clamped['offset'], 0)
+        self.assertEqual(clamped['results'][0]['item']['video_id'], 'native00001')
+        self.assertEqual(omni_search_data(self.conn, 'Canonical',
+            excluded_history_plugins={'music'}, **options)['total'], 0)
+        self.assertEqual(omni_search_data(self.conn, '',
+            excluded_history_plugins={'unrelated'}, **options)['total'], 2)
+        self.conn.execute("INSERT INTO history_events(event_id,video_id,watched_at,time_precision) VALUES ('native','abcdefghijk','2026-11-23T05:00:00Z','exact')")
+        self.assertEqual(omni_search_data(self.conn, '',
+            excluded_history_plugins={'music'}, **options)['total'], 2)
+
     def test_search_provider_label_reserves_activity_identity_and_handles_feed_only(self):
         self.conn.execute("DELETE FROM history_events WHERE event_id='date-only'")
         self.conn.execute("INSERT INTO my_activity_watch_events(event_id,video_id,watched_at) VALUES ('shared','abcdefghijk','2026-11-23T01:00:00Z')")
@@ -189,6 +210,9 @@ class HistoryProjectionTests(unittest.TestCase):
         handler._handle_library_get(urllib.parse.urlparse('/api/search?q=Canonical'))
         item = handler.send_json.call_args.args[0]['results'][0]['item']
         self.assertEqual(item['history_provider'], {'id': 'subtitles', 'label': 'Music'})
+        handler._handle_library_get(urllib.parse.urlparse(
+            '/api/search?q=Canonical&exclude_history_plugin=unrelated&exclude_history_plugin=subtitles'))
+        self.assertEqual(handler.send_json.call_args.args[0]['total'], 0)
 
     def test_search_and_history_share_provider_metadata_with_canonical_precedence(self):
         self.conn.execute("DELETE FROM history_events WHERE event_id<>'existing'")

@@ -567,6 +567,14 @@ owned by YT Library rather than individual plugins.
 
 ### Plugin filter integration
 
+Standalone browser result providers can declare `search.defaultEnabled: true`
+to start with their top-level checkbox checked. Search URLs preserve explicit
+on/off choices. On global Search, unchecked providers also exclude canonical
+videos classified exclusively to that history provider, using the same history
+matching as card labels. Exclusions apply before counts and pagination through
+the generic `exclude_history_plugin` search parameter; scoped native views keep
+their independent filters.
+
 Plugins must extend YT Library's filter model through the host contract rather
 than reimplementing core classification, filter UI, state, counts, or query
 composition. The detailed contract is documented in
