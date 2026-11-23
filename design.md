@@ -597,7 +597,8 @@ validated and forwarded unchanged through matching and page hydration.
 Browser `search.filters` entries declare `key`, `label`, unique `hashParam`, and
 namespaced `disabledPreferenceKey` (`plugins.<id>.*`). They default checked,
 render inside their plugin's sidebar facet, and persist in preferences and URLs.
-Collection pages show only their provider's options in a labeled sidebar group;
+Collection pages mount only their provider's options directly below its navigation
+link inside the declared sidebar section (or Meta by default);
 native filters remain hidden. Option choices stay separate from presence-facet
 parent toggles and remain available while counts load or search is unavailable.
 Generated Search URLs omit these text-matching options when the query is blank;

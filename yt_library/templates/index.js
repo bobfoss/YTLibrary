@@ -127,7 +127,7 @@ function renderCollectionSearchFilters(collection, counts = null) {
   if (collection && counts) collectionFilterCounts.set(collection.id, counts);
   const options = collection ? browserSearchFilterOptionsHtml(collection, collectionFilterCounts.get(collection.id)) : '';
   collectionSearchFilters.hidden = !options;
-  const html = options ? `<div class="filter-title">${escapeHtml(collection.search.label)}</div>${options}` : '';
+  const html = options;
   if (collectionSearchFilters.innerHTML !== html) collectionSearchFilters.innerHTML = html;
 }
 
@@ -837,7 +837,11 @@ const searchInFields = document.getElementById('search-in-fields');
 const refresh = document.getElementById('refresh');
 const groupsEl = document.getElementById('groups');
 const searchFilterTree = document.getElementById('search-for-filters');
-const collectionSearchFilters = document.getElementById('collection-search-filters');
+const collectionSearchFilters = document.createElement('div');
+collectionSearchFilters.id = 'collection-search-filters';
+collectionSearchFilters.className = 'search-filter-slot';
+collectionSearchFilters.setAttribute('aria-label', 'Collection filters');
+collectionSearchFilters.hidden = true;
 const searchFilterRegion = groupsEl.parentElement;
 const searchFields = [...document.querySelectorAll('.search-field')];
 
@@ -5972,6 +5976,9 @@ function renderGroups() {
         handleSidebarLinkClick(event, () => setBrowserUrl(definition.path));
       });
       sectionForPlugin(plugin).appendChild(link);
+      if (activeBrowserCollection()?.id === plugin.id) {
+        sectionForPlugin(plugin).appendChild(collectionSearchFilters);
+      }
     }
   }
   appendPluginSearchFilters(sectionForPlugin);

@@ -121,6 +121,7 @@
     .card-layout-button svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.5; }
     .search-filter-slot { display: grid; gap: var(--search-tree-row-gap); padding: 3px 10px 5px; }
     .search-meta-kind-children.search-filter-slot { padding: 0; }
+    .search-filter-slot[hidden] { display: none; }
     .search-meta-kind, .search-meta-facet {
       display: grid;
       grid-template-columns: 14px minmax(0, 1fr);
@@ -644,7 +645,6 @@
         </div>
       </div>
       <div id="search-for-filters" class="search-for-filters" aria-label="Result filters"></div>
-      <div id="collection-search-filters" class="filters" aria-label="Collection filters" hidden></div>
       <nav id="groups"></nav>
     </aside>
     <main>

@@ -239,7 +239,9 @@ test('search toolbar never duplicates provider options and sidebar changes use t
   assert.doesNotMatch(render, /browserSearchFilterOptionsHtml/);
   assert.match(source, /searchFilterRegion\.addEventListener\('change', handleMetaChange\)/);
   const html = fs.readFileSync(path.join(process.cwd(), 'yt_library/templates/index.html'), 'utf8');
-  assert.match(html, /<aside>[\s\S]*id="collection-search-filters"[\s\S]*<\/aside>/);
+  assert.doesNotMatch(html, /id="collection-search-filters"/);
+  assert.match(html, /\.search-filter-slot\[hidden\] \{ display: none; \}/);
+  assert.match(source, /collectionSearchFilters.className = 'search-filter-slot'/);
   assert.doesNotMatch(html.slice(html.indexOf('<main>')), /id="collection-search-filters"/);
 });
 
@@ -299,7 +301,7 @@ test('omni filters mount once in their navigation sections and scoped views reta
     const context = {
       data: {counts: {videos: 10, clips: 2, playlists: 3, channels: 4}},
       selected: scope === 'history' ? '__history__' : '__search__',
-      groupsEl: node(), searchFilterTree: node(), historyNav: null,
+      groupsEl: node(), searchFilterTree: node(), historyNav: null, collectionSearchFilters: node(),
       searchContextKind: () => ['history', 'collection'].includes(scope) ? '' : scope,
       activeBrowserCollection: () => scope === 'collection' ? provider : null,
       sectionFor: label => { const section = node(); sections.set(label, section); return section; },
@@ -322,6 +324,8 @@ test('omni filters mount once in their navigation sections and scoped views reta
     assert.deepEqual(slots(sections.get('Playlists')), ['', 'playlists'].includes(scope) ? ['playlists'] : []);
     assert.deepEqual(slots(sections.get('Channels')), ['', 'channels'].includes(scope) ? ['channels'] : []);
     assert.deepEqual(slots(sections.get('Custom')), scope === '' ? ['example'] : []);
+    assert.equal(sections.get('Custom').children.includes(context.collectionSearchFilters), scope === 'collection');
+    if (scope === 'collection') assert.equal(sections.get('Custom').children[1], context.collectionSearchFilters);
   }
 });
 
@@ -406,4 +410,36 @@ test('collection groups retain stable counts while a new request loads and escap
   context.renderCollectionSearchFilters(plugin, {first: 0, second: 3});
   assert.match(context.collectionSearchFilters.innerHTML, /&lt;unsafe>/);
   assert.match(context.collectionSearchFilters.innerHTML, /meta-filter-count">0/);
+});
+
+
+test('collection options move below the active link when switching sections and survive navigation rebuilds', () => {
+  const sections = new Map();
+  const node = () => ({children: [], dataset: {}, replaceChildren() { this.children = []; },
+    addEventListener() {}, appendChild(child) { this.children.push(child); }});
+  const providers = ['music', 'comments'].map(id => ({id, search: {catalogCount: () => 3}}));
+  const context = {
+    data: {counts: {}}, groupsEl: node(), searchFilterTree: node(), historyNav: null,
+    collectionSearchFilters: node(), activeBrowserCollection: () => providers[0],
+    sectionFor: name => { const section = node(); sections.set(name, section); return section; },
+    presetLink: node, appendSearchFilterCategory() {}, appendNavigationGroupTrees() {},
+    appendPluginSearchFilters() {}, syncSidebarSelection() {}, renderSearchMetaFilters() {}, renderedSearchFilterPayload: {},
+    playlistChildren: new Map(), channelChildren: new Map(), playlistMemberships: [], channelMemberships: [],
+    document: {createElement: node}, browserCollectionPlugins: () => providers,
+    browserPluginStatus: id => ({browserCollection: {label: id, path: `/${id}`, section: id === 'music' ? 'Music' : 'Meta'}}),
+    escapeHtml: String, filterCountText: String,
+  };
+  load(context, 'renderGroups');
+  for (const active of [providers[0], providers[0], providers[1], null, providers[0]]) {
+    context.activeBrowserCollection = () => active;
+    context.renderGroups();
+    const mounts = [...sections].filter(([, section]) => section.children.includes(context.collectionSearchFilters));
+    assert.equal(mounts.length, active ? 1 : 0);
+    if (active) {
+      assert.equal(mounts[0][0], active.id === 'music' ? 'Music' : 'Meta');
+      assert.equal(mounts[0][1].children[0].href, `/${active.id}`);
+      assert.equal(mounts[0][1].children[1], context.collectionSearchFilters);
+    }
+    assert.equal(context.searchFilterTree.children.length, 0);
+  }
 });

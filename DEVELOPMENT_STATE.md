@@ -274,7 +274,9 @@ facts, transient PIDs, or other runtime-only data here.
 
 - Music collection filters use live, bounded canonical video lookup projections
   for availability category, reactions and playlist membership. The host supports
-  grouped plugin collection options with provider-owned stable occurrence counts;
+  grouped plugin collection options with provider-owned stable occurrence counts.
+  Collection options mount below the active collection link in its declared
+  sidebar section, including Music, rather than above the navigation;
   Music keeps its history storage separate and requires no core schema changes.
 
 ## Service, Configuration, And Queue
