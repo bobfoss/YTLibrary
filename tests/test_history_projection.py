@@ -1,0 +1,139 @@
+from pathlib import Path
+import tempfile
+import unittest
+import urllib.parse
+from unittest.mock import Mock
+from yt_library import server
+
+from yt_library.history_projection import normalize_events
+from yt_library.plugins import PluginManager
+from yt_library.queries import history_activity_data, history_search_data
+from tests.support import migrated_connection
+from tests.test_plugins import FakeEntryPoint, FakePlugin
+
+
+class HistoryProjectionTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.conn = migrated_connection(Path(self.temp.name) / "test.sqlite3")
+        self.addCleanup(self.conn.close)
+        self.conn.execute("INSERT INTO channels(channel_id,title) VALUES ('UCtest','Uploader')")
+        self.conn.execute("INSERT INTO videos(video_id,title,channel_id) VALUES ('abcdefghijk','Canonical song','UCtest')")
+        self.conn.executemany("""INSERT INTO history_events(event_id,video_id,watched_at,watch_date,time_precision,youtube_ordinal)
+            VALUES (?,'abcdefghijk',?,?,?,?)""", [
+                ('existing', '2026-11-23T01:00:00Z', '2026-11-22', 'exact', 1),
+                ('later', '2026-11-23T03:00:00Z', '2026-11-22', 'exact', 0),
+                ('date-only', None, '2026-11-21', 'date_only', 2)])
+        self.events = normalize_events('music', [
+            self.event('same', '2026-11-23T01:00:00.000000Z'),
+            self.event('between', '2026-11-23T02:00:00Z'),
+            self.event('missing', '2026-11-23T00:30:00Z', video_id='12345678901', title='Unindexed song', channel='Artist'),
+        ])
+
+    def event(self, identity, timestamp=None, **kwargs):
+        return {'id': identity, 'video_id': 'abcdefghijk', 'watched_at': timestamp,
+                'label': 'Music', 'action': 'Listened', **kwargs}
+
+    def search(self, **kwargs):
+        return history_search_data(self.conn, kwargs.pop('query', ''), plugin_events=self.events,
+                                   display_timezone='America/Los_Angeles', **kwargs)
+
+    def test_combined_order_overlap_metadata_missing_video_and_read_only_storage(self):
+        result = self.search()
+        self.assertEqual([r['reconciled_id'] for r in result['watch']],
+                         ['later', 'plugin:music:between', 'existing', 'plugin:music:missing', 'date-only'])
+        self.assertEqual(result['totals']['watch_rows'], 5)
+        self.assertEqual(result['watch'][2]['action'], 'Listened')
+        self.assertEqual(result['watch'][2]['provider_label'], 'Music')
+        self.assertEqual(result['watch'][2]['metadata_title'], 'Canonical song')
+        self.assertEqual(result['watch'][3]['metadata_title'], 'Unindexed song')
+        self.assertEqual(result['watch'][3]['availability_category'], 'unknown')
+        self.assertEqual(result['watch'][3]['watch_date'], '2026-11-22')
+        self.assertEqual(self.conn.execute('SELECT COUNT(*) FROM history_events').fetchone()[0], 3)
+        self.assertEqual(self.conn.execute('SELECT COUNT(*) FROM videos').fetchone()[0], 1)
+        self.assertEqual(history_search_data(self.conn, '')['totals']['watch_rows'], 3)
+
+    def test_pagination_search_channels_and_heatmap_offsets_share_merged_universe(self):
+        self.assertEqual(self.search(limit=1, offset=1)['watch'][0]['reconciled_id'], 'plugin:music:between')
+        self.assertEqual(self.search(query='Artist')['totals']['filtered_watch_rows'], 1)
+        self.assertEqual(self.search(query='Unindexed', search_fields={'descriptions'})['watch'], [])
+        self.assertEqual(self.search(channel_id='UCtest')['totals']['filtered_watch_rows'], 4)
+        data = history_activity_data(self.conn, plugin_events=self.events, display_timezone='America/Los_Angeles')
+        self.assertEqual(data['activity'], [{'watch_date': '2026-11-22', 'watch_count': 4, 'offset': 0},
+                                            {'watch_date': '2026-11-21', 'watch_count': 1, 'offset': 4}])
+        for day in data['activity']:
+            self.assertEqual(self.search(limit=1, offset=day['offset'])['watch'][0]['watch_date'], day['watch_date'])
+
+    def test_repeated_same_instant_is_not_collapsed_and_coarse_feed_stays_undated(self):
+        self.events += normalize_events('music', [self.event('repeat', '2026-11-23T01:00:00Z'),
+                                                self.event('feed', played_label='Last week')])
+        result = self.search()
+        self.assertEqual(result['totals']['watch_rows'], 7)
+        self.assertEqual(result['watch'][-1]['played_label'], 'Last week')
+        self.assertIsNone(result['watch'][-1]['watched_at'])
+        self.assertIsNone(result['watch'][-1]['watch_date'])
+        self.assertEqual(sum(day['watch_count'] for day in history_activity_data(
+            self.conn, plugin_events=self.events, display_timezone='America/Los_Angeles')['activity']), 6)
+
+    def test_identity_matches_are_reserved_and_keep_occurrence_progress(self):
+        self.conn.execute("INSERT INTO my_activity_watch_events(event_id,video_id,watched_at) VALUES ('shared','abcdefghijk','2026-11-23T01:00:00Z')")
+        self.conn.execute("UPDATE history_events SET my_activity_event_id='shared',watch_progress_percent=75 WHERE event_id='existing'")
+        self.events = normalize_events('music', [self.event('time', '2026-11-23T01:00:00Z'),
+            self.event('identity', '2026-11-23T01:00:00Z', activity_id='shared')])
+        rows = self.search()['watch']
+        existing = next(row for row in rows if row['reconciled_id'] == 'existing')
+        self.assertEqual(existing['watch_progress_percent'], 75)
+        self.assertEqual(existing['provider_label'], 'Music')
+        self.assertIn('plugin:music:time', {row['reconciled_id'] for row in rows})
+        self.assertNotIn('plugin:music:identity', {row['reconciled_id'] for row in rows})
+
+    def test_fractional_seconds_sort_after_whole_second_and_midnight_is_local(self):
+        self.events = normalize_events('music', [self.event('fraction', '2026-11-23T03:00:00.000001Z'),
+                                               self.event('midnight', '2026-11-23T08:00:00Z')])
+        rows = self.search()['watch']
+        self.assertEqual([row['reconciled_id'] for row in rows[:3]], ['plugin:music:midnight', 'plugin:music:fraction', 'later'])
+        self.assertEqual(rows[0]['watch_date'], '2026-11-23')
+        self.assertEqual(rows[1]['watch_date'], '2026-11-22')
+
+    def test_normalization_rejects_ambiguous_time_ids_and_unsafe_links(self):
+        for row in [self.event('bad', '2026-11-22T12:00:00'), self.event('bad', video_id='invalid'),
+                    self.event('bad', url='javascript:alert(1)'), self.event('bad', watch_date='2026-13-01')]:
+            with self.assertRaises(ValueError):
+                normalize_events('music', [row])
+        with self.assertRaises(ValueError):
+            normalize_events('music', [self.event('same'), self.event('same')])
+
+    def test_http_list_and_activity_share_projection_and_surface_errors(self):
+        self.conn.commit()
+        handler = object.__new__(server.LibraryHandler)
+        handler.db_path = Path(self.temp.name) / "test.sqlite3"
+        handler.config_data = {"display_timezone": "America/Los_Angeles"}
+        handler.plugin_manager = Mock()
+        handler.plugin_manager.history_occurrences.return_value = {"events": self.events, "errors": []}
+        handler.send_json = Mock()
+        handler._handle_library_get(urllib.parse.urlparse("/api/history/search?limit=1&offset=1"))
+        data = handler.send_json.call_args.args[0]
+        self.assertEqual(data['watch'][0]['reconciled_id'], 'plugin:music:between')
+        self.assertEqual(data['totals']['watch_rows'], 5)
+        handler._handle_library_get(urllib.parse.urlparse("/api/history/activity"))
+        self.assertEqual(sum(day['watch_count'] for day in handler.send_json.call_args.args[0]['activity']), 5)
+        handler.plugin_manager.history_occurrences.return_value = {"events": [], "errors": [{"id": "music", "message": "Unavailable"}]}
+        handler._handle_library_get(urllib.parse.urlparse("/api/history/search?limit=1"))
+        data = handler.send_json.call_args.args[0]
+        self.assertEqual(data['totals']['watch_rows'], 3)
+        self.assertEqual(data['pluginErrors'][0]['id'], 'music')
+
+    def test_optional_provider_isolation_and_disabled_plugins(self):
+        plugin = FakePlugin()
+        plugin.history_occurrences = lambda: [self.event('one', '2026-11-22T12:00:00Z')]
+        manager = PluginManager({'plugins': {'subtitles': {'enabled': True}}},
+                                entry_points=[FakeEntryPoint(lambda: plugin)])
+        self.assertEqual(len(manager.history_occurrences()['events']), 1)
+        plugin.history_occurrences = lambda: [self.event('bad', 'invalid')]
+        result = manager.history_occurrences()
+        self.assertEqual(result['events'], [])
+        self.assertEqual(result['errors'][0]['id'], 'subtitles')
+        disabled = PluginManager({'plugins': {'subtitles': {'enabled': False}}},
+                                 entry_points=[FakeEntryPoint(lambda: plugin)])
+        self.assertEqual(disabled.history_occurrences(), {'events': [], 'errors': []})

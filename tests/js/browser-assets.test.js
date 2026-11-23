@@ -1796,6 +1796,8 @@ test('video-card helpers escape markup and clamp watch progress', () => {
     '<span class="compact-watch-count"> · 3 watches</span>',
   );
   assert.equal(helpers.compactWatchCountHtml({ watch_count: 0 }), '');
+  assert.match(helpers.compactWatchCountHtml({ watch_count: 2 }, {noun: 'play', plural: 'plays'}), /2 plays/);
+  assert.match(helpers.watchedLineHtml({ watch_count: 1 }, {action: 'Played', noun: 'play', plural: 'plays'}), /Played.*1 play/);
   assert.equal(
     helpers.watchedLineHtml({ watch_progress_percent: 25, watch_count: 2 }),
     '<div class="watched-line has-progress"><span class="watched-progress">Watched 25%</span><span class="watched-count"> · 2 watches</span></div>',
@@ -1816,4 +1818,21 @@ test('video-card helpers escape markup and clamp watch progress', () => {
     source('index.js'),
     /class="compact-video-duration"/,
   );
+});
+
+
+test('History labels provider listens and keeps undated feed groups explicit', () => {
+  const indexSource = source('index.js');
+  const context = {window: {YTLibraryTime: {format: value => `local:${value}`}}};
+  vm.createContext(context);
+  vm.runInContext(namedFunctionSource(indexSource, 'historyWatchedAtLabel'), context);
+  assert.equal(context.historyWatchedAtLabel({time_quality: 'exact', watched_at: '2026-11-22T00:00:00Z'}), 'local:2026-11-22T00:00:00Z');
+  assert.equal(context.historyWatchedAtLabel({played_label: 'Last week'}), 'Last week');
+  const card = namedFunctionSource(indexSource, 'historyRowCardFor');
+  assert.match(card, /resultKind: video.provider_label/);
+  assert.match(card, /escapeHtml\(video.action \|\| 'Watched'\)/);
+  assert.match(card, /metadata_missing && video.provider_url/);
+  assert.match(card, /titleHref: video.metadata_missing/);
+  assert.match(card, /noun: 'play', plural: 'plays'/);
+  assert.match(indexSource, /appendPluginSearchWarnings\(meta, payload.pluginErrors/);
 });

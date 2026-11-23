@@ -432,6 +432,7 @@ class AdminServerTests(unittest.TestCase):
         handler = object.__new__(server.LibraryHandler)
         handler.db_path = Path("library.sqlite3")
         handler.plugin_manager = Mock()
+        handler.plugin_manager.history_occurrences.return_value = {"events": [], "errors": []}
         handler.plugin_manager.statuses.return_value = [
             {"id": "example", "enabled": True, "state": "ready"}
         ]

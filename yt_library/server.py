@@ -1319,6 +1319,11 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             conn = connect(self.db_path)
             try:
                 data = library_bootstrap_data(conn)
+                contributions = self.plugin_manager.history_occurrences()
+                if contributions["events"]:
+                    from .history_projection import prepare_history
+                    prepare_history(conn, contributions["events"], effective_display_timezone(self.config_data))
+                    data["counts"]["history"] = conn.execute("SELECT COUNT(*) FROM browser_history_events").fetchone()[0]
                 known_playlist_ids = frozenset(
                     str(row[0])
                     for row in conn.execute(
@@ -1794,6 +1799,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
                 offset = max(0, int((params.get("offset") or ["0"])[0] or 0))
             except ValueError:
                 offset = 0
+            contributions = self.plugin_manager.history_occurrences()
             conn = connect(self.db_path)
             try:
                 data = history_search_data(
@@ -1803,9 +1809,12 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
                     offset=offset,
                     channel_id=channel_id,
                     search_fields=search_fields,
+                    plugin_events=contributions["events"],
+                    display_timezone=effective_display_timezone(self.config_data),
                 )
             finally:
                 conn.close()
+            data["pluginErrors"] = contributions["errors"]
             self.send_json(data)
             return
         if parsed.path == "/api/history/activity":
@@ -1815,6 +1824,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             channel_id = (params.get("channel_id") or [""])[0]
             query = (params.get("q") or [""])[0]
             search_fields = query_set_param(params, "search_fields")
+            contributions = self.plugin_manager.history_occurrences()
             conn = connect(self.db_path)
             try:
                 data = history_activity_data(
@@ -1824,9 +1834,12 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
                     channel_id=channel_id,
                     query=query,
                     search_fields=search_fields,
+                    plugin_events=contributions["events"],
+                    display_timezone=effective_display_timezone(self.config_data),
                 )
             finally:
                 conn.close()
+            data["pluginErrors"] = contributions["errors"]
             self.send_json(data)
             return
 

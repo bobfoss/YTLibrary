@@ -131,24 +131,24 @@
     return wrap;
   }
 
-  function watchedLineHtml(video) {
+  function watchedLineHtml(video, {action = 'Watched', noun = 'watch', plural = 'watches'} = {}) {
     const progress = watchProgressPercent(video);
     const count = Number((video || {}).watch_count || 0);
     const hasCount = Number.isFinite(count) && count > 0;
     if (!progress && !hasCount) return '';
     const progressHtml = progress
-      ? `<span class="watched-progress">Watched ${progress}%</span>`
+      ? `<span class="watched-progress">${escapeHtml(action)} ${progress}%</span>`
       : '';
     const countHtml = hasCount
-      ? `<span class="watched-count">${progress ? ' · ' : 'Watched · '}${count} ${count === 1 ? 'watch' : 'watches'}</span>`
+      ? `<span class="watched-count">${progress ? ' · ' : escapeHtml(action) + ' · '}${count} ${escapeHtml(count === 1 ? noun : plural)}</span>`
       : '';
     return `<div class="watched-line${progress ? ' has-progress' : ''}">${progressHtml}${countHtml}</div>`;
   }
 
-  function compactWatchCountHtml(video) {
+  function compactWatchCountHtml(video, {noun = 'watch', plural = 'watches'} = {}) {
     const count = Number((video || {}).watch_count || 0);
     if (!Number.isFinite(count) || count <= 0) return '';
-    return `<span class="compact-watch-count"> · ${count} ${count === 1 ? 'watch' : 'watches'}</span>`;
+    return `<span class="compact-watch-count"> · ${count} ${escapeHtml(count === 1 ? noun : plural)}</span>`;
   }
 
   function watchDates(video) {

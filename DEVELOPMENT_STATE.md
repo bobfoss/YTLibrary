@@ -119,7 +119,11 @@ facts, transient PIDs, or other runtime-only data here.
   collection section (Meta by default). Search fields remain near the search box.
 - History is a separate occurrence view with repeated watches, its activity
   heatmap, and chronological paging. It is not another canonical-video search
-  preset.
+  preset. Optional `history_occurrences_v1` providers join this read model before
+  search, pagination and heatmap aggregation. Music overlaps are matched one-to-one
+  by Google activity ID or exact video/time; stored core rows are unchanged.
+  Saved exact Music listens remain in History after cookie expiry. Feed-only
+  observations without exact dates sort last and stay outside the daily heatmap.
 - Playlist and channel detail searches reuse the scoped native search model.
   An empty channel query still represents that channel's video universe,
   including its title, filters, and complete scoped counts.

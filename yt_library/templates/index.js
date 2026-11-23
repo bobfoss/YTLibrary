@@ -3430,12 +3430,12 @@ function historyHeatmapFor(payload) {
   const heatmap = document.createElement('section');
   heatmap.className = 'history-heatmap';
   heatmap.dataset.historyChannelId = payload.channel_id || '';
-  heatmap.setAttribute('aria-label', 'Views by day');
+  heatmap.setAttribute('aria-label', 'History events by day');
   const header = document.createElement('div');
   header.className = 'history-heatmap-header';
   const heading = document.createElement('div');
   heading.className = 'history-heatmap-title';
-  heading.textContent = 'Views';
+  heading.textContent = 'Activity';
   const nav = document.createElement('div');
   nav.className = 'history-heatmap-nav';
   const syncLabel = document.createElement('label');
@@ -3514,7 +3514,7 @@ function historyHeatmapFor(payload) {
       const dateKey = localDateKey(date);
       const day = activity.get(dateKey);
       const count = Number(day?.watch_count || 0);
-      const label = `${date.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })}: ${count} ${count === 1 ? 'view' : 'views'}`;
+      const label = `${date.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })}: ${count} ${count === 1 ? 'event' : 'events'}`;
       const cell = document.createElement(count && date <= range.end ? 'button' : 'span');
       cell.className = `history-heatmap-day level-${heatmapLevel(count, sortedCounts)}`;
       cell.title = label;
@@ -3735,7 +3735,7 @@ async function renderHistoryResults(options) {
     syncEnabled: historyActivitySyncEnabled,
   });
   if (!loaded) return false;
-  const { activity, rows, total } = loaded;
+  const { activity, payload, rows, total } = loaded;
   const pageInfo = remotePageInfo(total, rows.length);
   const historyBatch = historyRowsWithDayDividers(rows, {
     layout: cardLayoutFor(layoutContext),
@@ -3747,6 +3747,11 @@ async function renderHistoryResults(options) {
     generation,
   );
   commitChrome({ activity, pageInfo, total });
+  appendPluginSearchWarnings(meta, payload.pluginErrors || []);
+  if (!channelId) {
+    const count = historyNav?.querySelector('.count');
+    if (count) count.textContent = String(payload.totals?.watch_rows ?? total);
+  }
   renderPager(pageInfo);
   applyCardLayout(layoutContext);
   grid.replaceChildren(...historyBatch.elements);
@@ -3776,7 +3781,7 @@ async function renderHistoryView(generation) {
         ? historyDayLabel({ watch_date: historyNavigationDate })
         : `page ${pageInfo.page}`;
       setDocumentTitle(`History ${historyTitleLocation}`);
-      meta.innerHTML = rightPanelListMetaHtml(`${total} watches`, {
+      meta.innerHTML = rightPanelListMetaHtml(`${total} history events`, {
         showLayout: true,
         layout: cardLayoutFor('history'),
         layoutContext: 'history',
@@ -7278,6 +7283,8 @@ function playlistVideoCardFor(video, options = {}) {
     position: options.showPosition ? video.position : '',
     title: displayVideoTitle(video),
     titleHtml: options.titleHtml,
+    titleHref: options.titleHref,
+    titleTarget: options.titleTarget,
     localUrl: video.video_id ? localVideoHref(video.video_id) : '',
     externalUrl: options.externalUrl === undefined ? watchUrl : options.externalUrl,
     badges: [
@@ -7312,7 +7319,7 @@ function playlistVideoCardFor(video, options = {}) {
     compactAvailabilityHtml: duration
       ? `<span class="compact-video-duration">${escapeHtml(duration)}</span>`
       : '',
-    watchedHtml: watchedLineHtml(video),
+    watchedHtml: options.watchedHtml === undefined ? watchedLineHtml(video) : options.watchedHtml,
     sparklineHtml: watchSparklineHtml(video),
     reactionHtml: reactionIconsHtml(video),
     uploaderCategory: video.uploader_category,
@@ -7339,13 +7346,13 @@ function historyWatchedAtLabel(video) {
   if (video.time_quality === 'exact' && video.watched_at) {
     return window.YTLibraryTime.format(video.watched_at);
   }
-  return video.watch_date || '';
+  return video.watch_date || video.played_label || '';
 }
 
 function historyDayLabel(video) {
   const value = video.watched_at || video.watch_date || '';
   const dateLabel = window.YTLibraryTime.formatDate(value);
-  if (!dateLabel) return '';
+  if (!dateLabel) return video.plugin_id ? 'Date not specified' : '';
   const dateOnly = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
   const parsed = dateOnly
     ? new Date(Number(dateOnly[1]), Number(dateOnly[2]) - 1, Number(dateOnly[3]))
@@ -7455,11 +7462,24 @@ function clipCardFor(clip, options = {}) {
 function historyRowCardFor(video, { layout = 'detailed' } = {}) {
   const watched = historyWatchedAtLabel(video);
   const article = playlistVideoCardFor(video, {
+    resultKind: video.provider_label || '',
+    externalUrl: video.provider_url || undefined,
+    titleHref: video.metadata_missing && video.provider_url ? video.provider_url : undefined,
+    titleTarget: '_blank',
+    watchedHtml: watchedLineHtml(video, {action: 'Played', noun: 'play', plural: 'plays'}),
     playlistSourcesHtml: playlistSourceLinksHtml(video),
     watchDateHtml: watched
-      ? `<div class="details watch-date-line"><span>Watched ${escapeHtml(watched)}${compactWatchCountHtml(video)}</span></div>`
+      ? `<div class="details watch-date-line"><span>${escapeHtml(video.action || 'Watched')} ${escapeHtml(watched)}${compactWatchCountHtml(video, {noun: 'play', plural: 'plays'})}</span></div>`
       : '',
   });
+  if (video.provider_thumbnail_url && !video.metadata_thumbnail_path) {
+    const wrap = document.createElement('div');
+    wrap.className = 'thumb-wrap';
+    const image = document.createElement('img');
+    image.className = 'thumb'; image.src = video.provider_thumbnail_url;
+    image.alt = ''; image.loading = 'lazy'; image.referrerPolicy = 'no-referrer';
+    wrap.append(image); article.prepend(wrap);
+  }
   article.classList.add('history-card');
   article.classList.toggle('history-row', layout !== 'grid');
   const watchDate = historyRowDateKey(video);

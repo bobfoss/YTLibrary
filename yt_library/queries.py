@@ -17,6 +17,7 @@ from .annotations import (
     attach_annotations,
 )
 from .broadcasts import effective_broadcast_status, effective_broadcast_status_sql
+from .history_projection import prepare_history
 from .core import (
     archivarix_media_url,
     history_match_type_label,
@@ -4071,8 +4072,8 @@ def _history_filter_conditions(
         search_conditions: list[str] = []
         if "titles" in active_search_fields:
             search_conditions.append(
-                "lower(COALESCE(v.title, '') || ' ' || COALESCE(ch.title, '') || "
-                "' ' || v.video_id || ' ' || COALESCE(v.upload_date, '')) LIKE ?"
+                "lower(COALESCE(NULLIF(v.title, ''), he.provider_title, '') || ' ' || COALESCE(ch.title, he.provider_channel, '') || "
+                "' ' || he.video_id || ' ' || COALESCE(v.upload_date, '')) LIKE ?"
             )
             params.append(f"%{normalized_query}%")
         if "descriptions" in active_search_fields:
@@ -4093,22 +4094,28 @@ def history_search_data(
     offset: int = 0,
     channel_id: str = "",
     search_fields: set[str] | None = None,
+    plugin_events: list[dict[str, Any]] | None = None,
+    display_timezone: str = "UTC",
 ) -> dict[str, Any]:
+    prepare_history(conn, plugin_events or [], display_timezone)
     limit = max(1, min(limit, 1000))
     offset = max(0, offset)
     conditions, params = _history_filter_conditions(query, channel_id, search_fields)
     where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
     ordering = _history_event_order_sql()
+    if plugin_events:
+        ordering = """COALESCE(he.watch_date, substr(he.watched_at,1,10),'') DESC,
+            he.watched_at IS NULL, history_sort_time(he.watched_at) DESC, he.youtube_ordinal, he.event_id"""
     availability_category_sql = _video_availability_category_sql(
-        video_id="v.video_id",
+        video_id="he.video_id",
         availability="v.availability",
         is_playable="v.is_playable",
     )
     filtered = conn.execute(
         f"""
         SELECT COUNT(*) AS count
-        FROM history_events he
-        JOIN videos v ON v.video_id = he.video_id
+        FROM browser_history_events he
+        LEFT JOIN videos v ON v.video_id = he.video_id
         LEFT JOIN channels ch ON ch.channel_id = v.channel_id
         {where}
         """,
@@ -4120,8 +4127,8 @@ def history_search_data(
             f"""
             WITH page_events AS MATERIALIZED (
               SELECT he.event_id, he.video_id
-              FROM history_events he
-              JOIN videos v ON v.video_id = he.video_id
+              FROM browser_history_events he
+              LEFT JOIN videos v ON v.video_id = he.video_id
               LEFT JOIN channels ch ON ch.channel_id = v.channel_id
               {where}
               ORDER BY {ordering}
@@ -4137,17 +4144,19 @@ def history_search_data(
                        COALESCE(history.watch_date, substr(history.watched_at, 1, 10)),
                        '|'
                      ) AS watch_dates
-              FROM history_events history
+              FROM browser_history_events history
               JOIN page_video_ids page_video ON page_video.video_id = history.video_id
               GROUP BY history.video_id
             )
             SELECT he.event_id AS reconciled_id,
                    COALESCE(he.takeout_history_key, 'youtube') AS history_key,
                    COALESCE(he.youtube_ordinal, 0) AS position,
-                   'Watched' AS action,
+                   COALESCE(NULLIF(he.provider_action,''),'Watched') AS action,
+                   he.plugin_id, he.provider_label, he.provider_url, he.provider_thumbnail_url, he.played_label,
+                   v.video_id IS NULL AS metadata_missing,
                    he.video_id,
-                   v.title,
-                   COALESCE(ch.title, '') AS channel,
+                   COALESCE(NULLIF(v.title,''),he.provider_title,'') AS title,
+                   COALESCE(ch.title, he.provider_channel, '') AS channel,
                    he.watched_at,
                    he.watch_date,
                    he.source_type,
@@ -4157,12 +4166,12 @@ def history_search_data(
                    COALESCE(he.takeout_history_key, '') AS takeout_history_key,
                    COALESCE(he.takeout_row_key, '') AS takeout_row_hash,
                    he.imported_at,
-                   v.title AS metadata_title,
+                   COALESCE(NULLIF(v.title,''),he.provider_title,'') AS metadata_title,
                    v.description AS metadata_description,
                    COALESCE(v.channel_id, '') AS metadata_channel_id,
-                   COALESCE(ch.title, '') AS metadata_channel,
+                   COALESCE(ch.title, he.provider_channel, '') AS metadata_channel,
                    COALESCE(ch.aliases, '') AS metadata_channel_aliases,
-                   v.duration_text AS metadata_duration,
+                   COALESCE(NULLIF(v.duration_text,''),he.provider_duration,'') AS metadata_duration,
                    v.uploader_category,
                    v.video_type,
                    {effective_broadcast_status_sql()} AS broadcast_status,
@@ -4198,8 +4207,8 @@ def history_search_data(
                    counts.watch_dates AS watch_dates_text,
                    v.fetch_status AS metadata_fetch_status
             FROM page_events page
-            JOIN history_events he ON he.event_id = page.event_id
-            JOIN videos v ON v.video_id = he.video_id
+            JOIN browser_history_events he ON he.event_id = page.event_id
+            LEFT JOIN videos v ON v.video_id = he.video_id
             LEFT JOIN channels ch ON ch.channel_id = v.channel_id
             LEFT JOIN video_recovery vr ON vr.video_id = v.video_id
             JOIN counts ON counts.video_id = he.video_id
@@ -4234,7 +4243,7 @@ def history_search_data(
         conn.execute(
             """
             SELECT COUNT(*) AS watch_rows, COUNT(DISTINCT video_id) AS distinct_watch_videos
-            FROM history_events
+            FROM browser_history_events
             """
         ).fetchone()
     )
@@ -4256,7 +4265,10 @@ def history_activity_data(
     channel_id: str = "",
     query: str = "",
     search_fields: set[str] | None = None,
+    plugin_events: list[dict[str, Any]] | None = None,
+    display_timezone: str = "UTC",
 ) -> dict[str, Any]:
+    prepare_history(conn, plugin_events or [], display_timezone)
     conditions = ["COALESCE(he.watch_date, substr(he.watched_at, 1, 10)) IS NOT NULL"]
     history_conditions, params = _history_filter_conditions(query, channel_id, search_fields)
     conditions.extend(history_conditions)
@@ -4267,8 +4279,8 @@ def history_activity_data(
             f"""
             SELECT COALESCE(he.watch_date, substr(he.watched_at, 1, 10)) AS watch_date,
                    COUNT(*) AS watch_count
-            FROM history_events he
-            JOIN videos v ON v.video_id = he.video_id
+            FROM browser_history_events he
+            LEFT JOIN videos v ON v.video_id = he.video_id
             LEFT JOIN channels ch ON ch.channel_id = v.channel_id
             WHERE {where}
             GROUP BY COALESCE(he.watch_date, substr(he.watched_at, 1, 10))

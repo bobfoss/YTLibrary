@@ -1,0 +1,122 @@
+"""Read-only, request-local history contributions from optional plugins."""
+
+from __future__ import annotations
+
+import re
+import sqlite3
+from collections import defaultdict
+from datetime import datetime, timezone
+from typing import Any, Iterable, Mapping
+from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
+
+
+def exact_time(value: str) -> str:
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if parsed.tzinfo is None:
+        raise ValueError("History timestamps must include a timezone")
+    return parsed.astimezone(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
+
+
+def normalize_events(plugin_id: str, events: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    result = []
+    seen = set()
+    for raw in events:
+        if len(result) >= 250_000:
+            raise ValueError("Plugin history limit exceeded")
+        identity = str(raw.get("id") or "")
+        video_id = str(raw.get("video_id") or "")
+        if not identity or len(identity) > 512 or identity in seen:
+            raise ValueError("History IDs must be nonempty and unique")
+        if video_id and not re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
+            raise ValueError("Invalid history video ID")
+        watched_at = exact_time(str(raw["watched_at"])) if raw.get("watched_at") else None
+        watch_date = str(raw.get("watch_date") or "") or None
+        if watch_date and datetime.strptime(watch_date, "%Y-%m-%d").strftime("%Y-%m-%d") != watch_date:
+            raise ValueError("Invalid history date")
+        item = {key: str(raw.get(key) or "")[:8192] for key in
+                ("title", "channel", "duration", "thumbnail_url", "url", "played_label", "label", "action", "activity_id")}
+        for key in ("url", "thumbnail_url"):
+            if item[key] and (urlsplit(item[key]).scheme != "https" or not urlsplit(item[key]).hostname):
+                raise ValueError("History links must use HTTPS")
+        result.append({**item, "event_id": f"plugin:{plugin_id}:{identity}", "plugin_id": plugin_id,
+                       "video_id": video_id, "watched_at": watched_at, "watch_date": watch_date,
+                       "ordinal": len(result)})
+        seen.add(identity)
+    return result
+
+
+def prepare_history(conn: sqlite3.Connection, events: list[dict[str, Any]], display_timezone: str) -> None:
+    """Overlay occurrences without persisting plugin data or changing canonical rows.
+
+    Match one-to-one by shared activity identity, then exact video/time. A second
+    listen never disappears merely because it shares a video or calendar day.
+    """
+    conn.create_function("history_sort_time", 1, lambda value: exact_time(value) if value else "", deterministic=True)
+    previous = conn.execute("SELECT type FROM sqlite_temp_master WHERE name='browser_history_events'").fetchone()
+    if previous:
+        kind = "VIEW" if previous[0] == "view" else "TABLE"
+        conn.execute(f"DROP {kind} temp.browser_history_events")
+    conn.execute("DROP TABLE IF EXISTS temp.plugin_history_projection")
+    conn.execute("""CREATE TEMP TABLE plugin_history_projection(
+        event_id TEXT PRIMARY KEY, core_event_id TEXT UNIQUE, plugin_id TEXT, video_id TEXT,
+        watched_at TEXT, watch_date TEXT, ordinal INTEGER, title TEXT, channel TEXT,
+        duration TEXT, thumbnail_url TEXT, url TEXT, played_label TEXT, label TEXT, action TEXT)""")
+    by_activity: dict[tuple[str, str], list[str]] = defaultdict(list)
+    by_time: dict[tuple[str, str], list[str]] = defaultdict(list)
+    ids = sorted({row["video_id"] for row in events if row["video_id"]})
+    for start in range(0, len(ids), 500):
+        batch = ids[start:start + 500]
+        for row in conn.execute(f"""SELECT event_id, video_id, watched_at, my_activity_event_id
+                FROM main.history_events WHERE video_id IN ({','.join('?' for _ in batch)}) ORDER BY event_id""", batch):
+            if row["my_activity_event_id"]:
+                by_activity[(row["video_id"], row["my_activity_event_id"])].append(row["event_id"])
+            if row["watched_at"]:
+                by_time[(row["video_id"], exact_time(row["watched_at"]))].append(row["event_id"])
+    used = set()
+    matches = {}
+    # Reserve identity matches before timestamp matches can consume them.
+    for row in events:
+        candidates = by_activity.get((row["video_id"], row["activity_id"]), [])
+        match = next((value for value in candidates if value not in used), None)
+        if match:
+            matches[row["event_id"]] = match
+            used.add(match)
+    zone = ZoneInfo(display_timezone)
+    for row in events:
+        match = matches.get(row["event_id"])
+        if not match and row["watched_at"]:
+            candidates = by_time.get((row["video_id"], row["watched_at"]), [])
+            match = next((value for value in candidates if value not in used), None)
+            if match:
+                used.add(match)
+        date = row["watch_date"]
+        if row["watched_at"]:
+            date = datetime.fromisoformat(row["watched_at"].replace("Z", "+00:00")).astimezone(zone).date().isoformat()
+        conn.execute("INSERT INTO plugin_history_projection VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                     (row["event_id"], match, row["plugin_id"], row["video_id"], row["watched_at"], date,
+                      row["ordinal"], row["title"], row["channel"], row["duration"], row["thumbnail_url"],
+                      row["url"], row["played_label"], row["label"], row["action"]))
+    kind = "TABLE" if events else "VIEW"
+    conn.execute(f"""CREATE TEMP {kind} browser_history_events AS
+        SELECT he.event_id, he.video_id, COALESCE(p.watched_at,he.watched_at) AS watched_at,
+               COALESCE(p.watch_date,he.watch_date) AS watch_date,
+               CASE WHEN p.watched_at IS NOT NULL THEN 'exact' ELSE he.time_precision END AS time_precision, he.source_type, he.match_type, he.youtube_ordinal,
+               he.takeout_history_key, he.takeout_row_key, he.imported_at,
+               he.watch_progress_percent, he.watch_resume_seconds,
+               p.plugin_id, p.title AS provider_title, p.channel AS provider_channel,
+               p.duration AS provider_duration, p.thumbnail_url AS provider_thumbnail_url,
+               p.url AS provider_url, p.played_label, p.label AS provider_label, p.action AS provider_action
+        FROM main.history_events he LEFT JOIN plugin_history_projection p ON p.core_event_id=he.event_id
+        UNION ALL
+        SELECT p.event_id, p.video_id, p.watched_at, p.watch_date,
+               CASE WHEN p.watched_at IS NOT NULL THEN 'exact' WHEN p.watch_date IS NOT NULL THEN 'date_only' ELSE 'unknown' END,
+               'plugin', '', CASE WHEN p.watched_at IS NULL THEN p.ordinal END,
+               NULL, NULL, '', 0, 0, p.plugin_id, p.title, p.channel, p.duration, p.thumbnail_url,
+               p.url, p.played_label, p.label, p.action
+        FROM plugin_history_projection p WHERE p.core_event_id IS NULL""")
+    if not events:
+        return
+    conn.execute("CREATE UNIQUE INDEX temp.browser_history_identity ON browser_history_events(event_id)")
+    conn.execute("CREATE INDEX temp.browser_history_video ON browser_history_events(video_id)")
+    conn.execute("CREATE INDEX temp.browser_history_date ON browser_history_events(watch_date)")

@@ -1778,3 +1778,31 @@ Open question: `startTimeSeconds` may be useful, but it did not match the observ
   change must update `SCHEMA_VERSION`, provide a data-preserving migration, and
   include both fresh-bootstrap and upgrade-path tests.
 - Keep personal artifacts out of Git: cookies, Takeout zips, SQLite databases, logs, and cached images.
+
+
+### Optional History Occurrences
+
+`history_occurrences_v1` lets an enabled plugin implement `history_occurrences()`
+to yield bounded occurrence dictionaries: stable `id`, `video_id`, optional UTC
+`watched_at` or date-only `watch_date`, optional shared Google `activity_id`,
+`title`, `channel`, `duration`, HTTPS `url`/`thumbnail_url`, `label`, `action`,
+and an optional raw `played_label`. This is read-only projection, not import.
+The host validates each provider atomically and reports provider errors alongside
+remaining History data. Disabling a plugin removes its contribution.
+
+A request-local indexed SQLite table merges native and provider occurrences.
+Shared activity IDs take precedence; exact video/time overlaps match one-to-one.
+Matched rows retain native progress and metadata. Repeated plays at other times,
+or distinct unmatched events at the same instant, remain separate. Missing core
+metadata uses supplied identity without creating canonical video rows.
+
+History list, search, totals, channel filters, bootstrap counts and heatmap use
+this same merged universe. With contributions, exact occurrences sort by instant
+within the configured local day, followed by date-only observations in their
+source order. Entries without a reliable day sort last, retain raw date-group
+labels, and do not enter daily heatmap counts. No midnight time is fabricated.
+
+Music contributes saved exact listens even while its standalone page uses the
+feed backup after cookie expiry; otherwise dated history would disappear on an
+authentication failure. With no saved exact listens, it contributes the feed as
+undated observations. Music page filters do not constrain the History page.

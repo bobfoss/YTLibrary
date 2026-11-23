@@ -37,6 +37,7 @@ PLUGIN_HOST_FEATURES = frozenset(
     {
         "library_video_lookup_v1",
         "library_video_filter_metadata_v1",
+        "history_occurrences_v1",
         "browser_collection_filter_groups_v1",
         "plugin_json_mutations_v1",
         "youtube_watch_session_v1",
@@ -1489,6 +1490,22 @@ class PluginManager:
 
     def statuses(self) -> list[dict[str, Any]]:
         return [self._record_status(record) for record in self._records.values()]
+
+    def history_occurrences(self) -> dict[str, Any]:
+        from .history_projection import normalize_events
+
+        events, errors = [], []
+        for plugin_id, record in self._records.items():
+            if record.state != "loaded" or record.instance is None:
+                continue
+            handler = getattr(record.instance, "history_occurrences", None)
+            if not callable(handler):
+                continue
+            try:
+                events.extend(normalize_events(plugin_id, handler()))
+            except Exception:
+                errors.append({"id": plugin_id, "message": "History contribution unavailable; use Refresh to retry."})
+        return {"events": events, "errors": errors}
 
     def has_browser_collection(self, path: str) -> bool:
         path = path.rstrip("/")
