@@ -565,6 +565,43 @@ Browser plugins receive a generic `host.ui.searchHighlight` helper. Its
 exact `<mark>` delimiters. Highlight styling and HTML safety therefore remain
 owned by YT Library rather than individual plugins.
 
+### Plugin filter integration
+
+Plugins must extend YT Library's filter model through the host contract rather
+than reimplementing core classification, filter UI, state, counts, or query
+composition. The detailed contract is documented in
+[Plugin Architecture And Developer Contract](design.md#plugin-architecture-and-developer-contract);
+the important integration rules are:
+
+- For filters based on current canonical video state, require
+  `library_video_lookup_v1` and `library_video_filter_metadata_v1`, then call
+  `context.library_videos(explicit_video_ids)`. Use the returned
+  `availability_category`, `reaction`, and `playlist_member` values directly.
+  Do not reproduce availability predicates from `availability` and
+  `is_playable`, open or attach the YTL database, or keep a second canonical
+  snapshot in the plugin.
+- Declare browser options through `search.filters` with `key`, `label`, a
+  unique `hashParam`, a namespaced `disabledPreferenceKey`, and optional
+  `group`. The host renders those declarations with the same facet tree and
+  child controls as native filters and owns tri-state groups, expansion state,
+  zero-count hiding, URL round-tripping, saved preferences, and refresh state.
+  Plugins must not build parallel filter markup or event/state handlers. The
+  underlying renderer functions are host implementation details, not a browser
+  plugin API.
+- Collection and standalone Search providers receive the selected `filters`
+  snapshot in `collection.fetch` or `search.fetch` and may return stable
+  `filterCounts` keyed by option key. Counts describe the provider's complete
+  result universe and must not change merely because an option is toggled.
+- Python search integrations declare `search_filter_keys`. The host validates
+  and forwards the boolean `filters` mapping to `filter_videos`,
+  `search_result_descriptors`, and `hydrate_search_results`. A plugin returns
+  its presence and match IDs; YTL composes them with native filters, stable
+  facet counts, sorting, and pagination.
+
+If the existing contract cannot express a needed filter, add a domain-neutral,
+feature-negotiated host capability with generic contract tests instead of
+forking core behavior inside one plugin.
+
 The first plugin is the sibling YT Subtitles project. A local activation uses:
 
 ```json
