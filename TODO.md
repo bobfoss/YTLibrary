@@ -245,6 +245,8 @@ The left-navigation library lists are named omni-search presets. Search returns 
 
 ## Planned Features
 
+- Make watches in a video's sparkline clickable to jump to the corresponding
+  watch occurrence or date in the History timeline.
 - Add an Advanced Search mode that builds on the existing server-owned search
   model while keeping simple search as the default. Support composable entity,
   field, date-range, exact-phrase, exclusion, and facet criteria through the UI
