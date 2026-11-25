@@ -513,6 +513,20 @@ test('playlist detail reuses the sidebar video search facets', () => {
   assert.doesNotMatch(indexSource, /function playlistVideoFiltersHtml/);
 });
 
+test('scoped searches surface incomplete results without caching their facet counts', () => {
+  const indexSource = source('index.js');
+  const fetchCollection = indexSource.slice(indexSource.indexOf('async function fetchVideoCollection('),
+    indexSource.indexOf('async function fetchChannelPlaylists('));
+  assert.match(fetchCollection, /const payload = await fetchViewData\(path\);\s*if \(payload.resultsIncomplete \|\| payload.pluginErrors\?\.length\) return payload;/);
+  assert.equal((indexSource.match(/const pluginErrors = \[\.\.\.\(payload.pluginErrors \|\| \[\]\)\];/g) || []).length, 3);
+  assert.match(indexSource, /if \(!payload.resultsIncomplete\) scheduleAdjacentPagePrefetch\(pageInfo, page => fetchVideoCollection/);
+  assert.match(indexSource, /throw new Error\(payload.message \|\| payload.error/);
+  const context = {pageSizeNumber: () => 100, remotePageInfo: (total, length, limit) => ({total, length, limit})};
+  vm.runInNewContext(namedFunctionSource(indexSource, 'remotePayloadPageInfo'), context);
+  assert.equal(context.remotePayloadPageInfo({total: 1, limit: 100, resultsIncomplete: true}, 1).resultsIncomplete, true);
+  assert.equal(context.remotePayloadPageInfo({total: 2, limit: 100}, 2).resultsIncomplete, false);
+});
+
 test('channel detail search stays scoped to channel-owned videos', () => {
   const indexSource = source('index.js');
 

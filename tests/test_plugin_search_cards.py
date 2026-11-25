@@ -234,6 +234,61 @@ class PluginSearchBoundaryTests(unittest.TestCase):
             self.assertNotIn("resultsIncomplete", recovered)
             self.assertEqual({row["kind"] for row in recovered["results"]}, {"video", "plugin"})
 
+    def test_scoped_search_retains_native_matches_and_recovers_from_partial_provider(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "library.sqlite3"
+            core.migrate_database(path)
+            conn = core.connect(path)
+            with conn:
+                for video_id, title in (("abcdefghijk", "Needle native"),
+                                        ("ABCDEFGHIJK", "Plugin only"),
+                                        ("outside0001", "Needle outside")):
+                    core.upsert_video(conn, video_id, title=title, source="metadata")
+                conn.execute("INSERT INTO playlists(playlist_id, title) VALUES ('PLtest', 'Test')")
+                conn.executemany(
+                    "INSERT INTO playlist_items(playlist_id, position, video_id, membership_state) "
+                    "VALUES ('PLtest', ?, ?, 'current')",
+                    [(1, "abcdefghijk"), (2, "ABCDEFGHIJK")],
+                )
+                conn.execute("INSERT INTO channels(channel_id, title) VALUES ('UCtest', 'Test')")
+                conn.execute("UPDATE videos SET channel_id='UCtest' WHERE video_id <> 'outside0001'")
+            conn.close()
+            handler = object.__new__(server.LibraryHandler)
+            handler.db_path, handler.config_data = path, {}
+            handler.plugin_manager = self.manager
+            handler.send_json = Mock()
+            for base in ('/api/playlists/PLtest/videos?', '/api/videos?scope=channel&channel_id=UCtest&'):
+                with self.subTest(base=base):
+                    route = urllib.parse.urlparse(base + 'q=needle&video_search_plugin=example')
+                    self.plugin.filter_videos.side_effect = None
+                    self.plugin.filter_videos.return_value = {
+                        "video_ids": ["abcdefghijk", "ABCDEFGHIJK"],
+                        "search_match_ids": [], "search_error": "Verification unavailable",
+                    }
+                    handler._handle_library_get(route)
+                    data = handler.send_json.call_args.args[0]
+                    self.assertEqual(handler.send_json.call_args.kwargs, {})
+                    self.assertEqual([row['video_id'] for row in data['results']], ['abcdefghijk'])
+                    self.assertTrue(data['resultsIncomplete'])
+                    self.assertFalse(data['totalIsExact'])
+                    self.assertFalse(data['countsAreExact'])
+                    self.assertEqual(data['pluginErrors'][0]['message'], 'Verification unavailable')
+                    self.plugin.filter_videos.return_value = {
+                        "video_ids": ["abcdefghijk", "ABCDEFGHIJK", "outside0001"],
+                        "search_match_ids": ["ABCDEFGHIJK", "outside0001"],
+                    }
+                    handler._handle_library_get(route)
+                    recovered = handler.send_json.call_args.args[0]
+                    self.assertEqual({row['video_id'] for row in recovered['results']},
+                                     {'abcdefghijk', 'ABCDEFGHIJK'})
+                    self.assertNotIn('resultsIncomplete', recovered)
+                    self.plugin.filter_videos.side_effect = RuntimeError('offline')
+                    for constraint in ('video_filter_plugin', 'video_exclude_filter_plugin'):
+                        handler._handle_library_get(urllib.parse.urlparse(
+                            base + f'q=needle&{constraint}=example&video_search_plugin=example'))
+                        self.assertEqual(handler.send_json.call_args.kwargs, {'status': 503})
+                        self.assertIn('No results are shown', handler.send_json.call_args.args[0]['message'])
+
     def test_restrictive_filter_failure_returns_explanation_instead_of_native_matches(self):
         handler = object.__new__(server.LibraryHandler)
         handler.config_data = {}

@@ -274,6 +274,10 @@ facts, transient PIDs, or other runtime-only data here.
   explicit incomplete results/counts; unresolvable include/exclude constraints
   still fail closed. YTLC owns Own/Others policy. Partial responses are not
   cached in the browser, and Refresh preserves query/filter choices. No schema change.
+  Playlist and channel video searches use the same partial-result handling:
+  unavailable optional matching leaves native scoped matches visible with a
+  warning and incomplete counts. Failed explicit presence restrictions still
+  fail closed; partial facet counts are not cached.
 - Plugin search can enrich canonical videos and clips, project bounded virtual
   videos, decorate native entity cards, add scoped channel-video tabs, and
   plan work through the host contract. It must not couple core queries or

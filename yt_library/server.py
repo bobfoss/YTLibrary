@@ -301,6 +301,10 @@ def hydrate_plugin_search_cards(
             errors.append({"id": plugin_id, "label": plugin_id, "message": str(exc)})
             for result in results:
                 result["error"] = str(exc)
+    mark_incomplete_search(data, errors)
+
+
+def mark_incomplete_search(data: dict[str, Any], errors: list[dict]) -> None:
     if errors:
         data["pluginErrors"] = list({(error["id"], error["message"]): error for error in errors}.values())
         data["resultsIncomplete"] = True
@@ -1433,6 +1437,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
                             self.plugin_manager,
                             params,
                             query,
+                            isolate_errors=True,
                         )
                     except (LookupError, RuntimeError, TypeError, ValueError) as exc:
                         self.send_json(
@@ -1451,6 +1456,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
                         limit=limit,
                         offset=offset,
                     )
+                    mark_incomplete_search(data, plugin_data["errors"])
                 else:
                     data = playlist_detail_data(conn, playlist_id)
             finally:
@@ -1473,6 +1479,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
                     self.plugin_manager,
                     params,
                     query,
+                    isolate_errors=True,
                 )
             except (LookupError, RuntimeError, TypeError, ValueError) as exc:
                 self.send_json(
@@ -1494,6 +1501,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
                     limit=limit,
                     offset=offset,
                 )
+                mark_incomplete_search(data, plugin_data["errors"])
             finally:
                 conn.close()
             self.send_json(data)

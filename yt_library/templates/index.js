@@ -1025,7 +1025,7 @@ async function fetchViewData(path) {
     const response = await fetch(path, { cache: 'no-store' });
     if (!response.ok) {
       const payload = await response.json().catch(() => ({}));
-      throw new Error(payload.error || `View fetch failed: ${response.status}`);
+      throw new Error(payload.message || payload.error || `View fetch failed: ${response.status}`);
     }
     return response.json();
   }, viewDataCacheLimit);
@@ -3141,7 +3141,10 @@ function remotePageInfo(total, rowsLength, remoteLimit = 0) {
 function remotePayloadPageInfo(payload, rowsLength) {
   const limit = Number(payload.limit || pageSizeNumber() || 100);
   currentPage = Math.floor(Number(payload.offset || 0) / limit) + 1;
-  return remotePageInfo(Number(payload.total || 0), rowsLength, limit);
+  return {
+    ...remotePageInfo(Number(payload.total || 0), rowsLength, limit),
+    resultsIncomplete: Boolean(payload.resultsIncomplete),
+  };
 }
 
 function cancelAdjacentPagePrefetch() {
@@ -5500,6 +5503,7 @@ async function fetchVideoCollection({
   }
   const path = remoteListPath(base, params, page, pageSize);
   const payload = await fetchViewData(path);
+  if (payload.resultsIncomplete || payload.pluginErrors?.length) return payload;
   if (!metaCountsCache.has(metaCountsKey)) {
     metaCountsCache.set(metaCountsKey, { ...(payload.counts || {}) });
   }
@@ -6683,7 +6687,7 @@ async function renderCurrentView() {
       stopSearchFilterProgress();
       const rows = payload.results || [];
       const searchResults = scopedVideoSearchResults(rows);
-      const pluginErrors = [];
+      const pluginErrors = [...(payload.pluginErrors || [])];
       const resultPresentations = await prepareBrowserSearchResultPresentations(
         searchResults,
         pluginErrors,
@@ -6716,8 +6720,9 @@ async function renderCurrentView() {
       await decoration;
       if (generation !== renderGeneration) return;
       empty.hidden = rows.length !== 0;
-      empty.textContent = 'No videos match this channel.';
-      scheduleAdjacentPagePrefetch(
+      empty.textContent = payload.resultsIncomplete
+        ? 'No available matches. Some search sources are unavailable.' : 'No videos match this channel.';
+      if (!payload.resultsIncomplete) scheduleAdjacentPagePrefetch(
         pageInfo,
         page => fetchVideoCollection(channelScopedVideoCollectionOptions(channelId, page)),
       );
@@ -7087,8 +7092,9 @@ async function renderCurrentView() {
     } catch (error) {
       if (generation !== renderGeneration) return;
       stopSearchFilterProgress();
-      title.textContent = 'Playlist not found';
+      title.textContent = 'Playlist search unavailable';
       meta.textContent = playlistId;
+      hidePager();
       grid.replaceChildren();
       empty.hidden = false;
       empty.textContent = error.message;
@@ -7101,7 +7107,7 @@ async function renderCurrentView() {
     viewContext.replaceChildren(annotationEditorFor('playlist', playlist));
     const rows = payload.results || [];
     const searchResults = scopedVideoSearchResults(rows);
-    const pluginErrors = [];
+    const pluginErrors = [...(payload.pluginErrors || [])];
     const resultPresentations = await prepareBrowserSearchResultPresentations(
       searchResults,
       pluginErrors,
@@ -7154,8 +7160,10 @@ async function renderCurrentView() {
     await decoration;
     if (generation !== renderGeneration) return;
     empty.hidden = rows.length !== 0;
-    empty.textContent = playlist.scanned_at ? 'No videos match.' : 'This playlist has not been scanned yet.';
-    scheduleAdjacentPagePrefetch(pageInfo, page => fetchVideoCollection({
+    empty.textContent = payload.resultsIncomplete
+      ? 'No available matches. Some search sources are unavailable.'
+      : (playlist.scanned_at ? 'No videos match.' : 'This playlist has not been scanned yet.');
+    if (!payload.resultsIncomplete) scheduleAdjacentPagePrefetch(pageInfo, page => fetchVideoCollection({
       playlistId,
       sort: playlistViewSort,
       query: search.value.trim(),
