@@ -124,7 +124,7 @@ from .core import (
 )
 from .network import ProxyUnavailableError, validated_socks5_proxy_url
 from .request_pacing import configure_request_pacing
-from .plugins import PLUGIN_JSON_REQUEST_BYTES, PartialVideoSearchError, PluginManager
+from .plugins import PLUGIN_JSON_REQUEST_BYTES, DisabledSearchPluginError, PartialVideoSearchError, PluginManager
 from .queries import (
     channel_detail_data,
     channel_list_data,
@@ -274,6 +274,8 @@ def plugin_search_card_query_data(
                 descriptors.extend(manager.search_result_descriptors(
                     plugin_id, query, **plugin_search_filter_kwargs(params, plugin_id),
                 ))
+            except DisabledSearchPluginError:
+                continue
             except Exception as exc:
                 errors.append({"id": plugin_id, "label": plugin_id, "message": str(exc)})
     return {"descriptors": descriptors, "errors": errors}
@@ -354,6 +356,10 @@ def video_plugin_query_data(
                 query if plugin_id in search_plugin_ids else "",
                 **plugin_search_filter_kwargs(params, plugin_id),
             )
+        except DisabledSearchPluginError:
+            if plugin_id in included_plugin_ids or plugin_id in excluded_plugin_ids:
+                raise
+            continue
         except PartialVideoSearchError as exc:
             if not isolate_errors:
                 raise
@@ -454,11 +460,16 @@ def clip_plugin_query_data(
     clip_search_match_memberships: dict[str, frozenset[str]] = {}
     clip_rows = tuple(clips) if facet_plugin_ids else ()
     for plugin_id in facet_plugin_ids:
-        clip_ids, search_match_ids = plugin_manager.filter_clips(
-            plugin_id,
-            query if plugin_id in search_plugin_ids else "",
-            clip_rows,
-        )
+        try:
+            clip_ids, search_match_ids = plugin_manager.filter_clips(
+                plugin_id,
+                query if plugin_id in search_plugin_ids else "",
+                clip_rows,
+            )
+        except DisabledSearchPluginError:
+            if plugin_id in included_plugin_ids or plugin_id in excluded_plugin_ids:
+                raise
+            continue
         clip_facet_memberships[plugin_id] = clip_ids
         if plugin_id in included_plugin_ids:
             clip_id_filters.append(clip_ids)

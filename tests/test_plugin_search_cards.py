@@ -302,6 +302,21 @@ class PluginSearchBoundaryTests(unittest.TestCase):
             self.assertEqual(handler.send_json.call_args.kwargs, {"status": 503})
             self.assertIn("No results are shown", handler.send_json.call_args.args[0]["message"])
 
+    def test_disabled_plugin_in_stale_search_requests(self):
+        manager = PluginManager({'plugins': {'example': {'enabled': False}}}, entry_points=[])
+        params = {key: ['example'] for key in ('video_search_plugin', 'video_facet_plugin',
+                                               'result_plugin', 'clip_search_plugin', 'clip_facet_plugin')}
+        params['plugin_filters_example'] = ['{"own":true}']
+        data = server.video_plugin_query_data(manager, params, 'needle', isolate_errors=True)
+        self.assertEqual(data['errors'], [])
+        self.assertEqual(data['video_facet_memberships'], {})
+        self.assertEqual(server.plugin_search_card_query_data(manager, params, 'needle'),
+                         {'descriptors': [], 'errors': []})
+        self.assertEqual(server.clip_plugin_query_data(manager, params, 'needle', [])['clip_facet_memberships'], {})
+        for key in ('video_filter_plugin', 'video_exclude_filter_plugin'):
+            with self.assertRaisesRegex(LookupError, 'disabled'):
+                server.video_plugin_query_data(manager, {**params, key: ['example']}, 'needle', isolate_errors=True)
+
     def test_native_only_route_does_not_invoke_an_unavailable_provider(self):
         self.plugin.filter_videos.side_effect = RuntimeError("offline")
         data = server.video_plugin_query_data(self.manager, {"video_search_plugin": ["__none__"]},

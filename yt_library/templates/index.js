@@ -424,13 +424,13 @@ function browserClipFilterPlugins() {
 
 function browserVideoSearchFieldPlugins() {
   return browserVideoFilterPlugins().filter(plugin => (
-    browserPluginSearchFieldEnabled(plugin) && searchKindEnabled('videos')
+    browserVideoFacetState(plugin).present && browserPluginSearchFieldEnabled(plugin) && searchKindEnabled('videos')
   ));
 }
 
 function browserClipSearchFieldPlugins() {
   return browserClipFilterPlugins().filter(plugin => (
-    browserPluginSearchFieldEnabled(plugin) && searchKindEnabled('clips')
+    browserClipFacetState(plugin).present && browserPluginSearchFieldEnabled(plugin) && searchKindEnabled('clips')
   ));
 }
 
@@ -452,7 +452,8 @@ function syncBrowserPluginSearchFieldVisibility() {
     );
     if (!(label instanceof HTMLLabelElement)) continue;
     const input = label.querySelector('input.search-field');
-    const applies = selected !== '__history__' && browserSearchFieldAppliesToCurrentContext(plugin);
+    const applies = selected !== '__history__' && browserPluginSupports(plugin.id, plugin.search.capability)
+      && browserSearchFieldAppliesToCurrentContext(plugin);
     label.hidden = !applies;
     label.style.display = applies ? '' : 'none';
     if (input instanceof HTMLInputElement) input.disabled = !applies;

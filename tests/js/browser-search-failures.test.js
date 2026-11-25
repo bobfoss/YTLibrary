@@ -88,6 +88,31 @@ test('restrictive search failures show the server explanation and are retryable'
   await assert.rejects(context.fetchOmniSearch('needle'), /Search failed: 503/);
 });
 
+test('excluding videos with a plugin facet skips its text and card search', async () => {
+  const requests = [];
+  const plugin = {id: 'example', search: {serverResults: true, searchField: {key: 'example'}}};
+  const context = setup(async url => {
+    requests.push(new URL(url, 'http://localhost').searchParams);
+    return {ok: true, json: async () => ({total: 0, results: []})};
+  });
+  const state = {present: false, absent: true};
+  Object.assign(context, {
+    browserVideoFilterPlugins: () => [plugin], browserVideoFacetState: () => state,
+    browserVideoFacetSearchActive: () => false, browserPluginSearchFilters: () => ({}),
+    searchKindEnabled: () => true, browserPluginSearchFieldEnabled: () => true,
+  });
+  load(context, 'browserVideoSearchFieldPlugins', 'browserSearchFieldDefinition', 'browserServerSearchPlugins');
+  await context.fetchOmniSearch('needle');
+  assert.equal(requests[0].get('video_exclude_filter_plugin'), 'example');
+  assert.equal(requests[0].get('video_facet_plugin'), 'example');
+  assert.equal(requests[0].get('video_search_plugin'), '__none__');
+  assert.equal(requests[0].has('result_plugin'), false);
+  state.present = true;
+  await context.fetchOmniSearch('needle');
+  assert.equal(requests[1].get('video_search_plugin'), 'example');
+  assert.equal(requests[1].get('result_plugin'), 'example');
+});
+
 test('warnings and pagination explicitly qualify incomplete results', () => {
   const appended = [];
   const context = load({

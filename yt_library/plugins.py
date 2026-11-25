@@ -104,6 +104,10 @@ PLUGIN_YTDLP_HOST_OPTIONS = frozenset(
 )
 
 
+class DisabledSearchPluginError(LookupError):
+    """An open search page still references an administratively disabled plugin."""
+
+
 class PartialVideoSearchError(RuntimeError):
     """A provider can establish presence, but cannot safely match its text."""
 
@@ -1891,11 +1895,16 @@ class PluginManager:
                 f"Plugin browser asset failed: {type(exc).__name__}: {exc}"
             )
 
-    def _search_card_handler(self, plugin_id: str, name: str):
+    def _search_instance(self, plugin_id: str) -> Any:
         record = self._records.get(plugin_id)
+        if record is not None and record.state == "disabled":
+            raise DisabledSearchPluginError(f"Plugin is disabled: {plugin_id}")
         if record is None or record.instance is None:
             raise LookupError(f"Plugin is unavailable: {plugin_id}")
-        handler = getattr(record.instance, name, None)
+        return record.instance
+
+    def _search_card_handler(self, plugin_id: str, name: str):
+        handler = getattr(self._search_instance(plugin_id), name, None)
         if not callable(handler):
             raise TypeError(f"Plugin does not provide {name}: {plugin_id}")
         return handler
@@ -1969,12 +1978,7 @@ class PluginManager:
         query: str,
         *, filters: Mapping[str, bool] | None = None,
     ) -> tuple[frozenset[str], frozenset[str]]:
-        record = self._records.get(plugin_id)
-        if record is None:
-            raise LookupError(f"Plugin is not enabled: {plugin_id}")
-        if record.instance is None:
-            raise RuntimeError(f"Plugin is unavailable: {plugin_id}")
-        handler = getattr(record.instance, "filter_videos", None)
+        handler = getattr(self._search_instance(plugin_id), "filter_videos", None)
         if not callable(handler):
             raise TypeError(f"Plugin does not provide a video filter: {plugin_id}")
         try:
@@ -2005,12 +2009,7 @@ class PluginManager:
         query: str,
         clips: Iterable[Mapping[str, Any]],
     ) -> tuple[frozenset[str], frozenset[str]]:
-        record = self._records.get(plugin_id)
-        if record is None:
-            raise LookupError(f"Plugin is not enabled: {plugin_id}")
-        if record.instance is None:
-            raise RuntimeError(f"Plugin is unavailable: {plugin_id}")
-        handler = getattr(record.instance, "filter_clips", None)
+        handler = getattr(self._search_instance(plugin_id), "filter_clips", None)
         if not callable(handler):
             raise TypeError(f"Plugin does not provide a clip filter: {plugin_id}")
         normalized_clips: list[dict[str, Any]] = []
