@@ -302,6 +302,8 @@ facts, transient PIDs, or other runtime-only data here.
   exact listen times and places undated backup entries after dated results.
   For videos with mixed history, Search excludes matched listens from the Video
   card's watch summary and sort using the same occurrence matching as History.
+  Search keeps the richer canonical Music card when it and a standalone Music
+  card represent the same latest listen. Distinct occurrences remain separate.
   Disabled result providers also exclude their exclusively classified canonical
   videos before Search counts and pagination, using shared history matching.
   Scoped video views retain their independent native filters.

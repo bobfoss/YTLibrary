@@ -597,6 +597,9 @@ and may opt into blank Search via `fetchEmptyQuery`. The host sends
 provide a positive `feed_ordinal` to retain the source order of undated entries.
 Native video filters do not govern standalone cards. The host sorts the combined
 results before pagination and uses the existing `hydrate_search_results` method.
+An optional `history_event_id` identifies the provider-local occurrence returned by
+`history_occurrences`. If History matches it to the latest event shown on an
+eligible provider-only canonical card, Search shows the canonical card once.
 
 The additive `plugin_search_filters_v1` feature supports plugin-owned boolean
 search options. Python plugins declare `search_filter_keys`; opted-in methods

@@ -172,6 +172,7 @@ class HistoryProjectionTests(unittest.TestCase):
             VALUES ('other','native00001','2026-11-30T01:00:00Z','2026-11-29','exact')""")
         self.events = normalize_events('music', [self.event('shared', listen_at, activity_id='shared')])
         descriptor = dict(id='activity:shared', pluginId='music', standalone=True, video_id='abcdefghijk',
+                          history_event_id='plugin:music:shared',
                           title='Canonical song', newest_at=listen_at, oldest_at=listen_at, like_count=None)
         options = dict(plugin_history_events=self.events, sort='newest', result_kinds={'video'}, limit=1)
         first, second, third = [omni_search_data(self.conn, '', offset=offset,
@@ -188,6 +189,38 @@ class HistoryProjectionTests(unittest.TestCase):
         self.assertEqual(off['results'][0]['item']['latest_watch_at'], watch_at)
         target_history = [row for row in self.search()['watch'] if row['video_id'] == 'abcdefghijk']
         self.assertEqual([row['action'] for row in target_history], ['Listened', 'Watched', 'Watched'])
+
+    def test_search_keeps_one_rich_music_card_for_the_same_latest_listen(self):
+        self.conn.execute("DELETE FROM history_events WHERE event_id='date-only'")
+        self.events = normalize_events('music', [
+            self.event('earlier', '2026-11-23T01:00:00Z'),
+            self.event('latest', '2026-11-23T03:00:00Z'),
+            self.event('same-time-repeat', '2026-11-23T03:00:00Z'),
+        ])
+        descriptors = [dict(id=row['event_id'], history_event_id=row['event_id'], pluginId='music',
+            standalone=True, video_id=row['video_id'], title='Canonical song', like_count=None,
+            newest_at=row['watched_at'], oldest_at=row['watched_at']) for row in self.events]
+        options = dict(plugin_history_events=self.events, plugin_result_descriptors=descriptors,
+                       sort='newest', limit=1)
+        pages = [omni_search_data(self.conn, '', result_kinds={'video'}, offset=offset, **options)
+                 for offset in range(3)]
+        self.assertEqual([page['total'] for page in pages], [3, 3, 3])
+        self.assertCountEqual([page['results'][0].get('id') for page in pages[:2]],
+                              [None, 'plugin:music:same-time-repeat'])
+        self.assertEqual(pages[2]['results'][0]['id'], 'plugin:music:earlier')
+        self.assertEqual(pages[0]['counts']['plugins'], {'music': 3})
+        self.assertEqual(pages[0]['counts']['videos'], 0)
+        item = next(page['results'][0]['item'] for page in pages if page['results'][0]['kind'] == 'video')
+        self.assertEqual(item['history_provider']['id'], 'music')
+        self.assertEqual(item['watch_count'], 2)
+        self.assertEqual(item['metadata_channel'], 'Uploader')
+
+        filtered = omni_search_data(self.conn, '', result_kinds={'video'}, video_reaction_filters=set(), **options)
+        self.assertEqual(filtered['total'], 3)
+        self.assertEqual(filtered['results'][0]['kind'], 'plugin')
+        only_music = omni_search_data(self.conn, '', result_kinds=set(), **options)
+        self.assertEqual(only_music['total'], 3)
+        self.assertEqual(only_music['results'][0]['kind'], 'plugin')
 
     def test_disabled_history_provider_excludes_canonical_cards_before_pagination(self):
         self.conn.execute("DELETE FROM history_events WHERE event_id<>'existing'")

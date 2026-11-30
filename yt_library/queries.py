@@ -3098,8 +3098,9 @@ def omni_search_data(
     )
     history_table = "main.history_events"
     exclusive_providers = {}
+    represented_listens = {}
     if plugin_history_events and "video" in active_result_kinds:
-        history_table, exclusive_providers = prepare_search_history(conn, plugin_history_events)
+        history_table, exclusive_providers, represented_listens = prepare_search_history(conn, plugin_history_events)
         if excluded_history_plugins:
             video_id_exclusion_filters = (*video_id_exclusion_filters, {
                 video_id for video_id, provider in exclusive_providers.items()
@@ -3690,7 +3691,7 @@ def omni_search_data(
             active_video_facet_memberships=active_video_facet_memberships,
             active_video_search_match_memberships=active_video_search_match_memberships,
             sort=sort,
-            include_filtered_ids=bool(video_bound_descriptors),
+            include_filtered_ids=bool(video_bound_descriptors or (represented_listens and plugin_result_descriptors)),
             candidate_limit=offset + limit,
             display_timezone=display_timezone,
         )
@@ -3990,12 +3991,20 @@ def omni_search_data(
     eligible_video_ids = set(video_sql_data.get("filtered_video_ids") or ()) | {
         result["item"]["video_id"] for result in supplemental_video_results
     }
+    merged_video_ids = set()
     for descriptor in plugin_result_descriptors:
+        video_id = descriptor["video_id"]
         if not descriptor.get("standalone") and (
-            not query or "video" not in active_result_kinds or descriptor["video_id"] not in eligible_video_ids
+            not query or "video" not in active_result_kinds or video_id not in eligible_video_ids
         ):
             continue
         plugin_id = descriptor["pluginId"]
+        history_id = descriptor.get("history_event_id")
+        if history_id and video_id in eligible_video_ids and represented_listens.get(video_id) == history_id:
+            if video_id not in merged_video_ids:
+                plugin_counts[plugin_id] = plugin_counts.get(plugin_id, 0) + 1
+                merged_video_ids.add(video_id)
+            continue
         plugin_counts[plugin_id] = plugin_counts.get(plugin_id, 0) + 1
         date = descriptor["oldest_at"] if sort == "oldest" else descriptor["newest_at"]
         results.append({
@@ -4054,7 +4063,7 @@ def omni_search_data(
             apply_history_metadata(item, providers.get(item.get("video_id")))
     counts = {
         "videos": int(video_sql_data["filtered_total"] or 0)
-        + len(supplemental_video_results),
+        + len(supplemental_video_results) - len(merged_video_ids),
         "clips": sum(1 for result in results if result["kind"] == "clip"),
         "playlists": sum(1 for result in results if result["kind"] == "playlist"),
         "channels": sum(1 for result in results if result["kind"] == "channel"),

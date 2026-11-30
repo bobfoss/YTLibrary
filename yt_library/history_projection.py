@@ -18,6 +18,10 @@ def exact_time(value: str) -> str:
     return parsed.astimezone(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
 
 
+def provider_history_event_id(plugin_id: str, identity: str) -> str:
+    return f"plugin:{plugin_id}:{identity}"
+
+
 def normalize_events(plugin_id: str, events: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
     result = []
     seen = set()
@@ -39,7 +43,7 @@ def normalize_events(plugin_id: str, events: Iterable[Mapping[str, Any]]) -> lis
         for key in ("url", "thumbnail_url"):
             if item[key] and (urlsplit(item[key]).scheme != "https" or not urlsplit(item[key]).hostname):
                 raise ValueError("History links must use HTTPS")
-        result.append({**item, "event_id": f"plugin:{plugin_id}:{identity}", "plugin_id": plugin_id,
+        result.append({**item, "event_id": provider_history_event_id(plugin_id, identity), "plugin_id": plugin_id,
                        "video_id": video_id, "watched_at": watched_at, "watch_date": watch_date,
                        "ordinal": len(result)})
         seen.add(identity)
@@ -48,17 +52,17 @@ def normalize_events(plugin_id: str, events: Iterable[Mapping[str, Any]]) -> lis
 
 def _match_history_events(
     conn: sqlite3.Connection, events: list[dict[str, Any]],
-) -> tuple[dict[str, str], dict[str, set[str]]]:
+) -> tuple[dict[str, str], dict[str, dict[str, str]]]:
     """Reserve identity matches before matching remaining occurrences by exact time."""
     by_activity: dict[tuple[str, str], list[str]] = defaultdict(list)
     by_time: dict[tuple[str, str], list[str]] = defaultdict(list)
-    core_ids: dict[str, set[str]] = defaultdict(set)
+    core_events: dict[str, dict[str, str]] = defaultdict(dict)
     ids = sorted({row["video_id"] for row in events if row["video_id"]})
     for start in range(0, len(ids), 500):
         batch = ids[start:start + 500]
-        for row in conn.execute(f"""SELECT event_id, video_id, watched_at, my_activity_event_id
+        for row in conn.execute(f"""SELECT event_id, video_id, watched_at, watch_date, my_activity_event_id
                 FROM main.history_events WHERE video_id IN ({','.join('?' for _ in batch)}) ORDER BY event_id""", batch):
-            core_ids[row["video_id"]].add(row["event_id"])
+            core_events[row["video_id"]][row["event_id"]] = row["watched_at"] or row["watch_date"] or ""
             if row["my_activity_event_id"]:
                 by_activity[(row["video_id"], row["my_activity_event_id"])].append(row["event_id"])
             if row["watched_at"]:
@@ -80,7 +84,7 @@ def _match_history_events(
             if match:
                 used.add(match)
                 matches[row["event_id"]] = match
-    return matches, core_ids
+    return matches, core_events
 
 
 def exclusive_history_providers(
@@ -89,12 +93,12 @@ def exclusive_history_providers(
     """Label a video only when all known occurrences belong to one provider."""
     selected_ids = {video_id for video_id in video_ids if video_id}
     selected_events = [row for row in events if row["video_id"] in selected_ids]
-    matches, core_ids = _match_history_events(conn, selected_events)
-    return _exclusive_history_providers(selected_events, matches, core_ids)
+    matches, core_events = _match_history_events(conn, selected_events)
+    return _exclusive_history_providers(selected_events, matches, core_events)
 
 
 def _exclusive_history_providers(
-    events: list[dict[str, Any]], matches: Mapping[str, str], core_ids: Mapping[str, set[str]],
+    events: list[dict[str, Any]], matches: Mapping[str, str], core_events: Mapping[str, Mapping[str, str]],
 ) -> dict[str, dict[str, str]]:
     providers: dict[str, set[tuple[str, str]]] = defaultdict(set)
     matched_ids = set(matches.values())
@@ -104,7 +108,7 @@ def _exclusive_history_providers(
             providers[video_id].add((row["plugin_id"], row["label"]))
     result = {}
     for video_id, identities in providers.items():
-        if len(identities) == 1 and matched_ids.issuperset(core_ids.get(video_id, ())):
+        if len(identities) == 1 and matched_ids.issuperset(core_events.get(video_id, ())):
             plugin_id, label = next(iter(identities))
             if label:
                 result[video_id] = {"id": plugin_id, "label": label}
@@ -113,14 +117,22 @@ def _exclusive_history_providers(
 
 def prepare_search_history(
     conn: sqlite3.Connection, events: list[dict[str, Any]],
-) -> tuple[str, dict[str, dict[str, str]]]:
+) -> tuple[str, dict[str, dict[str, str]], dict[str, str]]:
     """Give Video cards only unmatched native watches and keep provider-only card history."""
-    matches, core_ids = _match_history_events(conn, events)
-    providers = _exclusive_history_providers(events, matches, core_ids)
+    matches, core_events = _match_history_events(conn, events)
+    providers = _exclusive_history_providers(events, matches, core_events)
+    provider_event_by_core = {core_id: event_id for event_id, core_id in matches.items()}
+    represented_listens = {}
+    for video_id in providers:
+        video_events = core_events.get(video_id)
+        if video_events:
+            latest_core_id = max(video_events, key=video_events.__getitem__)
+            if "T" in video_events[latest_core_id]:
+                represented_listens[video_id] = provider_event_by_core[latest_core_id]
     excluded_ids = [matches[row["event_id"]] for row in events
                     if row["event_id"] in matches and row["video_id"] not in providers]
     if not excluded_ids:
-        return "main.history_events", providers
+        return "main.history_events", providers, represented_listens
     conn.execute("DROP VIEW IF EXISTS temp.search_history_events")
     conn.execute("DROP TABLE IF EXISTS temp.search_history_excluded")
     conn.execute("CREATE TEMP TABLE search_history_excluded(event_id TEXT PRIMARY KEY) WITHOUT ROWID")
@@ -128,7 +140,7 @@ def prepare_search_history(
     conn.execute("""CREATE TEMP VIEW search_history_events AS
         SELECT he.* FROM main.history_events he
         WHERE NOT EXISTS (SELECT 1 FROM temp.search_history_excluded excluded WHERE excluded.event_id = he.event_id)""")
-    return "temp.search_history_events", providers
+    return "temp.search_history_events", providers, represented_listens
 
 
 def history_video_metadata(

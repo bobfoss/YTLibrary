@@ -26,6 +26,7 @@ from typing import Any, Iterable
 
 from .database import connect
 from .broadcasts import effective_broadcast_status_sql
+from .history_projection import provider_history_event_id
 from .network import socks5_proxy_handlers, ytdlp_proxy_options
 from .request_pacing import request_paced_youtube_dl
 from .time_utils import utc_now
@@ -1984,6 +1985,11 @@ class PluginManager:
                 if type(ordinal) is not int or ordinal < 0:
                     raise ValueError("Plugin search feed ordinal must be a nonnegative integer")
                 descriptor.update(standalone=True, feed_ordinal=ordinal)
+                history_id = raw.get("history_event_id")
+                if history_id is not None:
+                    if not isinstance(history_id, str) or not history_id or len(history_id) > 512:
+                        raise ValueError("Plugin search history event ID must be nonempty and at most 512 characters")
+                    descriptor["history_event_id"] = provider_history_event_id(plugin_id, history_id)
             results.append(descriptor)
             seen.add(identity)
         return results

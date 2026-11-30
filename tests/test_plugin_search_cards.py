@@ -147,7 +147,8 @@ class PluginSearchBoundaryTests(unittest.TestCase):
     def test_standalone_request_accepts_blank_queries_and_unidentified_feed_rows(self):
         self.plugin.search_filter_keys = {"unknown"}
         self.plugin.standalone_search_result_descriptors.return_value = {
-            "descriptors": [dict(self.descriptor, video_id="", newest_at=None, feed_ordinal=1)],
+            "descriptors": [dict(self.descriptor, video_id="", newest_at=None, feed_ordinal=1),
+                            dict(self.descriptor, id="exact", history_event_id="listen")],
             "filterCounts": {"unknown": 2},
         }
         result = server.plugin_search_card_query_data(self.manager, {
@@ -159,6 +160,8 @@ class PluginSearchBoundaryTests(unittest.TestCase):
         self.assertEqual(result["errors"], [])
         self.assertEqual(result["descriptors"][0]["video_id"], "")
         self.assertTrue(result["descriptors"][0]["standalone"])
+        self.assertNotIn("history_event_id", result["descriptors"][0])
+        self.assertEqual(result["descriptors"][1]["history_event_id"], "plugin:example:listen")
 
     def test_plugin_failures_leave_native_results_available(self):
         manager = Mock()
