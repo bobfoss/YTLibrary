@@ -1819,7 +1819,7 @@ function searchUrl() {
       }
     }
     if (!videoFacet && !clipFacet
-      && (searchKindEnabled(plugin.id) || plugin.search.defaultEnabled === true)) {
+      && searchKindEnabled(plugin.id) !== (plugin.search.defaultEnabled === true)) {
       params.set(plugin.search.hashParam || `plugin-${plugin.id}`, searchKindEnabled(plugin.id) ? '1' : '0');
     }
   }
