@@ -300,6 +300,8 @@ facts, transient PIDs, or other runtime-only data here.
   Music is checked by default on Search; its off state survives URL reloads.
   Music occurrences join the shared server sort before pagination. Newest uses
   exact listen times and places undated backup entries after dated results.
+  For videos with mixed history, Search excludes matched listens from the Video
+  card's watch summary and sort using the same occurrence matching as History.
   Disabled result providers also exclude their exclusively classified canonical
   videos before Search counts and pagination, using shared history matching.
   Scoped video views retain their independent native filters.

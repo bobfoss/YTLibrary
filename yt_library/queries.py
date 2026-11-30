@@ -18,7 +18,7 @@ from .annotations import (
 )
 from .broadcasts import effective_broadcast_status, effective_broadcast_status_sql
 from .history_projection import (
-    apply_history_metadata, exclusive_history_providers, history_video_metadata, prepare_history,
+    apply_history_metadata, history_video_metadata, prepare_history, prepare_search_history,
 )
 from .core import (
     archivarix_media_url,
@@ -2283,7 +2283,9 @@ def _hydrate_video_identity(item: dict[str, Any], playlist_id: str = "") -> None
     ]
 
 
-def _hydrate_omni_videos(conn: sqlite3.Connection, results: list[dict[str, Any]]) -> None:
+def _hydrate_omni_videos(
+    conn: sqlite3.Connection, results: list[dict[str, Any]], *, history_table: str = "main.history_events",
+) -> None:
     video_ids = sorted(
         {
             result["item"].get("video_id")
@@ -2316,7 +2318,7 @@ def _hydrate_omni_videos(conn: sqlite3.Connection, results: list[dict[str, Any]]
                  MAX(COALESCE(watched_at, watch_date)) AS latest_watch_at,
                  MAX(watch_progress_percent) AS watch_progress_percent,
                  MAX(watch_resume_seconds) AS watch_resume_seconds
-          FROM history_events
+          FROM {history_table}
           WHERE video_id IN ({placeholders})
           GROUP BY video_id
         )
@@ -2490,6 +2492,7 @@ def _omni_video_sql_data(
     has_video_search_matches: bool,
     video_search_match_sql: str,
     video_source: str,
+    history_table: str,
     selected_meta_filters: Collection[str],
     selected_reaction_filters: Collection[str],
     selected_completion_filters: Collection[str],
@@ -2612,7 +2615,7 @@ def _omni_video_sql_data(
     )
     conn.execute("DROP TABLE IF EXISTS temp.omni_history_stats")
     conn.execute(
-        """
+        f"""
         CREATE TEMP TABLE omni_history_stats AS
         SELECT video_id,
                COUNT(*) AS watch_count,
@@ -2632,7 +2635,7 @@ def _omni_video_sql_data(
                  ),
                  0
                ) AS latest_youtube_ordinal
-        FROM history_events
+        FROM {history_table}
         GROUP BY video_id
         """
     )
@@ -3080,14 +3083,6 @@ def omni_search_data(
 ) -> dict[str, Any]:
     query = query.strip()
     video_bound_descriptors = [row for row in plugin_result_descriptors if not row.get("standalone")]
-    if excluded_history_plugins and plugin_history_events:
-        providers = exclusive_history_providers(
-            conn, (event["video_id"] for event in plugin_history_events), plugin_history_events,
-        )
-        video_id_exclusion_filters = (*video_id_exclusion_filters, {
-            video_id for video_id, provider in providers.items()
-            if provider["id"] in excluded_history_plugins
-        })
     if query and video_bound_descriptors:
         video_search_match_ids = set(video_search_match_ids) | {
             row["video_id"] for row in video_bound_descriptors
@@ -3101,6 +3096,15 @@ def omni_search_data(
         if result_kinds is None
         else set(result_kinds) & set(OMNI_SEARCH_KIND_ORDER)
     )
+    history_table = "main.history_events"
+    exclusive_providers = {}
+    if plugin_history_events and "video" in active_result_kinds:
+        history_table, exclusive_providers = prepare_search_history(conn, plugin_history_events)
+        if excluded_history_plugins:
+            video_id_exclusion_filters = (*video_id_exclusion_filters, {
+                video_id for video_id, provider in exclusive_providers.items()
+                if provider["id"] in excluded_history_plugins
+            })
     playlist_group_key = playlist_group_key.strip()
     channel_group_key = channel_group_key.strip()
     video_source = video_source if video_source in {"playlist_member", "liked"} else ""
@@ -3669,6 +3673,7 @@ def omni_search_data(
             has_video_search_matches=has_video_search_matches,
             video_search_match_sql=video_search_match_sql,
             video_source=video_source,
+            history_table=history_table,
             selected_meta_filters=selected_meta_filters["video"],
             selected_reaction_filters=selected_reaction_filters,
             selected_completion_filters=selected_completion_filters,
@@ -4038,12 +4043,12 @@ def omni_search_data(
                 plugin_id: clip_id in clip_ids
                 for plugin_id, clip_ids in active_clip_facet_memberships.items()
             }
-    _hydrate_omni_videos(conn, page)
+    _hydrate_omni_videos(conn, page, history_table=history_table)
     _add_omni_video_links(conn, page)
     if plugin_history_events:
         videos = [row["item"] for row in page if row["kind"] == "video"]
         providers = history_video_metadata(
-            conn, (item.get("video_id", "") for item in videos), plugin_history_events,
+            (item.get("video_id", "") for item in videos), plugin_history_events, exclusive_providers,
         )
         for item in videos:
             apply_history_metadata(item, providers.get(item.get("video_id")))

@@ -157,6 +157,38 @@ class HistoryProjectionTests(unittest.TestCase):
         self.events += normalize_events('music', [self.event('repeat', '2026-11-23T01:00:00Z')])
         self.assertEqual(provider()['label'], 'Music')
 
+    def test_mixed_search_ranks_and_summarizes_only_actual_native_watches(self):
+        watch_at = '2026-11-29T23:26:18Z'
+        listen_at = '2026-11-30T16:51:53.743701Z'
+        self.conn.execute("UPDATE history_events SET watched_at=?,watch_date='2026-11-29' WHERE event_id='existing'", (watch_at,))
+        self.conn.execute(
+            "INSERT INTO my_activity_watch_events(event_id,video_id,watched_at) VALUES ('shared','abcdefghijk',?)",
+            (listen_at,),
+        )
+        self.conn.execute("""UPDATE history_events SET watched_at=?,watch_date='2026-11-30',
+            my_activity_event_id='shared',watch_progress_percent=100 WHERE event_id='later'""", (listen_at,))
+        self.conn.execute("INSERT INTO videos(video_id,title) VALUES ('native00001','Native video')")
+        self.conn.execute("""INSERT INTO history_events(event_id,video_id,watched_at,watch_date,time_precision)
+            VALUES ('other','native00001','2026-11-30T01:00:00Z','2026-11-29','exact')""")
+        self.events = normalize_events('music', [self.event('shared', listen_at, activity_id='shared')])
+        descriptor = dict(id='activity:shared', pluginId='music', standalone=True, video_id='abcdefghijk',
+                          title='Canonical song', newest_at=listen_at, oldest_at=listen_at, like_count=None)
+        options = dict(plugin_history_events=self.events, sort='newest', result_kinds={'video'}, limit=1)
+        first, second, third = [omni_search_data(self.conn, '', offset=offset,
+            plugin_result_descriptors=[descriptor], **options)['results'][0] for offset in range(3)]
+        self.assertEqual(first['pluginId'], 'music')
+        self.assertEqual(second['item']['video_id'], 'native00001')
+        item = third['item']
+        self.assertEqual(item['video_id'], 'abcdefghijk')
+        self.assertEqual(item['latest_watch_at'], watch_at)
+        self.assertEqual(item['watch_count'], 2)
+        self.assertCountEqual(item['watch_dates'], ['2026-11-29', '2026-11-21'])
+        self.assertEqual(item['watch_progress_percent'], 0)
+        off = omni_search_data(self.conn, '', offset=1, excluded_history_plugins={'music'}, **options)
+        self.assertEqual(off['results'][0]['item']['latest_watch_at'], watch_at)
+        target_history = [row for row in self.search()['watch'] if row['video_id'] == 'abcdefghijk']
+        self.assertEqual([row['action'] for row in target_history], ['Listened', 'Watched', 'Watched'])
+
     def test_disabled_history_provider_excludes_canonical_cards_before_pagination(self):
         self.conn.execute("DELETE FROM history_events WHERE event_id<>'existing'")
         self.conn.execute("INSERT INTO videos(video_id,title) VALUES ('native00001','Native video')")

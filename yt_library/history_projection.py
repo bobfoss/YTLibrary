@@ -90,28 +90,53 @@ def exclusive_history_providers(
     selected_ids = {video_id for video_id in video_ids if video_id}
     selected_events = [row for row in events if row["video_id"] in selected_ids]
     matches, core_ids = _match_history_events(conn, selected_events)
+    return _exclusive_history_providers(selected_events, matches, core_ids)
+
+
+def _exclusive_history_providers(
+    events: list[dict[str, Any]], matches: Mapping[str, str], core_ids: Mapping[str, set[str]],
+) -> dict[str, dict[str, str]]:
     providers: dict[str, set[tuple[str, str]]] = defaultdict(set)
-    for row in selected_events:
+    matched_ids = set(matches.values())
+    for row in events:
         video_id = row["video_id"]
-        providers[video_id].add((row["plugin_id"], row["label"]))
-        if match := matches.get(row["event_id"]):
-            core_ids[video_id].discard(match)
+        if video_id:
+            providers[video_id].add((row["plugin_id"], row["label"]))
     result = {}
     for video_id, identities in providers.items():
-        if not core_ids[video_id] and len(identities) == 1:
+        if len(identities) == 1 and matched_ids.issuperset(core_ids.get(video_id, ())):
             plugin_id, label = next(iter(identities))
             if label:
                 result[video_id] = {"id": plugin_id, "label": label}
     return result
 
 
+def prepare_search_history(
+    conn: sqlite3.Connection, events: list[dict[str, Any]],
+) -> tuple[str, dict[str, dict[str, str]]]:
+    """Give Video cards only unmatched native watches and keep provider-only card history."""
+    matches, core_ids = _match_history_events(conn, events)
+    providers = _exclusive_history_providers(events, matches, core_ids)
+    excluded_ids = [matches[row["event_id"]] for row in events
+                    if row["event_id"] in matches and row["video_id"] not in providers]
+    if not excluded_ids:
+        return "main.history_events", providers
+    conn.execute("DROP VIEW IF EXISTS temp.search_history_events")
+    conn.execute("DROP TABLE IF EXISTS temp.search_history_excluded")
+    conn.execute("CREATE TEMP TABLE search_history_excluded(event_id TEXT PRIMARY KEY) WITHOUT ROWID")
+    conn.executemany("INSERT INTO temp.search_history_excluded VALUES (?)", ((value,) for value in excluded_ids))
+    conn.execute("""CREATE TEMP VIEW search_history_events AS
+        SELECT he.* FROM main.history_events he
+        WHERE NOT EXISTS (SELECT 1 FROM temp.search_history_excluded excluded WHERE excluded.event_id = he.event_id)""")
+    return "temp.search_history_events", providers
+
+
 def history_video_metadata(
-    conn: sqlite3.Connection, video_ids: Iterable[str], events: list[dict[str, Any]],
+    video_ids: Iterable[str], events: list[dict[str, Any]], providers: Mapping[str, dict[str, str]],
 ) -> dict[str, dict[str, Any]]:
     """Project provider metadata for a page of canonical videos, newest evidence first."""
     selected_ids = {video_id for video_id in video_ids if video_id}
     selected = [row for row in events if row["video_id"] in selected_ids]
-    providers = exclusive_history_providers(conn, selected_ids, selected)
     result: dict[str, dict[str, Any]] = {}
     for row in sorted(selected, key=lambda row: (row["watched_at"] or "", -row["ordinal"]), reverse=True):
         metadata = result.setdefault(row["video_id"], {})
