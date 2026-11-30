@@ -1782,6 +1782,7 @@ OMNI_SEARCH_COMPLETION_FILTERS = VIDEO_COMPLETION_CATEGORIES
 OMNI_SEARCH_PLAYLIST_MEMBERSHIP_FILTERS = ("member", "non_member")
 OMNI_SEARCH_PLAYLIST_OWNERSHIP_FILTERS = ("mine", "others", "ownership_unknown")
 OMNI_SEARCH_CHANNEL_SUBSCRIPTION_FILTERS = ("subscribed", "non_subscribed")
+OMNI_SEARCH_CHANNEL_NOTIFICATION_FILTERS = ("all", "personalized", "none", "unknown")
 OMNI_SEARCH_CHANNEL_STATUS_FILTERS = ("active", "terminated")
 OMNI_SEARCH_CLIP_OWNERSHIP_FILTERS = ("mine", "others", "ownership_unknown")
 OMNI_SEARCH_NOTE_FILTERS = ("with_note", "without_note")
@@ -1987,6 +1988,8 @@ def _assign_omni_meta_categories(
             continue
         elif result["kind"] == "channel":
             result["channelSubscription"] = _channel_subscription_category(item)
+            if result["channelSubscription"] == "subscribed":
+                result["channelNotification"] = item.get("notification_level") or "unknown"
             result["channelStatus"] = _channel_status_category(item)
             continue
         else:
@@ -2013,6 +2016,7 @@ def _omni_meta_counts(results: list[dict[str, Any]]) -> dict[str, dict[str, int]
         "total": 0,
         **{category: 0 for category in OMNI_SEARCH_NOTE_FILTERS},
         **{category: 0 for category in OMNI_SEARCH_CHANNEL_SUBSCRIPTION_FILTERS},
+        **{category: 0 for category in OMNI_SEARCH_CHANNEL_NOTIFICATION_FILTERS},
         **{category: 0 for category in OMNI_SEARCH_CHANNEL_STATUS_FILTERS},
     }
     counts["clips"] = {
@@ -2035,6 +2039,8 @@ def _omni_meta_counts(results: list[dict[str, Any]]) -> dict[str, dict[str, int]
         group[result["notePresence"]] += 1
         if result["kind"] == "channel":
             group[result["channelSubscription"]] += 1
+            if "channelNotification" in result:
+                group[result["channelNotification"]] += 1
             group[result["channelStatus"]] += 1
         elif result["kind"] == "playlist":
             group[result["metaCategory"]] += 1
@@ -3055,6 +3061,7 @@ def omni_search_data(
     clip_search_match_ids: Collection[str] = (),
     clip_search_match_memberships: Mapping[str, Collection[str]] | None = None,
     channel_subscription_filters: set[str] | None = None,
+    channel_notification_filters: set[str] | None = None,
     channel_status_filters: set[str] | None = None,
     clip_ownership_filters: set[str] | None = None,
     video_note_filters: set[str] | None = None,
@@ -3382,6 +3389,10 @@ def omni_search_data(
         if channel_subscription_filters is None
         else set(channel_subscription_filters)
         & set(OMNI_SEARCH_CHANNEL_SUBSCRIPTION_FILTERS)
+    )
+    selected_channel_notification_filters = (
+        set(OMNI_SEARCH_CHANNEL_NOTIFICATION_FILTERS) if channel_notification_filters is None
+        else channel_notification_filters & set(OMNI_SEARCH_CHANNEL_NOTIFICATION_FILTERS)
     )
     selected_channel_status_filters = (
         set(OMNI_SEARCH_CHANNEL_STATUS_FILTERS)
@@ -3815,6 +3826,10 @@ def omni_search_data(
         if kind == "channel":
             native_match = (
                 result["channelSubscription"] in selected_channel_subscription_filters
+                and (
+                    "channelNotification" not in result
+                    or result["channelNotification"] in selected_channel_notification_filters
+                )
                 and result["channelStatus"] in selected_channel_status_filters
                 and result["notePresence"] in selected_note_filters["channel"]
             )
@@ -3888,6 +3903,8 @@ def omni_search_data(
         group[result["notePresence"]] += 1
         if kind == "channel":
             group[result["channelSubscription"]] += 1
+            if "channelNotification" in result:
+                group[result["channelNotification"]] += 1
             group[result["channelStatus"]] += 1
         elif kind == "playlist":
             group[result["metaCategory"]] += 1

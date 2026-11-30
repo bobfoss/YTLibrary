@@ -1441,6 +1441,7 @@ test('filter tree recursively renders broadcast status under livestreams', () =>
   assert.match(indexSource, /setMetaFilterBranch\(treeGroupName, filterName, target\.checked\)/);
   assert.match(indexHtml, /\.meta-filter-nested-option > \.search-tree-toggle \{[^}]*left: -18px;/);
   assert.match(indexHtml, /\.meta-filter-nested-content \{ display: grid; gap: var\(--search-tree-row-gap\); margin-left: 18px; \}/);
+  assert.match(indexHtml, /\.meta-filter-nested-content\[hidden\] \{ display: none; \}/);
 });
 
 test('desktop sidebar grows with filter content within responsive bounds', () => {

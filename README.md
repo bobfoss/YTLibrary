@@ -394,6 +394,9 @@ Metadata and playlist backfills do not assign channel first-seen dates.
 On the Channels page, **Recently subscribed** lists current subscriptions by
 recorded subscription date, newest first. Undated subscriptions follow, then
 other channels. Ties within each group sort by channel name.
+Expand **Subscription → subscribed** to filter by YouTube's notification setting.
+**Unknown notification setting** includes subscribed channels whose bell setting
+has yet to be recorded. The **non-subscribed** checkbox is independent.
 
 ### Adaptive broadcast checks
 

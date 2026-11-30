@@ -641,6 +641,7 @@ const defaultSearchMetaVisibility = {
   uploaderCategory: { [noUploaderCategoryFilter]: true },
   clipOwnership: { mine: true, others: true, ownership_unknown: true },
   channelSubscription: { subscribed: true, non_subscribed: true },
+  channelNotification: { all: true, personalized: true, none: true, unknown: true },
   channelStatus: {
     active: true,
     terminated: filterPreferenceEnabled(filterPreferenceKeys.terminatedChannels),
@@ -676,6 +677,7 @@ const searchMetaParamNames = {
   uploaderCategory: 'vuc',
   clipOwnership: 'co',
   channelSubscription: 'csub',
+  channelNotification: 'cnotif',
   channelStatus: 'cstatus',
   playlistAvailability: 'pm',
   playlistOwnership: 'po',
@@ -1666,7 +1668,7 @@ function searchKindEnabled(kind) {
     return pluginSearchVisibility.get(plugin.id) === true;
   }
   const nativeFacetsEnabled = searchKindFacetKeys(kind).every(
-    key => Object.values(searchMetaVisibility[key]).some(Boolean)
+    key => key === 'channelNotification' || Object.values(searchMetaVisibility[key]).some(Boolean)
   );
   if (!nativeFacetsEnabled) return false;
   const filterPlugins = kind === 'videos'
@@ -1897,6 +1899,7 @@ function applySearchLocation(pathname, params) {
     uploaderCategory: params.get(searchMetaParamNames.uploaderCategory),
     clipOwnership: params.get(searchMetaParamNames.clipOwnership),
     channelSubscription: params.get(searchMetaParamNames.channelSubscription),
+    channelNotification: params.get(searchMetaParamNames.channelNotification),
     channelStatus: params.get(searchMetaParamNames.channelStatus),
     playlistAvailability: params.get(searchMetaParamNames.playlistAvailability),
     playlistOwnership: params.get(searchMetaParamNames.playlistOwnership),
@@ -2274,6 +2277,7 @@ function metaFilterGroupVisibility(groupName) {
     'search-uploaderCategory': searchMetaVisibility.uploaderCategory,
     'search-clipOwnership': searchMetaVisibility.clipOwnership,
     'search-channelSubscription': searchMetaVisibility.channelSubscription,
+    'search-channelNotification': searchMetaVisibility.channelNotification,
     'search-channelStatus': searchMetaVisibility.channelStatus,
     'search-playlistAvailability': searchMetaVisibility.playlistAvailability,
     'search-playlistOwnership': searchMetaVisibility.playlistOwnership,
@@ -2355,6 +2359,9 @@ function setMetaFilterBranch(groupName, filterName, checked) {
     ?.childGroups.get(filterName);
   if (childGroupName) setMetaFilterGroup(childGroupName, checked);
   if (checked) enableMetaFilterAncestors(groupName);
+  if (!checked && groupName === 'search-channelNotification' && !Object.values(group).some(Boolean)) {
+    setMetaFilterBranch('search-channelSubscription', 'subscribed', false);
+  }
   return true;
 }
 
@@ -2379,9 +2386,13 @@ function syncMetaFilterGroup(groupName, assumeAllChecked = false) {
     parent.indeterminate = false;
     return;
   }
+  const children = [...root.querySelectorAll(`[data-meta-child-filter="${groupName}"]`)];
+  if (groupName === 'search-channelNotification') {
+    syncFilterGroup(root.querySelector('[data-search-meta-filter="channelSubscription:subscribed"]'), children, false);
+  }
   syncFilterGroup(
     parent,
-    [...root.querySelectorAll(`[data-meta-child-filter="${groupName}"]`)],
+    children,
     false,
   );
 }
@@ -2398,7 +2409,7 @@ const searchVideoFacetKeys = [
   'videoNotes',
 ];
 const searchPlaylistFacetKeys = ['playlistAvailability', 'playlistOwnership', 'playlistNotes'];
-const searchChannelFacetKeys = ['channelSubscription', 'channelStatus', 'channelNotes'];
+const searchChannelFacetKeys = ['channelSubscription', 'channelNotification', 'channelStatus', 'channelNotes'];
 const searchClipFacetKeys = ['clipOwnership', 'clipNotes'];
 
 function searchKindFacetKeys(kind) {
@@ -2569,10 +2580,11 @@ function restoreEmptySearchKindFacets(facetKey) {
   const facetKeys = searchKindFacetKeys(kind);
   if (!facetKeys.length) return;
   for (const siblingKey of facetKeys) {
-    if (siblingKey === facetKey) continue;
+    if (siblingKey === facetKey || siblingKey === 'channelNotification') continue;
     if (Object.values(searchMetaVisibility[siblingKey]).some(Boolean)) continue;
     const defaults = defaultSearchMetaVisibility[siblingKey];
     Object.assign(searchMetaVisibility[siblingKey], defaults);
+    if (siblingKey === 'channelSubscription') setMetaFilterGroup('search-channelNotification', defaults.subscribed);
     for (const input of searchFilterRegion.querySelectorAll(`[data-search-meta-filter^="${siblingKey}:"]`)) {
       const filterName = input.dataset.searchMetaFilter.split(':')[1];
       input.checked = Boolean(defaults[filterName]);
@@ -3978,8 +3990,14 @@ function syncUploaderCategoryVisibility(counts) {
   }
   return definitions;
 }
+const channelNotificationMetaFilterDefinitions = [
+  ...Object.entries(channelNotificationOptions).map(([key, option]) => ({
+    key, label: option.title, className: 'channel-notification', decoratorHtml: option.svg,
+  })),
+  { key: 'unknown', label: 'Unknown notification setting' },
+];
 const channelSubscriptionMetaFilterDefinitions = [
-  { key: 'subscribed', label: 'subscribed' },
+  { key: 'subscribed', label: 'subscribed', childFacetKey: 'channelNotification' },
   { key: 'non_subscribed', label: 'non-subscribed' },
 ];
 const terminatedChannelMetaFilterDefinition = {
@@ -4319,6 +4337,16 @@ function searchMetaFiltersHtml(
       counts: broadcastStatusCounts,
     },
   };
+  const channelSubscriptionChildFacets = {
+    channelNotification: {
+      groupName: 'search-channelNotification',
+      filterAttribute: 'search-meta-filter',
+      filterValuePrefix: 'channelNotification:',
+      visibility: searchMetaVisibility.channelNotification,
+      definitions: channelNotificationMetaFilterDefinitions,
+      counts: metaCounts?.channels,
+    },
+  };
   const clipCount = metaCounts?.clips?.total;
   const showClips = !hideEmptyFilters || Number(clipCount ?? data?.counts?.clips ?? 0) > 0;
   return [
@@ -4355,7 +4383,7 @@ function searchMetaFiltersHtml(
       facetHtml({ key: 'playlistNotes', visibility: searchMetaVisibility.playlistNotes, definitions: noteMetaFilterDefinitions, counts: metaCounts?.playlists, allLabel: 'Notes', kind: 'playlists' }),
     ].join('')),
     kindHtml('Channels', 'channels', metaCounts?.channels?.total, [
-      facetHtml({ key: 'channelSubscription', visibility: searchMetaVisibility.channelSubscription, definitions: channelSubscriptionMetaFilterDefinitions, counts: metaCounts?.channels, allLabel: 'Subscription', kind: 'channels' }),
+      facetHtml({ key: 'channelSubscription', visibility: searchMetaVisibility.channelSubscription, definitions: channelSubscriptionMetaFilterDefinitions, counts: metaCounts?.channels, allLabel: 'Subscription', kind: 'channels', childFacets: channelSubscriptionChildFacets }),
       facetHtml({ key: 'channelStatus', visibility: searchMetaVisibility.channelStatus, definitions: channelStatusMetaFilterDefinitions, counts: metaCounts?.channels, allLabel: 'Status', kind: 'channels' }),
       facetHtml({ key: 'channelNotes', visibility: searchMetaVisibility.channelNotes, definitions: noteMetaFilterDefinitions, counts: metaCounts?.channels, allLabel: 'Notes', kind: 'channels' }),
     ].join('')),
@@ -5170,6 +5198,7 @@ async function fetchOmniSearch(query, page = currentPage) {
     clip_ownership: metaFilterParamValue(searchMetaVisibility.clipOwnership),
     clip_notes: metaFilterParamValue(searchMetaVisibility.clipNotes),
     channel_subscription: metaFilterParamValue(searchMetaVisibility.channelSubscription),
+    channel_notification: metaFilterParamValue(searchMetaVisibility.channelNotification),
     channel_status: metaFilterParamValue(searchMetaVisibility.channelStatus),
     channel_notes: metaFilterParamValue(searchMetaVisibility.channelNotes),
     playlist_meta: metaFilterParamValue(searchMetaVisibility.playlistAvailability),

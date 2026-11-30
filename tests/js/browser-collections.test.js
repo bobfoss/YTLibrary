@@ -214,7 +214,7 @@ test('provider options render under their facet even while counts are loading or
     metaFilterChildrenHtml: ({definitions}) => definitions.map(({key}) => `<input data-presence="${key}">`).join(''),
   });
   for (const name of ['videoType', 'broadcastStatus', 'video', 'reaction', 'playlistMembership',
-    'aiDisclosure', 'note', 'playlistOwnership', 'playlistAvailability', 'channelSubscription', 'channelStatus']) {
+    'aiDisclosure', 'note', 'playlistOwnership', 'playlistAvailability', 'channelSubscription', 'channelNotification', 'channelStatus']) {
     context[`${name}MetaFilterDefinitions`] = [];
   }
   load(context, 'browserSearchFilterOptionsHtml', 'searchFilterTreeChildrenId',

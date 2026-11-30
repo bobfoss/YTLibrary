@@ -1785,6 +1785,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
                         params,
                         "channel_subscription",
                     ),
+                    channel_notification_filters=query_set_param(params, "channel_notification"),
                     channel_status_filters=query_set_param(params, "channel_status"),
                     clip_ownership_filters=query_set_param(params, "clip_ownership"),
                     video_note_filters=query_set_param(params, "video_notes"),

@@ -928,6 +928,30 @@ class NormalizedReadModelTests(unittest.TestCase):
         hydrated_results = hydrate.call_args.args[1]
         self.assertEqual(len(hydrated_results), 2)
 
+    def test_channel_notification_filters_apply_only_to_subscribed_channels(self) -> None:
+        self.conn.executemany(
+            "INSERT INTO channels(channel_id, subscribed, notification_level) VALUES (?, ?, ?)",
+            [
+                ("UCall", 1, "all"), ("UCpersonalized", 1, "personalized"), ("UCnone", 1, "none"),
+                ("UCunknown", 1, ""), ("UCother", 0, ""),
+            ],
+        )
+        for levels, subscriptions, expected in [
+            ({"none", "unknown"}, {"subscribed"}, {"UCnone", "UCunknown"}),
+            ({"all"}, None, {"UCall", "UCother"}),
+            (set(), None, {"UCother"}),
+            (None, {"subscribed"}, {"UCall", "UCpersonalized", "UCnone", "UCunknown"}),
+        ]:
+            with self.subTest(levels=levels, subscriptions=subscriptions):
+                data = omni_search_data(
+                    self.conn, "", result_kinds={"channel"}, channel_subscription_filters=subscriptions,
+                    channel_notification_filters=levels,
+                )
+                self.assertEqual({row["item"]["channel_id"] for row in data["results"]}, expected)
+                counts = data["metaCounts"]["channels"]
+                self.assertEqual([counts[level] for level in ("all", "personalized", "none", "unknown")], [1] * 4)
+                self.assertEqual(counts["subscribed"], 4)
+
     def test_recently_subscribed_orders_current_subscriptions_before_pagination(self) -> None:
         self.conn.executemany(
             "INSERT INTO channels(channel_id, title, subscribed, subscribed_at, first_seen_at) VALUES (?,?,?,?,?)",
@@ -1699,6 +1723,10 @@ class NormalizedReadModelTests(unittest.TestCase):
                     "total": 3,
                     "subscribed": 2,
                     "non_subscribed": 1,
+                    "all": 0,
+                    "personalized": 0,
+                    "none": 0,
+                    "unknown": 2,
                     "active": 2,
                     "terminated": 1,
                     "with_note": 0,
