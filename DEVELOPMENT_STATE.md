@@ -113,6 +113,10 @@ facts, transient PIDs, or other runtime-only data here.
 - Search is the default library surface. `/search` is broad omni-search;
   `/videos`, `/clips`, `/playlists`, and `/channels` provide canonical scoped
   contexts.
+- Detailed Search cards use full-width watch timelines on a shared calendar
+  scale from the first library history year through today. Nearby dated plays
+  stack, with explicit counts for dense stacks. Video and Music summaries use
+  their own occurrence dates, and undated observations have no timeline marks.
 - Omni-search facet trees live beneath their category navigation links, in the
   same sections used by scoped views. Broad search retains result-kind parent
   checkboxes; scoped views omit them. Plugin-only filters join their declared

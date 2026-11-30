@@ -199,6 +199,95 @@
     return `<svg class="watch-sparkline${detail ? ' detail' : ''}" viewBox="0 0 ${width} ${height}" role="img" aria-label="${escapeHtml(title)}"><title>${escapeHtml(title)}</title>${dots}</svg>`;
   }
 
+  const timelineModels = new WeakMap();
+  let timelineObserver;
+  const timelineDayMs = 86400000;
+  const timelineLongDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' });
+  const timelineShortDate = new Intl.DateTimeFormat(undefined, { month: 'short', year: 'numeric', timeZone: 'UTC' });
+
+  function createWatchTimeline(dates, range, { noun = 'watch', plural = 'watches' } = {}) {
+    const asDay = value => Date.parse(`${value}T00:00:00Z`);
+    const start = asDay(range?.start);
+    const end = asDay(range?.end);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return null;
+    const days = new Map();
+    for (const date of watchDates({ watch_dates: dates })) {
+      const time = asDay(date);
+      if (time >= start && time <= end) days.set(time, (days.get(time) || 0) + 1);
+    }
+    if (!days.size) return null;
+    const chart = document.createElement('figure');
+    chart.className = 'watch-timeline';
+    const rangeLabel = time => timelineLongDate.format(time);
+    const total = [...days.values()].reduce((sum, count) => sum + count, 0);
+    chart.setAttribute('role', 'img');
+    chart.setAttribute('aria-label', `${rangeLabel(start)} through ${rangeLabel(end)}. ${total} dated ${total === 1 ? noun : plural} on ${days.size} ${days.size === 1 ? 'day' : 'days'}. Last ${rangeLabel([...days.keys()].at(-1))}.`);
+    timelineModels.set(chart, { start, end, days, noun, plural, width: 0 });
+    return chart;
+  }
+
+  function renderWatchTimeline(chart) {
+    const model = timelineModels.get(chart);
+    const width = chart.clientWidth;
+    if (!model || !width || width === model.width) return;
+    model.width = width;
+    const { start, end, days, noun, plural } = model;
+    const span = Math.max(timelineDayMs, end - start);
+    const position = day => (day - start) / span;
+    const columnCount = Math.max(1, Math.floor(width / 10));
+    const stacks = new Map();
+    for (const [day, count] of days) {
+      const column = Math.min(columnCount - 1, Math.floor(position(day) * columnCount));
+      const entries = stacks.get(column) || [];
+      entries.push([day, count]);
+      stacks.set(column, entries);
+    }
+    const latest = [...days.keys()].at(-1);
+    const marks = [...stacks].map(([column, entries]) => {
+      const count = entries.reduce((sum, [, dailyCount]) => sum + dailyCount, 0);
+      const description = entries.map(([day, n]) => `${timelineLongDate.format(day)}: ${n} ${n === 1 ? noun : plural}`).join('\n');
+      let dots = '';
+      let remaining = 8;
+      for (const [day, dailyCount] of [...entries].reverse()) {
+        for (let n = 0; n < Math.min(dailyCount, remaining); n++) {
+          dots += `<i${day === latest && n === 0 ? ' class="latest"' : ''}></i>`;
+        }
+        remaining = Math.max(0, remaining - dailyCount);
+      }
+      const center = 100 * (column + 0.5) / columnCount;
+      return `<span class="watch-timeline-stack" style="--watch-x:${center}%" title="${escapeHtml(description)}">${dots}${count > 8 ? `<span>${count}</span>` : ''}</span>`;
+    });
+    const multiYear = span >= 366 * timelineDayMs;
+    const yearStep = multiYear ? 12 : 1;
+    const firstMonth = new Date(start);
+    const ticks = [];
+    let lastTick = 32;
+    for (let month = yearStep; ; month += yearStep) {
+      const day = Date.UTC(firstMonth.getUTCFullYear(), firstMonth.getUTCMonth() + month, 1);
+      if (day >= end) break;
+      const x = position(day) * width;
+      if (x - lastTick < 57 || width - x < 94) continue;
+      lastTick = x;
+      const caption = multiYear ? new Date(day).getUTCFullYear() : timelineShortDate.format(day);
+      ticks.push(`<span class="watch-timeline-tick" style="--watch-x:${100 * position(day)}%">${escapeHtml(caption)}</span>`);
+    }
+    chart.innerHTML = `<div class="watch-timeline-plot">${marks.join('')}</div>
+      <div class="watch-timeline-axis"><span>${escapeHtml(timelineShortDate.format(start))}</span>${ticks.join('')}<span>${escapeHtml(timelineLongDate.format(end))}</span></div>`;
+  }
+
+  function layoutWatchTimelines(container) {
+    const relayout = () => {
+      if (container.classList.contains('layout-detailed')) {
+        container.querySelectorAll('.watch-timeline').forEach(renderWatchTimeline);
+      }
+    };
+    if (!timelineObserver && typeof ResizeObserver === 'function') {
+      timelineObserver = new ResizeObserver(relayout);
+      timelineObserver.observe(container);
+    }
+    relayout();
+  }
+
   function reactionLabel(video) {
     const reaction = String((video || {}).reaction || '').trim().toUpperCase();
     if (reaction === 'LIKE') return 'Liked';
@@ -313,10 +402,12 @@
     badgeRowsHtml,
     compactWatchCountHtml,
     create,
+    createWatchTimeline,
     creatorHtml,
     detailRowHtml,
     escapeHtml,
     linkTargetAttributes,
+    layoutWatchTimelines,
     membersOnlyIconHtml,
     reactionLabel,
     reactionIconsHtml,

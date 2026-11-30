@@ -241,9 +241,21 @@ class HistoryProjectionTests(unittest.TestCase):
         self.assertEqual(card['history_provider']['id'], 'music')
         self.assertEqual(card['latest_watch_at'], latest)
         self.assertEqual(card['watch_count'], 2)
+        self.assertEqual(first['results'][0]['watchTimelineDates'], ['2026-11-23', '2026-11-30'])
         self.assertEqual(first['total'], 2)
         self.assertEqual(first['counts']['plugins'], {'music': 1})
         self.assertEqual(omni_search_data(self.conn, '', offset=1, **options)['results'][0]['item']['video_id'], 'native00001')
+
+    def test_search_watch_timeline_range_is_library_wide_and_uses_local_days(self):
+        self.conn.execute("INSERT INTO videos(video_id,title) VALUES ('older000001','Old fixture')")
+        self.conn.execute("""INSERT INTO history_events(event_id,video_id,watched_at,time_precision)
+            VALUES ('oldest','older000001','2021-01-01T07:30:00Z','exact')""")
+        options = dict(result_kinds={'video'}, display_timezone='America/Los_Angeles')
+        matching = omni_search_data(self.conn, 'Old fixture', **options)
+        other = omni_search_data(self.conn, 'Canonical', **options)
+        self.assertEqual(matching['watchTimelineRange'], other['watchTimelineRange'])
+        self.assertEqual(matching['watchTimelineRange']['start'], '2020-01-01')
+        self.assertEqual(matching['results'][0]['item']['watch_dates'], ['2020-12-31'])
 
     def test_disabled_history_provider_excludes_canonical_cards_before_pagination(self):
         self.conn.execute("DELETE FROM history_events WHERE event_id<>'existing'")

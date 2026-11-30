@@ -2283,8 +2283,34 @@ def _hydrate_video_identity(item: dict[str, Any], playlist_id: str = "") -> None
     ]
 
 
+def _watch_calendar_date(value: str | None, zone: ZoneInfo) -> str | None:
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+        return (parsed.astimezone(zone) if parsed.tzinfo else parsed).date().isoformat()
+    except ValueError:
+        return None
+
+
+def _search_watch_timeline_range(
+    conn: sqlite3.Connection, events: Sequence[Mapping[str, Any]], zone: ZoneInfo,
+) -> dict[str, str] | None:
+    first_day, first_exact = conn.execute("""
+        SELECT (SELECT MIN(watch_date) FROM history_events WHERE watch_date > ''),
+               (SELECT MIN(watched_at) FROM history_events WHERE watched_at > '')
+    """).fetchone()
+    first_provider_exact = min((row["watched_at"] for row in events if row["watched_at"]), default=None)
+    first_provider_day = min((row["watch_date"] for row in events if row["watch_date"]), default=None)
+    today = datetime.now(zone).date().isoformat()
+    first = min(filter(None, (first_day, _watch_calendar_date(first_exact, zone),
+                              _watch_calendar_date(first_provider_exact, zone), first_provider_day)), default=None)
+    return {"start": f"{first[:4]}-01-01", "end": today} if first and first <= today else None
+
+
 def _hydrate_omni_videos(
     conn: sqlite3.Connection, results: list[dict[str, Any]], *, history_table: str = "main.history_events",
+    watch_zone: ZoneInfo | None = None,
 ) -> None:
     video_ids = sorted(
         {
@@ -2295,6 +2321,10 @@ def _hydrate_omni_videos(
     )
     if not video_ids:
         return
+    watch_day_sql = "substr(watched_at, 1, 10)"
+    if watch_zone is not None:
+        conn.create_function("omni_watch_day", 1, lambda value: _watch_calendar_date(value, watch_zone), deterministic=True)
+        watch_day_sql = "omni_watch_day(watched_at)"
     placeholders = ",".join("?" for _ in video_ids)
     rows = conn.execute(
         f"""
@@ -2314,7 +2344,7 @@ def _hydrate_omni_videos(
         history_stats AS (
           SELECT video_id,
                  COUNT(*) AS watch_count,
-                 GROUP_CONCAT(COALESCE(watch_date, substr(watched_at, 1, 10)), '|') AS watch_dates,
+                 GROUP_CONCAT(COALESCE(NULLIF(watch_date, ''), {watch_day_sql}), '|') AS watch_dates,
                  MAX(COALESCE(watched_at, watch_date)) AS latest_watch_at,
                  MAX(watch_progress_percent) AS watch_progress_percent,
                  MAX(watch_resume_seconds) AS watch_resume_seconds
@@ -4029,6 +4059,8 @@ def omni_search_data(
         }
         if play_count:
             result["item"]["play_count"] = play_count
+            if descriptor["newest_at"]:
+                result["_dated_provider_track"] = True
         if video_id in merged_tracks and provider_tracks[video_id] is descriptor and descriptor["newest_at"]:
             result["kind"] = "video"
             result["_play_summary"] = (descriptor["newest_at"], play_count)
@@ -4071,7 +4103,8 @@ def omni_search_data(
                 plugin_id: clip_id in clip_ids
                 for plugin_id, clip_ids in active_clip_facet_memberships.items()
             }
-    _hydrate_omni_videos(conn, page, history_table=history_table)
+    watch_zone = ZoneInfo(display_timezone or "UTC")
+    _hydrate_omni_videos(conn, page, history_table=history_table, watch_zone=watch_zone)
     _add_omni_video_links(conn, page)
     if plugin_history_events:
         videos = [row["item"] for row in page if row["kind"] == "video"]
@@ -4080,7 +4113,16 @@ def omni_search_data(
         )
         for item in videos:
             apply_history_metadata(item, providers.get(item.get("video_id")))
+    dated_provider_tracks = {
+        (result["pluginId"], result["item"]["video_id"]): [] for result in page if result.get("_dated_provider_track")
+    }
+    for event in plugin_history_events or ():
+        dates = dated_provider_tracks.get((event["plugin_id"], event["video_id"]))
+        if dates is not None and (date := _watch_calendar_date(event["watched_at"], watch_zone) or event["watch_date"]):
+            dates.append(date)
     for result in page:
+        if result.pop("_dated_provider_track", False):
+            result["watchTimelineDates"] = dated_provider_tracks[(result["pluginId"], result["item"]["video_id"])]
         if summary := result.pop("_play_summary", None):
             result["item"]["latest_watch_at"], result["item"]["watch_count"] = summary
     counts = {
@@ -4111,6 +4153,7 @@ def omni_search_data(
         "sort": sort,
         "limit": limit,
         "offset": offset,
+        "watchTimelineRange": _search_watch_timeline_range(conn, plugin_history_events or (), watch_zone),
         "total": total,
         "counts": counts,
         "metaCounts": meta_counts,

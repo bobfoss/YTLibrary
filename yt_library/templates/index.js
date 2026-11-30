@@ -4652,6 +4652,7 @@ function applyCardLayout(context) {
   if (!layout) return;
   const historyLayout = context === 'history' || context === 'channel-history';
   grid.className = `grid search-grid${historyLayout ? ' history-list' : ''} layout-${layout}`;
+  if (context === 'search' && layout === 'detailed') VideoCard.layoutWatchTimelines(grid);
   if (!historyLayout) return;
   for (const card of grid.querySelectorAll('.history-card')) {
     card.classList.toggle('history-row', layout !== 'grid');
@@ -7066,6 +7067,18 @@ async function renderCurrentView() {
       searchFields: payload.searchFields,
       presentation: resultPresentations.get(result),
     }));
+    if (!collection && payload.watchTimelineRange) {
+      rows.forEach((result, index) => {
+        if (result.error) return;
+        const dates = result.watchTimelineDates ?? (result.kind === 'video' ? result.item.watch_dates : []);
+        const terms = result.watchTimelineDates ? { noun: 'play', plural: 'plays' } : videoWatchTerms(result.item);
+        const timeline = VideoCard.createWatchTimeline(dates, payload.watchTimelineRange, terms);
+        if (timeline) {
+          cards[index].classList.add('has-watch-timeline');
+          cards[index].append(timeline);
+        }
+      });
+    }
     const entries = rows.flatMap((result, index) => (
       result.kind === 'plugin'
         ? []
@@ -7078,6 +7091,7 @@ async function renderCurrentView() {
       generation,
     );
     grid.replaceChildren(...cards);
+    if (!collection && cardLayoutFor('search') === 'detailed') VideoCard.layoutWatchTimelines(grid);
     await decoration;
     if (generation !== renderGeneration) return;
     empty.hidden = rows.length !== 0;

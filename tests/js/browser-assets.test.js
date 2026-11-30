@@ -45,11 +45,37 @@ function timezoneHelpers(displayTimezone) {
   return context.window.YTLibraryTime;
 }
 
-function videoCardHelpers() {
-  const context = { console, window: {} };
+function videoCardHelpers(overrides = {}) {
+  const context = { console, window: {}, ...overrides };
   vm.runInNewContext(source('video-card.js'), context, { filename: 'video-card.js' });
   return context.window.YTLibraryVideoCard;
 }
+
+test('detailed watch timelines align dates across cards and keep nearby watches countable', () => {
+  const cards = videoCardHelpers({
+    document: { createElement: () => ({ clientWidth: 640, setAttribute() {} }) },
+  });
+  const range = { start: '2021-01-01', end: '2026-11-30' };
+  const sparse = cards.createWatchTimeline(['2026-11-29'], range);
+  const dense = cards.createWatchTimeline(['2021-01-01', ...Array(9).fill('2026-11-29')], range);
+  const grid = {
+    classList: { contains: value => value === 'layout-detailed' },
+    querySelectorAll: () => [sparse, dense],
+  };
+  cards.layoutWatchTimelines(grid);
+  const axis = html => html.match(/<div class="watch-timeline-axis">.*?<\/div>/)[0];
+  const stacks = html => [...html.matchAll(/--watch-x:([\d.]+)%" title="([^"]+)"/g)];
+  assert.equal(axis(sparse.innerHTML), axis(dense.innerHTML));
+  assert.equal(stacks(sparse.innerHTML)[0][1], stacks(dense.innerHTML).at(-1)[1]);
+  assert.match(stacks(dense.innerHTML).at(-1)[2], /9 watches/);
+  assert.match(dense.innerHTML, /<span>9<\/span>/);
+  assert.equal((dense.innerHTML.match(/<i\b/g) || []).length, 9);
+  const oldAxis = axis(dense.innerHTML);
+  dense.clientWidth = 210;
+  cards.layoutWatchTimelines(grid);
+  assert.notEqual(axis(dense.innerHTML), oldAxis);
+  assert.equal(cards.createWatchTimeline([''], range), null);
+});
 
 test('all served browser assets have valid JavaScript syntax', () => {
   for (const name of assetNames) {
