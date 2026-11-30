@@ -600,6 +600,10 @@ results before pagination and uses the existing `hydrate_search_results` method.
 An optional `history_event_id` identifies the provider-local occurrence returned by
 `history_occurrences`. If History matches it to the latest event shown on an
 eligible provider-only canonical card, Search shows the canonical card once.
+An optional positive `play_count` identifies a track summary. Search ranks it
+using the provider's latest listen and play count. When a canonical candidate
+belongs exclusively to that provider, the summary replaces it, retaining the
+canonical metadata for exact listens.
 
 The additive `plugin_search_filters_v1` feature supports plugin-owned boolean
 search options. Python plugins declare `search_filter_keys`; opted-in methods

@@ -311,7 +311,10 @@ def hydrate_plugin_search_cards(
             for result in results:
                 if result["id"] not in items:
                     raise ValueError("A matching result is no longer available; refresh search")
+                play_count = result.get("item", {}).get("play_count")
                 result["item"] = items[result["id"]]
+                if play_count is not None:
+                    result["item"]["play_count"] = play_count
         except Exception as exc:
             errors.append({"id": plugin_id, "label": plugin_id, "message": str(exc)})
             for result in results:

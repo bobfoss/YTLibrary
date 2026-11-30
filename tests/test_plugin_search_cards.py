@@ -148,7 +148,7 @@ class PluginSearchBoundaryTests(unittest.TestCase):
         self.plugin.search_filter_keys = {"unknown"}
         self.plugin.standalone_search_result_descriptors.return_value = {
             "descriptors": [dict(self.descriptor, video_id="", newest_at=None, feed_ordinal=1),
-                            dict(self.descriptor, id="exact", history_event_id="listen")],
+                            dict(self.descriptor, id="exact", history_event_id="listen", play_count=4)],
             "filterCounts": {"unknown": 2},
         }
         result = server.plugin_search_card_query_data(self.manager, {
@@ -162,6 +162,11 @@ class PluginSearchBoundaryTests(unittest.TestCase):
         self.assertTrue(result["descriptors"][0]["standalone"])
         self.assertNotIn("history_event_id", result["descriptors"][0])
         self.assertEqual(result["descriptors"][1]["history_event_id"], "plugin:example:listen")
+        self.assertEqual(result["descriptors"][1]["play_count"], 4)
+        self.plugin.hydrate_search_results.return_value = {"exact": {"title": "Track"}}
+        page = {"results": [{"kind": "plugin", "pluginId": "example", "id": "exact", "item": {"play_count": 4}}]}
+        server.hydrate_plugin_search_cards(self.manager, page, "", [])
+        self.assertEqual(page["results"][0]["item"], {"title": "Track", "play_count": 4})
 
     def test_plugin_failures_leave_native_results_available(self):
         manager = Mock()

@@ -172,12 +172,13 @@ class HistoryProjectionTests(unittest.TestCase):
             VALUES ('other','native00001','2026-11-30T01:00:00Z','2026-11-29','exact')""")
         self.events = normalize_events('music', [self.event('shared', listen_at, activity_id='shared')])
         descriptor = dict(id='activity:shared', pluginId='music', standalone=True, video_id='abcdefghijk',
-                          history_event_id='plugin:music:shared',
+                          history_event_id='plugin:music:shared', play_count=1,
                           title='Canonical song', newest_at=listen_at, oldest_at=listen_at, like_count=None)
         options = dict(plugin_history_events=self.events, sort='newest', result_kinds={'video'}, limit=1)
         first, second, third = [omni_search_data(self.conn, '', offset=offset,
             plugin_result_descriptors=[descriptor], **options)['results'][0] for offset in range(3)]
         self.assertEqual(first['pluginId'], 'music')
+        self.assertEqual(first['item']['play_count'], 1)
         self.assertEqual(second['item']['video_id'], 'native00001')
         item = third['item']
         self.assertEqual(item['video_id'], 'abcdefghijk')
@@ -221,6 +222,28 @@ class HistoryProjectionTests(unittest.TestCase):
         only_music = omni_search_data(self.conn, '', result_kinds=set(), **options)
         self.assertEqual(only_music['total'], 3)
         self.assertEqual(only_music['results'][0]['kind'], 'plugin')
+
+    def test_grouped_music_search_uses_provider_summary_even_when_latest_is_missing_from_core(self):
+        self.conn.execute("DELETE FROM history_events WHERE event_id<>'existing'")
+        self.conn.execute("INSERT INTO videos(video_id,title) VALUES ('native00001','Native video')")
+        self.conn.execute("""INSERT INTO history_events(event_id,video_id,watched_at,time_precision)
+            VALUES ('other','native00001','2026-11-29T01:00:00Z','exact')""")
+        latest = '2026-11-30T01:00:00.000000Z'
+        self.events = normalize_events('music', [self.event('first', '2026-11-23T01:00:00Z'), self.event('latest', latest)])
+        track = dict(id='track', pluginId='music', standalone=True, video_id='abcdefghijk',
+                     title='Canonical song', newest_at=latest, oldest_at=latest, like_count=None, play_count=2)
+        options = dict(plugin_result_descriptors=[track], plugin_history_events=self.events,
+                       result_kinds={'video'}, sort='newest', limit=1)
+        first = omni_search_data(self.conn, '', **options)
+        card = first['results'][0]['item']
+        self.assertEqual(card['video_id'], 'abcdefghijk')
+        self.assertEqual(card['metadata_channel'], 'Uploader')
+        self.assertEqual(card['history_provider']['id'], 'music')
+        self.assertEqual(card['latest_watch_at'], latest)
+        self.assertEqual(card['watch_count'], 2)
+        self.assertEqual(first['total'], 2)
+        self.assertEqual(first['counts']['plugins'], {'music': 1})
+        self.assertEqual(omni_search_data(self.conn, '', offset=1, **options)['results'][0]['item']['video_id'], 'native00001')
 
     def test_disabled_history_provider_excludes_canonical_cards_before_pagination(self):
         self.conn.execute("DELETE FROM history_events WHERE event_id<>'existing'")

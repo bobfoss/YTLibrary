@@ -3106,6 +3106,11 @@ def omni_search_data(
                 video_id for video_id, provider in exclusive_providers.items()
                 if provider["id"] in excluded_history_plugins
             })
+    provider_tracks = {
+        descriptor["video_id"]: descriptor for descriptor in plugin_result_descriptors
+        if descriptor.get("play_count") and descriptor["video_id"] in exclusive_providers
+        and exclusive_providers[descriptor["video_id"]]["id"] == descriptor["pluginId"]
+    }
     playlist_group_key = playlist_group_key.strip()
     channel_group_key = channel_group_key.strip()
     video_source = video_source if video_source in {"playlist_member", "liked"} else ""
@@ -3691,8 +3696,11 @@ def omni_search_data(
             active_video_facet_memberships=active_video_facet_memberships,
             active_video_search_match_memberships=active_video_search_match_memberships,
             sort=sort,
-            include_filtered_ids=bool(video_bound_descriptors or (represented_listens and plugin_result_descriptors)),
-            candidate_limit=offset + limit,
+            include_filtered_ids=bool(
+                video_bound_descriptors or provider_tracks or (represented_listens and plugin_result_descriptors)
+            ),
+            # Reserve room for canonical candidates replaced by grouped provider cards.
+            candidate_limit=offset + limit + len(provider_tracks),
             display_timezone=display_timezone,
         )
         results.extend(video_sql_data["results"])
@@ -3986,9 +3994,12 @@ def omni_search_data(
             supplemental_video_results.append(result)
         else:
             other_results.append(result)
+    eligible_sql_video_ids = video_sql_data.get("filtered_video_ids") or set()
+    merged_tracks = eligible_sql_video_ids.intersection(provider_tracks)
+    sql_video_results = [row for row in sql_video_results if row["item"]["video_id"] not in merged_tracks]
     results = [*other_results, *sql_video_results, *supplemental_video_results]
     plugin_counts: dict[str, int] = {}
-    eligible_video_ids = set(video_sql_data.get("filtered_video_ids") or ()) | {
+    eligible_video_ids = eligible_sql_video_ids | {
         result["item"]["video_id"] for result in supplemental_video_results
     }
     merged_video_ids = set()
@@ -4000,27 +4011,35 @@ def omni_search_data(
             continue
         plugin_id = descriptor["pluginId"]
         history_id = descriptor.get("history_event_id")
-        if history_id and video_id in eligible_video_ids and represented_listens.get(video_id) == history_id:
+        play_count = descriptor.get("play_count")
+        if not play_count and history_id and video_id in eligible_video_ids and represented_listens.get(video_id) == history_id:
             if video_id not in merged_video_ids:
                 plugin_counts[plugin_id] = plugin_counts.get(plugin_id, 0) + 1
                 merged_video_ids.add(video_id)
             continue
         plugin_counts[plugin_id] = plugin_counts.get(plugin_id, 0) + 1
         date = descriptor["oldest_at"] if sort == "oldest" else descriptor["newest_at"]
-        results.append({
+        result = {
             "kind": "plugin", "pluginId": plugin_id, "id": descriptor["id"],
             "item": {"video_id": descriptor["video_id"], "title": descriptor["title"]},
             "score": 2, "matchedDescription": False,
             "_title": descriptor["title"].casefold(), "_sort_date": date,
             "_sort_date_fallback": not bool(date), "_like_count": descriptor["like_count"],
-            "_watch_count": 0, "_history_ordinal": 0, "_feed_ordinal": descriptor.get("feed_ordinal", 0),
-        })
+            "_watch_count": play_count or 0, "_history_ordinal": 0, "_feed_ordinal": descriptor.get("feed_ordinal", 0),
+        }
+        if play_count:
+            result["item"]["play_count"] = play_count
+        if video_id in merged_tracks and provider_tracks[video_id] is descriptor and descriptor["newest_at"]:
+            result["kind"] = "video"
+            result["_play_summary"] = (descriptor["newest_at"], play_count)
+        results.append(result)
     _sort_omni_results(results, sort)
     materialized_video_count = len(sql_video_results)
     total = (
         len(results)
         - materialized_video_count
         + int(video_sql_data["filtered_total"] or 0)
+        - len(merged_tracks)
     )
     if total and offset >= total:
         offset = ((total - 1) // limit) * limit
@@ -4061,9 +4080,12 @@ def omni_search_data(
         )
         for item in videos:
             apply_history_metadata(item, providers.get(item.get("video_id")))
+    for result in page:
+        if summary := result.pop("_play_summary", None):
+            result["item"]["latest_watch_at"], result["item"]["watch_count"] = summary
     counts = {
         "videos": int(video_sql_data["filtered_total"] or 0)
-        + len(supplemental_video_results) - len(merged_video_ids),
+        + len(supplemental_video_results) - len(merged_video_ids) - len(merged_tracks),
         "clips": sum(1 for result in results if result["kind"] == "clip"),
         "playlists": sum(1 for result in results if result["kind"] == "playlist"),
         "channels": sum(1 for result in results if result["kind"] == "channel"),

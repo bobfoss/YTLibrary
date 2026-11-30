@@ -1955,6 +1955,7 @@ class PluginManager:
     ) -> list[dict[str, Any]]:
         results = []
         seen = set()
+        grouped_video_ids = set()
         for raw in payload:
             if len(results) >= PLUGIN_TASK_LIMIT:
                 raise ValueError("Plugin search result limit exceeded")
@@ -1990,6 +1991,15 @@ class PluginManager:
                     if not isinstance(history_id, str) or not history_id or len(history_id) > 512:
                         raise ValueError("Plugin search history event ID must be nonempty and at most 512 characters")
                     descriptor["history_event_id"] = provider_history_event_id(plugin_id, history_id)
+                play_count = raw.get("play_count")
+                if play_count is not None:
+                    if type(play_count) is not int or play_count < 1:
+                        raise ValueError("Plugin search play count must be a positive integer")
+                    if video_id and video_id in grouped_video_ids:
+                        raise ValueError("Plugin search can return only one track summary per video ID")
+                    if video_id:
+                        grouped_video_ids.add(video_id)
+                    descriptor["play_count"] = play_count
             results.append(descriptor)
             seen.add(identity)
         return results
