@@ -266,9 +266,22 @@ def plugin_search_card_query_data(
 ) -> dict[str, Any]:
     descriptors = []
     errors = []
+    filter_counts = {}
+    standalone_plugins = dict.fromkeys(params.get("standalone_result_plugin", []))
+    for plugin_id in standalone_plugins:
+        try:
+            rows, counts = manager.standalone_search_result_descriptors(
+                plugin_id, query, **plugin_search_filter_kwargs(params, plugin_id),
+            )
+            descriptors.extend(rows)
+            filter_counts[plugin_id] = counts
+        except DisabledSearchPluginError:
+            continue
+        except Exception as exc:
+            errors.append({"id": plugin_id, "label": plugin_id, "message": str(exc)})
     if query.strip():
         for plugin_id in dict.fromkeys(params.get("result_plugin", [])):
-            if plugin_id in unavailable_plugins:
+            if plugin_id in unavailable_plugins or plugin_id in standalone_plugins:
                 continue
             try:
                 descriptors.extend(manager.search_result_descriptors(
@@ -278,7 +291,7 @@ def plugin_search_card_query_data(
                 continue
             except Exception as exc:
                 errors.append({"id": plugin_id, "label": plugin_id, "message": str(exc)})
-    return {"descriptors": descriptors, "errors": errors}
+    return {"descriptors": descriptors, "errors": errors, "filter_counts": filter_counts}
 
 
 def hydrate_plugin_search_cards(
@@ -1804,6 +1817,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
                 )
             finally:
                 conn.close()
+            data["pluginFilterCounts"] = search_cards["filter_counts"]
             hydrate_plugin_search_cards(self.plugin_manager, data, query, search_cards["errors"], params)
             self.send_json(data)
             return

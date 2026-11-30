@@ -345,6 +345,7 @@ window.YTLibraryBrowserPlugins = Object.freeze({
     browserWorkerActions: 1,
     pluginSearchFilters: 1,
     collectionFilterGroups: 1,
+    standaloneSearchCards: 1,
     videoCardArtwork: 1,
   }),
   register: registerBrowserPlugin,
@@ -522,7 +523,7 @@ function browserResultSearchPlugins() {
   return browserSearchPlugins().filter(plugin => (
     !browserVideoFacetDefinition(plugin)
     && !browserClipFacetDefinition(plugin)
-    && typeof plugin.search.fetch === 'function'
+    && (typeof plugin.search.fetch === 'function' || plugin.search.serverCollectionResults === true)
   ));
 }
 
@@ -5038,7 +5039,9 @@ async function fetchBrowserPluginSearches(query, limit, offset) {
   let remaining = limit;
   let localOffset = offset;
   const plugins = [
-    ...browserResultSearchPlugins().filter(item => searchKindEnabled(item.id)),
+    ...browserResultSearchPlugins().filter(item => (
+      !item.search.serverCollectionResults && searchKindEnabled(item.id)
+    )),
     ...browserVideoFacetResultPlugins(),
   ];
   for (const plugin of plugins) {
@@ -5219,7 +5222,13 @@ async function fetchOmniSearch(query, page = currentPage) {
   for (const plugin of browserServerSearchPlugins(query)) coreParams.append('result_plugin', plugin.id);
   if (!activeSearchScope && !activeSearchPreset) {
     for (const plugin of browserResultSearchPlugins()) {
-      if (!searchKindEnabled(plugin.id)) coreParams.append('exclude_history_plugin', plugin.id);
+      if (!searchKindEnabled(plugin.id)) {
+        coreParams.append('exclude_history_plugin', plugin.id);
+      } else if (plugin.search?.serverCollectionResults
+        && (query || plugin.search.fetchEmptyQuery)
+        && (!query || !browserSearchFieldDefinition(plugin) || browserPluginSearchFieldEnabled(plugin))) {
+        coreParams.append('standalone_result_plugin', plugin.id);
+      }
     }
   }
   for (const plugin of browserSearchPlugins()) appendPluginSearchFilterParams(coreParams, plugin, true);
@@ -5313,7 +5322,7 @@ async function fetchOmniSearch(query, page = currentPage) {
         plugins: {...(corePayload.counts?.plugins || {}), ...pluginPayload.counts},
       },
       pluginErrors: [...(corePayload.pluginErrors || []), ...pluginPayload.errors],
-      pluginFilterCounts: pluginPayload.filterCounts,
+      pluginFilterCounts: {...corePayload.pluginFilterCounts, ...pluginPayload.filterCounts},
       results: [...pluginPayload.results, ...coreRows],
     };
     if (payload.pluginErrors.length) {

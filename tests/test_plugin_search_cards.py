@@ -62,6 +62,27 @@ class UnifiedSearchCardTests(unittest.TestCase):
         self.assertEqual(filtered["counts"]["plugins"], {"example": 1})
         self.assertEqual({row["item"]["video_id"] for row in filtered["results"]}, {"ABCDEFGHIJK"})
 
+    def test_standalone_cards_interleave_on_blank_search_across_pages(self):
+        descriptors = [
+            dict(self.descriptors[0], id="first", video_id="", standalone=True,
+                 newest_at="2026-01-01T00:00:00.123456Z"),
+            dict(self.descriptors[0], id="middle", video_id="notinlib123", standalone=True),
+            dict(self.descriptors[0], id="feed-1", title="Z", newest_at="", standalone=True, feed_ordinal=1),
+            dict(self.descriptors[0], id="feed-2", title="A", newest_at="", standalone=True, feed_ordinal=2),
+        ]
+        pages = [omni_search_data(
+            self.conn, "", plugin_result_descriptors=descriptors, result_kinds={"video"},
+            sort="newest", limit=2, offset=offset,
+        ) for offset in (0, 2, 4)]
+        self.assertEqual(
+            [[row.get("id") or row["item"]["video_id"] for row in page["results"]] for page in pages],
+            [["first", "ABCDEFGHIJK"], ["middle", "abcdefghijk"], ["feed-1", "feed-2"]],
+        )
+        self.assertEqual([page["total"] for page in pages], [6, 6, 6])
+        self.assertEqual(pages[0]["counts"]["plugins"], {"example": 4})
+        standalone_only = omni_search_data(self.conn, "", result_kinds=set(), plugin_result_descriptors=descriptors)
+        self.assertEqual(standalone_only["total"], 4)
+
     def test_plugin_only_text_match_enters_the_native_video_filter_pipeline(self):
         payload = self.search(query="a phrase only the plugin indexed", search_fields=set())
         self.assertEqual(payload["total"], 4)
@@ -121,7 +142,23 @@ class PluginSearchBoundaryTests(unittest.TestCase):
         manager.hydrate_search_results.assert_called_once_with("example", ["one"], "match")
         self.assertEqual(page["results"][0]["item"], {"text": "Saved"})
         self.assertEqual(server.plugin_search_card_query_data(manager, {"result_plugin": ["example"]}, " "),
-                         {"descriptors": [], "errors": []})
+                         {"descriptors": [], "errors": [], "filter_counts": {}})
+
+    def test_standalone_request_accepts_blank_queries_and_unidentified_feed_rows(self):
+        self.plugin.search_filter_keys = {"unknown"}
+        self.plugin.standalone_search_result_descriptors.return_value = {
+            "descriptors": [dict(self.descriptor, video_id="", newest_at=None, feed_ordinal=1)],
+            "filterCounts": {"unknown": 2},
+        }
+        result = server.plugin_search_card_query_data(self.manager, {
+            "standalone_result_plugin": ["example", "example"],
+            "plugin_filters_example": ['{"unknown":true}'],
+        }, "")
+        self.plugin.standalone_search_result_descriptors.assert_called_once_with("", filters={"unknown": True})
+        self.assertEqual(result["filter_counts"], {"example": {"unknown": 2}})
+        self.assertEqual(result["errors"], [])
+        self.assertEqual(result["descriptors"][0]["video_id"], "")
+        self.assertTrue(result["descriptors"][0]["standalone"])
 
     def test_plugin_failures_leave_native_results_available(self):
         manager = Mock()
@@ -311,7 +348,7 @@ class PluginSearchBoundaryTests(unittest.TestCase):
         self.assertEqual(data['errors'], [])
         self.assertEqual(data['video_facet_memberships'], {})
         self.assertEqual(server.plugin_search_card_query_data(manager, params, 'needle'),
-                         {'descriptors': [], 'errors': []})
+                         {'descriptors': [], 'errors': [], 'filter_counts': {}})
         self.assertEqual(server.clip_plugin_query_data(manager, params, 'needle', [])['clip_facet_memberships'], {})
         for key in ('video_filter_plugin', 'video_exclude_filter_plugin'):
             with self.assertRaisesRegex(LookupError, 'disabled'):

@@ -64,15 +64,20 @@ test('provider exclusion reaches canonical search and invalidates cached results
   const requests = [];
   const context = setup(async url => {
     requests.push(new URL(url, 'http://localhost').searchParams);
-    return {ok: true, json: async () => ({total: 0, results: []})};
+    return {ok: true, json: async () => ({total: 0, results: [], pluginFilterCounts: {example: {unknown: 5}}})};
   });
-  context.browserResultSearchPlugins = () => [{id: 'example'}];
+  context.browserResultSearchPlugins = () => [{id: 'example', search: {serverCollectionResults: true, fetchEmptyQuery: true}}];
+  context.appendPluginSearchFilterParams = () => {};
+  context.browserSearchPlugins = context.browserResultSearchPlugins;
   context.searchKindEnabled = () => true;
-  await context.fetchOmniSearch('needle');
+  const payload = await context.fetchOmniSearch('');
   assert.equal(requests[0].has('exclude_history_plugin'), false);
+  assert.equal(requests[0].get('standalone_result_plugin'), 'example');
+  assert.equal(payload.pluginFilterCounts.example.unknown, 5);
   context.searchKindEnabled = () => false;
-  await context.fetchOmniSearch('needle');
+  await context.fetchOmniSearch('');
   assert.equal(requests[1].get('exclude_history_plugin'), 'example');
+  assert.equal(requests[1].has('standalone_result_plugin'), false);
   context.activeSearchScope = 'videos';
   context.omniSearchCache.clear();
   await context.fetchOmniSearch('needle');

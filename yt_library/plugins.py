@@ -49,6 +49,7 @@ PLUGIN_HOST_FEATURES = frozenset(
         "video_discovery_v1",
         "video_facet_result_cards_v1",
         "unified_search_cards_v1",
+        "standalone_search_cards_v1",
         "browser_collections_v1",
         "plugin_search_filters_v1",
         "youtube_account_identity_v1",
@@ -1928,6 +1929,29 @@ class PluginManager:
         payload = self._search_card_handler(plugin_id, "search_result_descriptors")(
             query, **self._search_filter_kwargs(plugin_id, filters),
         )
+        return self._normalize_search_descriptors(plugin_id, payload)
+
+    def standalone_search_result_descriptors(
+        self, plugin_id: str, query: str, *, filters: Mapping[str, bool] | None = None,
+    ) -> tuple[list[dict[str, Any]], dict[str, int]]:
+        payload = self._search_card_handler(plugin_id, "standalone_search_result_descriptors")(
+            query, **self._search_filter_kwargs(plugin_id, filters),
+        )
+        if not isinstance(payload, Mapping):
+            raise TypeError("Standalone search must return descriptors and filter counts")
+        counts = payload.get("filterCounts", {})
+        if not isinstance(counts, Mapping) or len(counts) > 20 or any(
+            not isinstance(key, str) or type(value) is not int or value < 0
+            for key, value in counts.items()
+        ):
+            raise ValueError("Invalid standalone search filter counts")
+        descriptors = self._normalize_search_descriptors(plugin_id, payload["descriptors"], standalone=True)
+        return descriptors, dict(counts)
+
+    @staticmethod
+    def _normalize_search_descriptors(
+        plugin_id: str, payload: Iterable[Mapping[str, Any]], *, standalone: bool = False,
+    ) -> list[dict[str, Any]]:
         results = []
         seen = set()
         for raw in payload:
@@ -1939,7 +1963,7 @@ class PluginManager:
             video_id = str(raw.get("video_id") or "")
             if not identity or len(identity) > 512 or identity in seen:
                 raise ValueError("Plugin search result IDs must be nonempty and unique")
-            if not YOUTUBE_VIDEO_ID.fullmatch(video_id):
+            if (video_id or not standalone) and not YOUTUBE_VIDEO_ID.fullmatch(video_id):
                 raise ValueError("Plugin search result must reference a video ID")
             dates = {}
             for key in ("newest_at", "oldest_at"):
@@ -1953,8 +1977,14 @@ class PluginManager:
             likes = raw.get("like_count")
             if likes is not None and (type(likes) is not int or likes < 0):
                 raise ValueError("Plugin search like count must be a nonnegative integer or null")
-            results.append({"id": identity, "pluginId": plugin_id, "video_id": video_id,
-                            "title": str(raw.get("title") or ""), "like_count": likes, **dates})
+            descriptor = {"id": identity, "pluginId": plugin_id, "video_id": video_id,
+                          "title": str(raw.get("title") or ""), "like_count": likes, **dates}
+            if standalone:
+                ordinal = raw.get("feed_ordinal", 0)
+                if type(ordinal) is not int or ordinal < 0:
+                    raise ValueError("Plugin search feed ordinal must be a nonnegative integer")
+                descriptor.update(standalone=True, feed_ordinal=ordinal)
+            results.append(descriptor)
             seen.add(identity)
         return results
 

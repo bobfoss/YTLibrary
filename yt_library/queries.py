@@ -1908,7 +1908,7 @@ def _omni_result(
         "_sort_date_fallback": sort_date_fallback,
         "_watch_count": watch_count,
         "_history_ordinal": int(item.get("latest_youtube_ordinal") or 0),
-        "_clip_feed_ordinal": int(item.get("youtube_feed_ordinal") or 0),
+        "_feed_ordinal": int(item.get("youtube_feed_ordinal") or 0),
     }
 
 
@@ -1930,21 +1930,21 @@ def _sort_omni_results(results: list[dict[str, Any]], sort: str) -> None:
         results.sort(
             key=lambda result: (
                 not bool(
-                    result["_history_ordinal"] or result["_clip_feed_ordinal"]
+                    result["_history_ordinal"] or result["_feed_ordinal"]
                 ),
-                result["_history_ordinal"] or result["_clip_feed_ordinal"] or 0,
+                result["_history_ordinal"] or result["_feed_ordinal"] or 0,
             )
         )
-        results.sort(key=lambda result: result["_sort_date"], reverse=True)
+        results.sort(key=lambda result: result["_sort_date"].removesuffix("Z"), reverse=True)
         results.sort(key=lambda result: result["_sort_date_fallback"])
     elif sort == "oldest":
         results.sort(
             key=lambda result: (
-                not bool(result["_clip_feed_ordinal"]),
-                -(result["_clip_feed_ordinal"] or 0),
+                not bool(result["_feed_ordinal"]),
+                -result["_feed_ordinal"],
             )
         )
-        results.sort(key=lambda result: result["_sort_date"])
+        results.sort(key=lambda result: result["_sort_date"].removesuffix("Z"))
     elif sort == "most_watched":
         results.sort(key=lambda result: result["_watch_count"], reverse=True)
     elif sort == "most_liked":
@@ -2953,7 +2953,7 @@ def _omni_video_sql_data(
         "relevance": "candidate.score, candidate.sort_title, candidate.source_order",
         "title": "candidate.sort_title, candidate.source_order",
         "title_desc": "candidate.sort_title DESC, candidate.source_order",
-        "oldest": "candidate.sort_date, candidate.sort_title, candidate.source_order",
+        "oldest": "rtrim(candidate.sort_date, 'Z'), candidate.sort_title, candidate.source_order",
         "most_watched": (
             "candidate.watch_count DESC, candidate.sort_title, candidate.source_order"
         ),
@@ -2961,7 +2961,7 @@ def _omni_video_sql_data(
         "most_liked": "candidate.sort_title, candidate.source_order",
     }.get(
         sort,
-        "candidate.sort_date_fallback, candidate.sort_date DESC, "
+        "candidate.sort_date_fallback, rtrim(candidate.sort_date, 'Z') DESC, "
         "CASE WHEN candidate.latest_youtube_ordinal = 0 THEN 1 ELSE 0 END, "
         "candidate.latest_youtube_ordinal, candidate.sort_title, candidate.source_order",
     )
@@ -2997,7 +2997,7 @@ def _omni_video_sql_data(
             "_sort_date_fallback": bool(row["sort_date_fallback"]),
             "_watch_count": int(row["watch_count"] or 0),
             "_history_ordinal": int(row["latest_youtube_ordinal"] or 0),
-            "_clip_feed_ordinal": 0,
+            "_feed_ordinal": 0,
         }
         result["pluginSearchMatch"] = plugin_search_hit
         result["pluginSearchMatches"] = sorted(
@@ -3079,6 +3079,7 @@ def omni_search_data(
     excluded_history_plugins: Collection[str] = (),
 ) -> dict[str, Any]:
     query = query.strip()
+    video_bound_descriptors = [row for row in plugin_result_descriptors if not row.get("standalone")]
     if excluded_history_plugins and plugin_history_events:
         providers = exclusive_history_providers(
             conn, (event["video_id"] for event in plugin_history_events), plugin_history_events,
@@ -3087,12 +3088,12 @@ def omni_search_data(
             video_id for video_id, provider in providers.items()
             if provider["id"] in excluded_history_plugins
         })
-    if query and plugin_result_descriptors:
+    if query and video_bound_descriptors:
         video_search_match_ids = set(video_search_match_ids) | {
-            row["video_id"] for row in plugin_result_descriptors
+            row["video_id"] for row in video_bound_descriptors
         }
         memberships = {key: set(ids) for key, ids in (video_search_match_memberships or {}).items()}
-        for row in plugin_result_descriptors:
+        for row in video_bound_descriptors:
             memberships.setdefault(row["pluginId"], set()).add(row["video_id"])
         video_search_match_memberships = memberships
     active_result_kinds = (
@@ -3684,7 +3685,7 @@ def omni_search_data(
             active_video_facet_memberships=active_video_facet_memberships,
             active_video_search_match_memberships=active_video_search_match_memberships,
             sort=sort,
-            include_filtered_ids=bool(plugin_result_descriptors),
+            include_filtered_ids=bool(video_bound_descriptors),
             candidate_limit=offset + limit,
             display_timezone=display_timezone,
         )
@@ -3984,21 +3985,22 @@ def omni_search_data(
     eligible_video_ids = set(video_sql_data.get("filtered_video_ids") or ()) | {
         result["item"]["video_id"] for result in supplemental_video_results
     }
-    if query and "video" in active_result_kinds:
-        for descriptor in plugin_result_descriptors:
-            if descriptor["video_id"] not in eligible_video_ids:
-                continue
-            plugin_id = descriptor["pluginId"]
-            plugin_counts[plugin_id] = plugin_counts.get(plugin_id, 0) + 1
-            date = descriptor["oldest_at"] if sort == "oldest" else descriptor["newest_at"]
-            results.append({
-                "kind": "plugin", "pluginId": plugin_id, "id": descriptor["id"],
-                "item": {"video_id": descriptor["video_id"], "title": descriptor["title"]},
-                "score": 2, "matchedDescription": False,
-                "_title": descriptor["title"].casefold(), "_sort_date": date,
-                "_sort_date_fallback": not bool(date), "_like_count": descriptor["like_count"],
-                "_watch_count": 0, "_history_ordinal": 0, "_clip_feed_ordinal": 0,
-            })
+    for descriptor in plugin_result_descriptors:
+        if not descriptor.get("standalone") and (
+            not query or "video" not in active_result_kinds or descriptor["video_id"] not in eligible_video_ids
+        ):
+            continue
+        plugin_id = descriptor["pluginId"]
+        plugin_counts[plugin_id] = plugin_counts.get(plugin_id, 0) + 1
+        date = descriptor["oldest_at"] if sort == "oldest" else descriptor["newest_at"]
+        results.append({
+            "kind": "plugin", "pluginId": plugin_id, "id": descriptor["id"],
+            "item": {"video_id": descriptor["video_id"], "title": descriptor["title"]},
+            "score": 2, "matchedDescription": False,
+            "_title": descriptor["title"].casefold(), "_sort_date": date,
+            "_sort_date_fallback": not bool(date), "_like_count": descriptor["like_count"],
+            "_watch_count": 0, "_history_ordinal": 0, "_feed_ordinal": descriptor.get("feed_ordinal", 0),
+        })
     _sort_omni_results(results, sort)
     materialized_video_count = len(sql_video_results)
     total = (
@@ -4060,6 +4062,7 @@ def omni_search_data(
         result.pop("_sort_date_fallback", None)
         result.pop("_watch_count", None)
         result.pop("_history_ordinal", None)
+        result.pop("_feed_ordinal", None)
         result.pop("_like_count", None)
     return {
         "query": query,

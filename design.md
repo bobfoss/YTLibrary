@@ -588,6 +588,16 @@ pagination and calls `hydrate_search_results(ids, query)` only for that page;
 it must return a mapping from requested IDs to plugin-owned card payloads.
 No plugin schema or package is imported by the host.
 
+`standalone_search_cards_v1` extends that ordering and hydration pipeline to
+independent collections. Browser providers declare `search.serverCollectionResults`
+and may opt into blank Search via `fetchEmptyQuery`. The host sends
+`standalone_result_plugin` and the provider's filter snapshot. The Python method
+`standalone_search_result_descriptors(query, *, filters=None)` returns
+`descriptors` and stable `filterCounts`. Descriptors may omit `video_id` and
+provide a positive `feed_ordinal` to retain the source order of undated entries.
+Native video filters do not govern standalone cards. The host sorts the combined
+results before pagination and uses the existing `hydrate_search_results` method.
+
 The additive `plugin_search_filters_v1` feature supports plugin-owned boolean
 search options. Python plugins declare `search_filter_keys`; opted-in methods
 `filter_videos`, `search_result_descriptors`, and `hydrate_search_results` accept
@@ -615,8 +625,9 @@ hidden, and provider options do not introduce another sort or Meta section.
 Search providers. Their `search.fetch` receives `sort` and a `filters` snapshot
 alongside query/pagination, and may return stable `filterCounts`. Registration
 with `search.fetch` mounts the provider's controls in its declared sidebar section;
-`fetchEmptyQuery` enables blank home Search browsing. Music reuses its collection
-fetch and filters here, with independent inclusion through its Music checkbox.
+`fetchEmptyQuery` enables blank home Search browsing. Music shares its collection
+query and filters with server-side Search cards, with independent inclusion
+through its Music checkbox.
 Grouped options use the same `searchFacetHtml` and `metaFilterChildrenHtml`
 renderers as native facets, including collapsed branches, tri-state group
 selection, zero-count hiding and stable saved expansion state. Standalone plugin
