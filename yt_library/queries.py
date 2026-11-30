@@ -1531,6 +1531,10 @@ def channel_list_data(
         offset = ((total - 1) // limit) * limit
     order_by = {
         "title_desc": "COALESCE(NULLIF(title, ''), channel_id) COLLATE NOCASE DESC, channel_id",
+        "recently_subscribed": (
+            "subscribed DESC, CASE WHEN subscribed = 1 THEN rtrim(COALESCE(subscribed_at, ''), 'Z') END DESC, "
+            "COALESCE(NULLIF(title, ''), channel_id) COLLATE NOCASE, channel_id"
+        ),
         "newest_updated": (
             "COALESCE(subscribed_at, first_seen_at, updated_at, fetched_at, '') DESC, "
             "COALESCE(NULLIF(title, ''), channel_id) COLLATE NOCASE, channel_id"
@@ -1755,6 +1759,7 @@ def video_summaries_data(
 
 OMNI_SEARCH_FIELDS = {"titles", "descriptions", "notes", "tags"}
 OMNI_SEARCH_SORTS = {
+    "recently_subscribed",
     "relevance",
     "title",
     "title_desc",
@@ -1907,6 +1912,13 @@ def _omni_result(
 
 
 def _sort_omni_results(results: list[dict[str, Any]], sort: str) -> None:
+    if sort == "recently_subscribed":
+        results.sort(key=lambda row: (row["_title"], row["item"]["channel_id"]))
+        results.sort(key=lambda row: (
+            row["item"]["subscribed"],
+            (row["item"]["subscribed_at"] or "").removesuffix("Z") if row["item"]["subscribed"] else "",
+        ), reverse=True)
+        return
     kind_rank = {kind: rank for rank, kind in enumerate(OMNI_SEARCH_KIND_ORDER)}
     results.sort(key=lambda result: (result["_title"], kind_rank.get(result["kind"], 99)))
     if sort == "relevance":
@@ -3090,6 +3102,8 @@ def omni_search_data(
     ) & OMNI_SEARCH_FIELDS
     default_sort = "relevance" if query else "newest"
     sort = sort if sort in OMNI_SEARCH_SORTS else default_sort
+    if sort == "recently_subscribed" and active_result_kinds != {"channel"}:
+        sort = default_sort
     limit = max(1, min(int(limit), 5000))
     offset = max(0, int(offset))
     pattern = _omni_like_pattern(query) if query else "%"

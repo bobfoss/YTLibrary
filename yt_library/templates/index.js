@@ -1638,12 +1638,16 @@ function searchSortPreferenceContext(preset = activeSearchPreset) {
   return preset || 'search';
 }
 
+function searchSortAllowed(value) {
+  return searchSortOptions.has(value) || (value === 'recently_subscribed' && activeSearchScope === 'channels');
+}
+
 function preferredSearchResultsSort(
   query = search.value.trim(),
   preset = activeSearchPreset,
 ) {
   const preference = sortPreferences[searchSortPreferenceContext(preset)];
-  return searchSortOptions.has(preference)
+  return searchSortAllowed(preference)
     ? preference
     : defaultSearchResultsSort(query, preset);
 }
@@ -1959,7 +1963,7 @@ function applySearchLocation(pathname, params) {
     }
   }
   const requestedSort = params.get('sort') || '';
-  searchSortExplicit = searchSortOptions.has(requestedSort);
+  searchSortExplicit = searchSortAllowed(requestedSort);
   searchResultsSort = searchSortExplicit
     ? requestedSort
     : preferredSearchResultsSort(search.value.trim());
@@ -4534,6 +4538,8 @@ function searchResultsSortHtml(pluginCounts = {}, allowedSorts = null) {
     ['title_desc', 'Title Z-A'],
     ['newest', 'Newest'],
     ['oldest', 'Oldest'],
+    ...(selected === '__search__' && searchSortAllowed('recently_subscribed')
+      ? [['recently_subscribed', 'Recently subscribed']] : []),
     ['most_watched', 'Most watched'],
     ['type', 'Type'],
   ];

@@ -112,6 +112,7 @@ SEARCH_SORT_CONTEXTS = frozenset(
 )
 SORT_PREFERENCE_VALUES = {
     **{context: SEARCH_SORTS for context in SEARCH_SORT_CONTEXTS},
+    **{context: SEARCH_SORTS | {"recently_subscribed"} for context in ("channels", "channel-group")},
     "playlist": PLAYLIST_VIDEO_SORTS,
 }
 FILTER_PREFERENCE_KEYS = frozenset(

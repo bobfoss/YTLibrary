@@ -391,6 +391,9 @@ members. Member date sorts use the same displayed value, with unknowns last.
 Channel date sorting uses the My Activity subscription date as the gold standard, then
 the Data API subscription date, then a first watch observed directly in history.
 Metadata and playlist backfills do not assign channel first-seen dates.
+On the Channels page, **Recently subscribed** lists current subscriptions by
+recorded subscription date, newest first. Undated subscriptions follow, then
+other channels. Ties within each group sort by channel name.
 
 ### Adaptive broadcast checks
 

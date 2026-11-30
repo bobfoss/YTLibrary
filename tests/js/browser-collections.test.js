@@ -507,7 +507,7 @@ test('default-on result providers preserve an explicit off choice across Search 
     searchSortOptions: new Set(['newest']), currentBrowserUrl: () => '/search',
     rememberSearchUrl() {}, updateSearchUrl() {},
   });
-  load(context, 'resetSearchMetaVisibility', 'setSearchKindFilter', 'applySearchLocation', 'applyMetaFilterParam');
+  load(context, 'resetSearchMetaVisibility', 'setSearchKindFilter', 'applySearchLocation', 'applyMetaFilterParam', 'searchSortAllowed');
   context.applySearchPresetState = () => context.resetSearchMetaVisibility();
   context.searchKindEnabled = () => context.pluginSearchVisibility.get(plugin.id) === true;
   context.applySearchLocation('/search', new URLSearchParams());

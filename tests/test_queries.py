@@ -928,6 +928,25 @@ class NormalizedReadModelTests(unittest.TestCase):
         hydrated_results = hydrate.call_args.args[1]
         self.assertEqual(len(hydrated_results), 2)
 
+    def test_recently_subscribed_orders_current_subscriptions_before_pagination(self) -> None:
+        self.conn.executemany(
+            "INSERT INTO channels(channel_id, title, subscribed, subscribed_at, first_seen_at) VALUES (?,?,?,?,?)",
+            [
+                ('UCformer', 'A former subscription', 0, '2026-09-01T00:00:00Z', None),
+                ('UCunknown', 'A current subscription', 1, None, '2026-08-01T00:00:00Z'),
+                ('UColder', 'A dated channel', 1, '2026-02-01T12:30:00Z', None),
+                ('UCtie2', 'Same title', 1, '2026-02-01T12:30:00.100001Z', None),
+                ('UCtie1', 'Same title', 1, '2026-02-01T12:30:00.100001Z', None),
+            ],
+        )
+        expected = ['UCtie1', 'UCtie2', 'UColder', 'UCunknown', 'UCformer']
+        for offset in range(0, len(expected), 2):
+            options = dict(sort='recently_subscribed', limit=2, offset=offset)
+            listing = channel_list_data(self.conn, **options)
+            search = omni_search_data(self.conn, '', result_kinds={'channel'}, **options)
+            self.assertEqual([row['channel_id'] for row in listing['results']], expected[offset:offset + 2])
+            self.assertEqual([row['item']['channel_id'] for row in search['results']], expected[offset:offset + 2])
+
     def test_omni_search_newest_sorts_playlists_by_last_changed_at(self) -> None:
         self.add_video("contentnew1", "Newest playlist member")
         self.add_video("contentold1", "Older playlist member")
