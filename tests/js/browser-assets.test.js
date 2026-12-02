@@ -458,7 +458,7 @@ test('history keeps search fields focused on occurrence results without showing 
   assert.match(indexHtml, /\.filters\[hidden\] \{ display: none; \}/);
   assert.match(
     indexSource,
-    /function syncSearchFiltersForSelection\(\)[\s\S]{0,600}searchFilters\.hidden = false[\s\S]{0,80}searchFilterTree\.hidden = historySelected/,
+    /function syncSearchFiltersForSelection\(\)[\s\S]*?searchFilters\.hidden = false[\s\S]{0,80}searchFilterTree\.hidden = historySelected/,
   );
   assert.match(
     indexSource,

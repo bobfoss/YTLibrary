@@ -41,6 +41,7 @@ from .config import (
     configured_dispatch_mode,
     configured_display_timezone,
     configured_filter_preferences,
+    configured_plugin_page_preferences,
     configured_hide_empty_filters,
     configured_history_card_layout,
     configured_job_dispatch_delay,
@@ -175,6 +176,7 @@ PREFERENCE_POST_PATHS = frozenset(
         "/api/settings/partial-completion-minimum",
         "/api/settings/hide-empty-filters",
         "/api/settings/filter-preference",
+        "/api/settings/plugin-page-preferences",
         "/api/settings/search-filter-tree",
         "/api/settings/navigation-group-tree",
     }
@@ -2160,6 +2162,26 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             )
             self.send_json({"ok": True, "hideEmptyFilters": enabled})
             return
+        if parsed.path == "/api/settings/plugin-page-preferences":
+            plugin_id = (params.get("plugin_id") or [""])[0]
+            raw = (params.get("preferences") or [""])[0]
+            try:
+                values = json.loads(raw)
+                normalized = configured_plugin_page_preferences({"plugin_page_preferences": {plugin_id: values}})
+                if len(raw) > 10000 or normalized.get(plugin_id) != values or not isinstance(values, dict):
+                    raise ValueError("Invalid plugin page preferences")
+            except (ValueError, TypeError):
+                self.send_json({"error": "Invalid plugin page preferences"}, status=400)
+                return
+
+            def update_page_preferences(config: dict[str, Any]) -> None:
+                preferences = configured_plugin_page_preferences(config)
+                preferences[plugin_id] = values
+                config["plugin_page_preferences"] = preferences
+
+            self._update_config(update_page_preferences)
+            self.send_json({"ok": True, "preferences": values})
+            return
         if parsed.path == "/api/settings/filter-preference":
             preference_key = (params.get("key") or [""])[0].strip()
             enabled_value = (params.get("enabled") or [""])[0].strip().lower()
@@ -3043,6 +3065,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
                 configured_partial_completion_min_percent(self.config_data)
             ),
             "filterPreferences": configured_filter_preferences(self.config_data),
+            "pluginPagePreferences": configured_plugin_page_preferences(self.config_data),
             "searchFilterTreeExpanded": configured_search_filter_tree_expanded(
                 self.config_data
             ),

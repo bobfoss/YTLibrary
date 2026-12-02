@@ -37,6 +37,8 @@ PLUGIN_API_VERSION = 2
 PLUGIN_HOST_FEATURES = frozenset(
     {
         "library_video_lookup_v1",
+        "library_history_snapshot_v1",
+        "browser_pages_v1",
         "library_video_filter_metadata_v1",
         "history_occurrences_v1",
         "browser_collection_filter_groups_v1",
@@ -274,6 +276,15 @@ class PluginContext:
     _my_activity_session_factory: Callable[[], Any] | None = None
     _youtube_account_identity: Callable[[], dict[str, str]] | None = None
     _youtube_browse_session_factory: Callable[[str], Any] | None = None
+    _library_history_snapshot: Callable[..., dict[str, Any]] | None = None
+
+    def library_history_snapshot(
+        self, *, max_rows: int = 250_000, stop_requested: Callable[[], bool] | None = None,
+    ) -> dict[str, Any]:
+        """Return detached reconciled occurrences and evidence, never a database handle."""
+        if not callable(self._library_history_snapshot):
+            raise RuntimeError("Library history snapshots are unavailable")
+        return self._library_history_snapshot(max_rows=max_rows, stop_requested=stop_requested)
 
     def resolve_path(self, value: str | Path) -> Path:
         path = Path(value)
@@ -684,6 +695,16 @@ def _browser_collection(plugin_id: str, instance: Any) -> dict[str, str] | None:
             raise ValueError("Plugin browser collection section requires 1-80 characters")
         result["section"] = section
     return result
+
+
+def _browser_page(plugin_id: str, instance: Any) -> dict[str, str] | None:
+    value = getattr(instance, "browser_page", None)
+    if value is None:
+        return None
+    if getattr(instance, "browser_collection", None) is not None:
+        raise ValueError("A plugin cannot declare both a page and a collection")
+    from types import SimpleNamespace
+    return _browser_collection(plugin_id, SimpleNamespace(browser_collection=value))
 
 
 def _asset_error(message: str) -> bytes:
@@ -1423,6 +1444,7 @@ class PluginManager:
                 )
             _browser_assets(instance)
             _browser_collection(record.plugin_id, instance)
+            _browser_page(record.plugin_id, instance)
             _worker_processes(instance)
             context = PluginContext(
                 root=Path(__file__).resolve().parent.parent,
@@ -1441,6 +1463,7 @@ class PluginManager:
                 _youtube_account_identity=self._youtube_account_identity,
                 _my_activity_session_factory=self._my_activity_session_factory,
                 _youtube_browse_session_factory=self._youtube_browse_session_factory,
+                _library_history_snapshot=self.library_history_snapshot if self._db_path is not None else None,
             )
             instance.start(context)
             record.instance = instance
@@ -1476,6 +1499,9 @@ class PluginManager:
         collection = _browser_collection(record.plugin_id, instance)
         if collection:
             payload["browserCollection"] = collection
+        page = _browser_page(record.plugin_id, instance)
+        if page:
+            payload["browserPage"] = page
         worker_processes = _worker_processes(instance)
         if worker_processes:
             payload["workerProcesses"] = self._worker_process_statuses(
@@ -1521,8 +1547,16 @@ class PluginManager:
         return bool(
             record and record.configured.get("enabled") is True
             and record.state == "loaded" and record.instance is not None
-            and _browser_collection(record.plugin_id, record.instance)
+            and (_browser_collection(record.plugin_id, record.instance) or _browser_page(record.plugin_id, record.instance))
         )
+
+    def library_history_snapshot(self, **kwargs: Any) -> dict[str, Any]:
+        from .config import effective_display_timezone
+        from .plugin_history import history_snapshot
+        if self._db_path is None:
+            raise RuntimeError("Library history snapshots are unavailable")
+        return history_snapshot(self._db_path, self.history_occurrences(),
+                                effective_display_timezone(self._config), **kwargs)
 
     def _worker_process_statuses(
         self,

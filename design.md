@@ -1155,6 +1155,42 @@ by default and no plugin-specific state enters the core contract.
 
 ### Additional collection and authenticated browse services
 
+`browser_pages_v1` supports a plugin-owned page without a search collection.
+Declare `browser_page = {"label": "...", "section": "..."}` (section defaults
+to Meta). The host owns `/<plugin_id>` routing and rejects reserved routes and
+simultaneous page/collection declarations. Ready pages appear without counts;
+Search remains the landing view. Register browser `page: {capability, mount}`
+against `features.browserPages === 1`. `mount(root, host)` returns an instance
+with `update({params: URLSearchParams})` and optional `destroy()`. The host keeps
+the root while the URL changes, aborts `host.signal` when leaving, disposes late
+mount results, and contains mount/update failures. Plugins own their page root
+and must reject stale async results rather than modify host DOM.
+
+Page hosts extend the normal request/UI helpers with `navigate(params, replace)`,
+`preferences()` and serialized `savePreferences(values)`. Preferences are flat
+string maps under `plugin_page_preferences.<plugin_id>` in runtime config,
+bounded to 30 keys (80 characters each) and 256-character values. Navigation
+uses normal browser history; pages hide native search facets and pagination.
+
+`library_history_snapshot_v1` provides
+`context.library_history_snapshot(max_rows=250000, stop_requested=None)`.
+It returns detached `{rows, complete, errors, timezone, as_of, revision}` using
+the shared reconciled History universe. A read-only main-DB transaction owns
+the native snapshot, temporary projection, canonical metadata joins and bounded
+chunked reads; it closes before control returns to the plugin. Provider exports
+are collected beforehand, so independent plugin stores are not one distributed
+transaction. Limits and provider errors make `complete` false; cancellation
+raises `InterruptedError`. Consumers must never replace a complete cache with an
+incomplete export.
+
+Rows include stable occurrence/video identities, provider ID/label, exact UTC
+watch or local date with precision, occurrence-owned progress/observation time,
+canonical-first title/channel/duration with duration provenance, publication
+metadata, video type, availability and broadcast start/end/status. Missing
+metadata stays unknown. The fingerprint includes normalized rows and timezone;
+provider participation and changed source metadata therefore invalidate it.
+The service makes no outbound requests and exposes neither SQL nor connections.
+
 Optional `browser_collection.section` (feature `browser_collection_sections_v1`)
 places a plugin collection under that sidebar heading. Collections without it
 continue to share Meta. Sections appear between Videos and Playlists only while

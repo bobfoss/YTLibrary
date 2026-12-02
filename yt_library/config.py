@@ -48,6 +48,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "page_size": 100,
     "partial_completion_min_percent": 1,
     "filter_preferences": {},
+    "plugin_page_preferences": {},
     "search_filter_tree_expanded": [
         "kind:videos",
         "kind:playlists",
@@ -262,6 +263,18 @@ def configured_filter_preferences(config: dict[str, Any]) -> dict[str, bool]:
         for raw_key, raw_value in raw_preferences.items()
         if valid_filter_preference_key(str(raw_key)) and raw_value is True
     }
+
+
+def configured_plugin_page_preferences(config: dict[str, Any]) -> dict[str, dict[str, str]]:
+    raw = config.get("plugin_page_preferences", {})
+    if not isinstance(raw, dict):
+        return {}
+    return {plugin_id: {key: value for key, value in values.items()
+                        if isinstance(key, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,79}", key)
+                        and isinstance(value, str) and len(value) <= 256}
+            for plugin_id, values in raw.items()
+            if isinstance(plugin_id, str) and re.fullmatch(r"[a-z][a-z0-9_-]{0,79}", plugin_id)
+            and isinstance(values, dict) and len(values) <= 30}
 
 
 def valid_filter_preference_key(value: str) -> bool:
@@ -578,6 +591,7 @@ CONFIG_NORMALIZERS: dict[str, Callable[[dict[str, Any]], Any]] = {
     "page_size": configured_page_size,
     "partial_completion_min_percent": configured_partial_completion_min_percent,
     "filter_preferences": configured_filter_preferences,
+    "plugin_page_preferences": configured_plugin_page_preferences,
     "search_filter_tree_expanded": configured_search_filter_tree_expanded,
     "navigation_group_tree_collapsed": configured_navigation_group_tree_collapsed,
     "update_frequency": configured_update_frequency,

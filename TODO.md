@@ -245,12 +245,12 @@ The left-navigation library lists are named omni-search presets. Search returns 
 
 ## Planned Features
 
-- **YTDM:** Implement the proposed optional data-mining plugin described in
-  `YTDM_PLAN.md`: a dedicated Insights page with activity grids, estimated watch
-  time and evidence coverage, channel time shares, watch delay, observed
-  completion, repeat visits, and small channel-card summaries. Start with
-  existing library data and generic read-only history/page host capabilities.
-  Upload-catalog collection, AI/OpenAI integration, and discovery are deferred.
+- **YTDM follow-up:** Initial Insights, activity grids, estimated time and
+  coverage, channel shares, delay/completion/repeat metrics, and channel-card
+  summaries are implemented in the optional `YT Data Mining` package. Evaluate
+  them before collecting upload inventories for release coverage. Richer
+  playback evidence, AI/OpenAI integration, and discovery remain deferred;
+  `YTDM_PLAN.md` records the calculation rules and scope.
 
 - Make watches in a video's sparkline clickable to jump to the corresponding
   watch occurrence or date in the History timeline.

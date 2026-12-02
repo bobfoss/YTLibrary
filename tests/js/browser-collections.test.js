@@ -23,6 +23,7 @@ function setup() {
     searchResultsSort: 'newest', searchSortExplicit: false, sortPreferences: {meta: 'oldest'},
     window: {location: {pathname: '/example', search: ''}},
     browserSearchPlugins: () => [plugin],
+    browserPagePlugins: () => [], data: {plugins: []},
     browserPluginStatus: () => ({browserCollection: {path: '/example', label: 'Example'}}),
     paginationParams: () => new URLSearchParams('page=2'),
     appendUrlParams: (base, params) => `${base}?${params}`,
@@ -283,6 +284,7 @@ test('collections share default Meta or declare another section between Videos a
     activeBrowserCollection: () => ({}), playlistChildren: new Map(), channelChildren: new Map(),
     playlistMemberships: [], channelMemberships: [], document: {createElement: node},
     browserCollectionPlugins: () => ['first', 'second', 'third'].map(id => ({id, search: {catalogCount: () => 2}})),
+    browserPagePlugins: () => [],
     browserPluginStatus: id => ({browserCollection: {label: id, path: `/${id}`, ...(id === 'third' ? {section: 'Custom'} : {})}}),
     escapeHtml: text => text, filterCountText: String,
   };
@@ -294,14 +296,14 @@ test('collections share default Meta or declare another section between Videos a
 });
 
 test('omni filters mount once in their navigation sections and scoped views retain only their tree', () => {
-  for (const scope of ['', 'videos', 'playlists', 'channels', 'history', 'collection']) {
+  for (const scope of ['', 'videos', 'playlists', 'channels', 'history', 'collection', 'page']) {
     const sections = new Map();
     const node = () => ({children: [], dataset: {}, replaceChildren() { this.children = []; },
       addEventListener() {}, appendChild(child) { this.children.push(child); }});
     const provider = {id: 'example', search: {label: 'Example', catalogCount: () => 2}};
     const context = {
       data: {counts: {videos: 10, clips: 2, playlists: 3, channels: 4}},
-      selected: scope === 'history' ? '__history__' : '__search__',
+      selected: scope === 'page' ? '__page__:example' : scope === 'history' ? '__history__' : '__search__',
       groupsEl: node(), searchFilterTree: node(), historyNav: null, collectionSearchFilters: node(),
       searchContextKind: () => ['history', 'collection'].includes(scope) ? '' : scope,
       activeBrowserCollection: () => scope === 'collection' ? provider : null,
@@ -309,7 +311,7 @@ test('omni filters mount once in their navigation sections and scoped views reta
       presetLink: node, appendNavigationGroupTrees() {}, syncSidebarSelection() {},
       renderSearchMetaFilters() {}, renderedSearchFilterPayload: {},
       playlistChildren: new Map(), channelChildren: new Map(), playlistMemberships: [], channelMemberships: [],
-      document: {createElement: node}, browserCollectionPlugins: () => [provider],
+      document: {createElement: node}, browserCollectionPlugins: () => [provider], browserPagePlugins: () => [],
       browserResultSearchPlugins: () => [provider],
       browserPluginStatus: () => ({browserCollection: {label: 'Example', path: '/example', section: 'Custom'}}),
       escapeHtml: String, filterCountText: String, searchKindEnabled: () => true,
@@ -478,7 +480,7 @@ test('collection options move below the active link when switching sections and 
     presetLink: node, appendSearchFilterCategory() {}, appendNavigationGroupTrees() {},
     appendPluginSearchFilters() {}, syncSidebarSelection() {}, renderSearchMetaFilters() {}, renderedSearchFilterPayload: {},
     playlistChildren: new Map(), channelChildren: new Map(), playlistMemberships: [], channelMemberships: [],
-    document: {createElement: node}, browserCollectionPlugins: () => providers,
+    document: {createElement: node}, browserCollectionPlugins: () => providers, browserPagePlugins: () => [],
     browserPluginStatus: id => ({browserCollection: {label: id, path: `/${id}`, section: id === 'music' ? 'Music' : 'Meta'}}),
     escapeHtml: String, filterCountText: String,
   };

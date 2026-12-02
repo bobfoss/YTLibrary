@@ -1,8 +1,9 @@
 # YTDM Initial Implementation Plan
 
-Status: proposed implementation plan, 2026-12-01. No plugin implementation or
-runtime activation is included in this document. `TODO.md` remains the canonical
-unfinished-work list; this document specifies its YTDM item.
+Status: initial implementation completed locally, 2026-12-01. The independent
+`YT Data Mining` package supplies `/data_mining`; core supplies generic history
+snapshots, page lifecycle, and namespaced preferences. `TODO.md` remains the
+canonical unfinished-work list. This document records the agreed design.
 
 ## Product Scope
 
@@ -52,6 +53,11 @@ channel release coverage.
 - For each occurrence with a valid positive duration and an independently stored
   progress observation in the inclusive range 1..100, compute
   `duration_seconds * watch_progress_percent / 100`.
+- Livestream progress can indicate reaching the live edge. Exclude stream visits
+  from time and completion estimates unless an exact watch follows the stored
+  broadcast end, or a date-only watch falls on a later local date. Keep their
+  watch counts, recorded progress, and explicit exclusion reasons. Applying an
+  ended stream's entire duration to a visit made while live is invalid.
 - The product label is **Estimated watch time**; the method disclosure explains
   that this represents content minutes implied by saved progress, not measured
   elapsed viewing time. Seeking, playback speed, and resumed sessions can change
@@ -111,7 +117,7 @@ channel release coverage.
 ## Page and Card Design
 
 Use one plugin-owned **Insights** page in the normal YTL shell, retaining Search
-as the landing view. Proposed plugin ID/path: `data_mining` / `/data_mining`.
+as the landing view. Plugin ID/path: `data_mining` / `/data_mining`.
 Place its link under the existing Meta group; do not create another top-level
 section for a single destination. The page has Activity and Channels tabs.
 
@@ -146,19 +152,18 @@ a second graph to compact cards in the initial version.
 
 ## Package and Host Boundary
 
-Proposed sibling repository: `YT Data Mining`; Python package `yt_data_mining`;
+Sibling repository: `YT Data Mining`; Python package `yt_data_mining`;
 distribution `yt-data-mining`; entry point and plugin ID `data_mining`.
 Use Python for normalization, calculation, and aggregation. Browser code owns
 presentation and interaction only. Follow the existing plugin packaging,
 configuration, licensing, migration, and editable-development conventions.
 
-The existing host supports bounded canonical video lookup, namespaced plugin
-APIs/assets, and batched channel-card decorations. It does not currently expose
-a general history read service to consumers or a free-form page lifecycle:
-`history_occurrences_v1` supplies history to the host, while current collection
-pages are tied to search-card rendering and pagination.
+The host's bounded canonical video lookup, namespaced plugin APIs/assets, and
+batched channel-card decorations remain shared services. YTDM adds consumption
+of history and a free-form page lifecycle alongside `history_occurrences_v1`,
+which supplies history to the host, and search-oriented collection pages.
 
-Add two additive, feature-negotiated host capabilities, with generic fake-plugin
+Two additive, feature-negotiated host capabilities have generic fake-plugin
 tests and no YTDM-specific semantics in core:
 
 1. A bounded read-only occurrence snapshot service. Return stable occurrence
@@ -182,8 +187,10 @@ after a complete source export; keep the previous successful cache on failure.
 Changes to source metadata/progress, timezone, provider participation, or method
 version invalidate affected results. Display analysis freshness. Requests and
 card batches read cached aggregates instead of rescanning all history for every
-card or Admin poll. Cache refresh performs local work only and uses the common
-worker lifecycle for explicit rebuilds; do not poll YouTube independently.
+card or Admin poll. Opening Insights refreshes stale local analysis at most once
+per five minutes by default; its Refresh analysis button forces that local
+refresh without starting other queued work. Admin and Update use the common
+worker lifecycle for rebuilds. Do not poll YouTube independently.
 
 ## Implementation Sequence and Acceptance
 

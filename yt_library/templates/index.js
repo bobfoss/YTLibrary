@@ -302,6 +302,9 @@ function registerBrowserPlugin(plugin) {
   applyPluginSearchFilterLocation(plugin);
   validateBrowserChannelVideoTabs(plugin);
   if (plugin.entityCards) EntityCardExtensions.validateDefinition(plugin.entityCards);
+  if (plugin.page && (typeof plugin.page.mount !== 'function' || !plugin.page.capability)) {
+    throw new TypeError(`Plugin page requires a mount function and capability: ${pluginId}`);
+  }
   if (plugin.search?.resultPresentation) {
     SearchResultPresentations.validateDefinition(plugin.search.resultPresentation);
   }
@@ -340,6 +343,7 @@ window.YTLibraryBrowserPlugins = Object.freeze({
     searchResultPresentations: 1,
     unifiedSearchCards: 1,
     browserCollections: 1,
+    browserPages: 1,
     browserCollectionSections: 1,
     browserCollectionHeaders: 1,
     browserWorkerActions: 1,
@@ -374,6 +378,83 @@ function browserCollectionPlugins() {
 
 function activeBrowserCollection() {
   return browserCollectionPlugins().find(plugin => selected === `__collection__:${plugin.id}`) || null;
+}
+
+function browserPagePlugins() {
+  return [...browserPlugins.values()].filter(plugin => plugin.page
+    && browserPluginStatus(plugin.id)?.browserPage
+    && browserPluginSupports(plugin.id, plugin.page.capability));
+}
+
+let mountedBrowserPage = null;
+const pluginPreferenceSaves = new Map();
+
+function unmountBrowserPage() {
+  if (!mountedBrowserPage) return;
+  const previous = mountedBrowserPage;
+  mountedBrowserPage = null;
+  previous.controller.abort();
+  try { previous.instance?.destroy?.(); } catch (error) { console.warn('Plugin page cleanup failed', error); }
+  previous.root.remove();
+}
+
+async function renderBrowserPage(plugin, generation) {
+  const definition = browserPluginStatus(plugin.id).browserPage;
+  title.textContent = definition.label;
+  setDocumentTitle(definition.label);
+  meta.textContent = '';
+  hidePager();
+  empty.hidden = true;
+  viewContext.hidden = true;
+  viewContext.replaceChildren();
+  grid.className = 'grid plugin-page';
+  if (mountedBrowserPage?.id !== plugin.id) {
+    unmountBrowserPage();
+    const root = document.createElement('section');
+    root.dataset.pluginPage = plugin.id;
+    const controller = new AbortController();
+    const state = { id: plugin.id, root, controller, instance: null, promise: null };
+    mountedBrowserPage = state;
+    grid.replaceChildren(root);
+    state.promise = Promise.resolve().then(() => plugin.page.mount(root, {
+      ...browserPluginHost(plugin.id),
+      signal: controller.signal,
+      preferences: () => ({ ...(pageConfig.pluginPagePreferences?.[plugin.id] || {}) }),
+      savePreferences: values => {
+        const previous = pluginPreferenceSaves.get(plugin.id) || Promise.resolve();
+        const pending = previous.catch(() => {}).then(async () => {
+          const params = new URLSearchParams({ plugin_id: plugin.id, preferences: JSON.stringify(values) });
+          const response = await fetch(`/api/settings/plugin-page-preferences?${params}`, { method: 'POST' });
+          const payload = await response.json();
+          if (!response.ok) throw new Error(payload.error || 'Preferences could not be saved');
+          pageConfig.pluginPagePreferences ||= {};
+          pageConfig.pluginPagePreferences[plugin.id] = payload.preferences;
+        });
+        pluginPreferenceSaves.set(plugin.id, pending);
+        return pending;
+      },
+      navigate: (params, replace = false) => {
+        const href = appendUrlParams(definition.path, new URLSearchParams(params));
+        const changed = setBrowserUrl(href, replace);
+        if (replace && changed) void render();
+      },
+    })).then(instance => {
+      if (mountedBrowserPage !== state) { instance?.destroy?.(); return; }
+      if (!instance || typeof instance.update !== 'function') throw new TypeError('Plugin page must return update()');
+      state.instance = instance;
+    });
+  }
+  const state = mountedBrowserPage;
+  try {
+    await state.promise;
+    if (generation !== renderGeneration || mountedBrowserPage !== state) return;
+    await state.instance.update({ params: new URLSearchParams(window.location.search) });
+  } catch (error) {
+    if (generation !== renderGeneration || mountedBrowserPage !== state) return;
+    unmountBrowserPage();
+    empty.hidden = false;
+    empty.textContent = `Page unavailable: ${error.message}`;
+  }
 }
 
 function browserCollectionUrl(plugin, includePagination = true) {
@@ -1308,6 +1389,7 @@ function channelDetailTabFromParams(params) {
 
 function localViewHref(value, includePagination = false) {
   if (value === '__search__') return searchUrl();
+  if (value.startsWith('__page__:')) return browserPluginStatus(value.slice('__page__:'.length))?.browserPage?.path || '/search';
   const collection = activeBrowserCollection();
   if (collection && value === selected) return browserCollectionUrl(collection, includePagination);
   if (value !== '__history__') {
@@ -2023,6 +2105,8 @@ function syncSearchUrlAndRender(replaceUrl = true) {
 function selectionFromLocation() {
   const pathname = window.location.pathname.replace(/\/+$/, '') || '/';
   const params = new URLSearchParams(window.location.search);
+  const page = (data?.plugins || []).find(status => status.browserPage?.path === pathname && status.enabled);
+  if (page) return `__page__:${page.id}`;
   const collection = browserCollectionPlugins().find(plugin => (
     browserPluginStatus(plugin.id).browserCollection.path === pathname
   ));
@@ -4508,7 +4592,14 @@ function toggleSearchFilterTreeNode(nodeId) {
 
 function syncSearchFiltersForSelection() {
   const collection = activeBrowserCollection();
+  const page = selected.startsWith('__page__:');
+  search.hidden = page;
   renderCollectionSearchFilters(collection);
+  if (page) {
+    searchFilters.hidden = true;
+    searchFilterTree.hidden = true;
+    return;
+  }
   if (collection) {
     searchFilters.hidden = true;
     searchFilterTree.hidden = true;
@@ -5949,7 +6040,7 @@ function searchFilterSlot(kind, className = 'search-filter-slot') {
 }
 
 function appendSearchFilterCategory(container, kind, label, count) {
-  if (activeBrowserCollection()) return;
+  if (activeBrowserCollection() || selected.startsWith('__page__:')) return;
   const contextKind = searchContextKind();
   const filtersVisible = selected !== '__history__' && (!contextKind || contextKind === kind);
   if (!filtersVisible) return;
@@ -5982,7 +6073,7 @@ function appendSearchFilterCategory(container, kind, label, count) {
 }
 
 function appendPluginSearchFilters(sectionForPlugin) {
-  if (activeBrowserCollection()) return;
+  if (activeBrowserCollection() || selected.startsWith('__page__:')) return;
   const plugins = browserResultSearchPlugins();
   if (!plugins.length || selected === '__history__' || searchContextKind()) return;
   for (const plugin of plugins) {
@@ -6073,7 +6164,8 @@ function renderGroups() {
 
   const pluginSections = new Map();
   const sectionForPlugin = plugin => {
-    const label = browserPluginStatus(plugin.id).browserCollection?.section || 'Meta';
+    const status = browserPluginStatus(plugin.id);
+    const label = status.browserCollection?.section || status.browserPage?.section || 'Meta';
     if (!pluginSections.has(label)) pluginSections.set(label, sectionFor(label));
     return pluginSections.get(label);
   };
@@ -6096,6 +6188,17 @@ function renderGroups() {
     }
   }
   appendPluginSearchFilters(sectionForPlugin);
+
+  for (const plugin of browserPagePlugins()) {
+    const definition = browserPluginStatus(plugin.id).browserPage;
+    const link = document.createElement('a');
+    link.className = 'group';
+    link.href = definition.path;
+    link.dataset.key = `__page__:${plugin.id}`;
+    link.textContent = definition.label;
+    link.addEventListener('click', event => handleSidebarLinkClick(event, () => setBrowserUrl(definition.path)));
+    sectionForPlugin(plugin).appendChild(link);
+  }
 
   const playlistSection = sectionFor('Playlists');
   playlistSection.appendChild(presetLink('playlists', 'Playlists', counts.playlists || 0));
@@ -6521,6 +6624,23 @@ async function renderCurrentView() {
     return;
   }
   syncSearchFiltersForSelection();
+  if (selected.startsWith('__page__:')) {
+    stopSearchProgress();
+    syncSidebarSelection();
+    viewTop.classList.remove('history-top', 'video-collection-top');
+    const plugin = browserPagePlugins().find(item => selected === `__page__:${item.id}`);
+    if (plugin) return renderBrowserPage(plugin, generation);
+    unmountBrowserPage();
+    title.textContent = 'Page unavailable';
+    meta.textContent = '';
+    grid.replaceChildren();
+    hidePager();
+    viewContext.hidden = true;
+    empty.hidden = false;
+    empty.textContent = 'This optional page is disabled or could not be loaded.';
+    return;
+  }
+  unmountBrowserPage();
   const query = search.value.trim().toLowerCase();
   viewTop.classList.toggle('history-top', selected === '__history__');
   viewTop.classList.toggle(

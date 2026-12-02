@@ -419,11 +419,15 @@ counts are evidence for that milestone, not permanent expectations.
 
 ## Active And Deferred Work
 
-YTDM is at the proposed-plan stage (`YTDM_PLAN.md`, 2026-12-01), not implemented.
-The first scope is an optional Insights page with estimated watch time,
-occurrence coverage, channel shares and engagement metrics, plus small channel
-decorators. It consumes existing reconciled History through generic host
-services; upload inventories, AI/OpenAI integration, and discovery are deferred.
+YTDM's initial optional Insights page is implemented (`YTDM_PLAN.md`, 2026-12-01)
+in sibling package `YT Data Mining` / `yt-data-mining`, plugin ID `data_mining`.
+Its `/data_mining` page provides estimated time, occurrence coverage, channel
+shares, delay/completion/repeat metrics, drill-downs and channel popovers. Core
+adds negotiated `library_history_snapshot_v1` and `browser_pages_v1` services;
+it never imports YTDM. No core schema change or new YouTube collection is needed.
+The plugin atomically rebuilds its own cache, retains complete prior results on
+refresh failures, and excludes uncertain live-stream progress from estimates.
+Upload inventories, AI/OpenAI integration, and discovery remain deferred.
 
 Use `TODO.md` for the complete and current list. The main outstanding themes at
 this snapshot are:
