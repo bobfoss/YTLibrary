@@ -419,6 +419,12 @@ counts are evidence for that milestone, not permanent expectations.
 
 ## Active And Deferred Work
 
+YTDM is at the proposed-plan stage (`YTDM_PLAN.md`, 2026-12-01), not implemented.
+The first scope is an optional Insights page with estimated watch time,
+occurrence coverage, channel shares and engagement metrics, plus small channel
+decorators. It consumes existing reconciled History through generic host
+services; upload inventories, AI/OpenAI integration, and discovery are deferred.
+
 Use `TODO.md` for the complete and current list. The main outstanding themes at
 this snapshot are:
 

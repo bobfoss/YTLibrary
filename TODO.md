@@ -245,6 +245,13 @@ The left-navigation library lists are named omni-search presets. Search returns 
 
 ## Planned Features
 
+- **YTDM:** Implement the proposed optional data-mining plugin described in
+  `YTDM_PLAN.md`: a dedicated Insights page with activity grids, estimated watch
+  time and evidence coverage, channel time shares, watch delay, observed
+  completion, repeat visits, and small channel-card summaries. Start with
+  existing library data and generic read-only history/page host capabilities.
+  Upload-catalog collection, AI/OpenAI integration, and discovery are deferred.
+
 - Make watches in a video's sparkline clickable to jump to the corresponding
   watch occurrence or date in the History timeline.
 - Add an Advanced Search mode that builds on the existing server-owned search
@@ -312,7 +319,13 @@ The left-navigation library lists are named omni-search presets. Search returns 
 - The PocketTube plugin projects only playlist and channel IDs already present in YT Library. Consider a generic discovery/import workflow for unmatched plugin references only if the proven read-only integration leaves a real need; do not fabricate canonical rows from group membership alone.
 - Previous-database queue backfill remains a one-off recovery operation. Promote it to a supported command only if the workflow repeats and can define source-version and conflict rules.
 - `watch_resume_seconds` remains less trustworthy than the observed progress percentage. Do not expand resume-time behavior until additional examples explain the mismatch.
-- Watch-progress history needs an evidence survey before expanding the model. `history_events` already stores progress observed on individual live-history occurrences, while metadata scans maintain the latest canonical percentage on `videos`; there is no durable chronology that associates successive metadata observations with distinct rewatches. Survey progress coverage by watch date and observation date to estimate when YouTube stops exposing completion data. If repeated watches produce lower percentages alongside corresponding new history occurrences, evaluate retaining those observations per occurrence instead of replacing the prior canonical completion.
+- Watch-progress history needs an evidence survey before expanding the model.
+  `history_events` owns progress observed on individual live-history occurrences;
+  canonical cards derive their displayed progress from the maximum occurrence.
+  Manual metadata scans do not assign completion. There is no watched-interval
+  chronology that can reliably distinguish resumed sessions from full rewatches.
+  Follow `YTDM_PLAN.md` for initial estimates and explicit evidence coverage;
+  evaluate richer observation history only with supporting fixtures.
 - Playlist Newest sorting now uses the same observed `playlists.last_changed_at`
   value displayed as **Last updated**, independent of polling cadence. Exact
   per-item chronology remains incomplete: membership reconciliation now preserves
