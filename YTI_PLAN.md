@@ -1,13 +1,13 @@
-# YTDM Initial Implementation Plan
+# YTI Initial Implementation Plan
 
 Status: initial implementation completed locally, 2026-12-01. The independent
-`YT Data Mining` package supplies `/data_mining`; core supplies generic history
+`YT Insights` plugin supplies `/insights`; core supplies generic history
 snapshots, page lifecycle, and namespaced preferences. `TODO.md` remains the
 canonical unfinished-work list. This document records the agreed design.
 
 ## Product Scope
 
-YT Data Mining (YTDM) explains the user's watching through a separate Insights
+YT Insights (YTI) explains the user's watching through a separate Insights
 page and restrained channel-card summaries. The initial implementation uses
 the history and metadata YTL already collects. It adds no YouTube requests,
 account imports, upload-catalog scans, playback tracking, or AI calls.
@@ -117,7 +117,7 @@ channel release coverage.
 ## Page and Card Design
 
 Use one plugin-owned **Insights** page in the normal YTL shell, retaining Search
-as the landing view. Plugin ID/path: `data_mining` / `/data_mining`.
+as the landing view. Plugin ID/path: `data_mining` / `/insights`.
 Place its link under the existing Meta group; do not create another top-level
 section for a single destination. The page has Activity and Channels tabs.
 
@@ -152,19 +152,22 @@ a second graph to compact cards in the initial version.
 
 ## Package and Host Boundary
 
-Sibling repository: `YT Data Mining`; Python package `yt_data_mining`;
-distribution `yt-data-mining`; entry point and plugin ID `data_mining`.
+The plugin is named YT Insights (YTI). Its legacy development repository remains
+`YT Data Mining`; Python package `yt_data_mining`;
+distribution `yt-data-mining`; entry point and plugin ID `data_mining`. These
+internal identities and storage names stay stable across the public rename.
+The previous `/data_mining` page URL is removed; `/insights` is the sole page URL.
 Use Python for normalization, calculation, and aggregation. Browser code owns
 presentation and interaction only. Follow the existing plugin packaging,
 configuration, licensing, migration, and editable-development conventions.
 
 The host's bounded canonical video lookup, namespaced plugin APIs/assets, and
-batched channel-card decorations remain shared services. YTDM adds consumption
+batched channel-card decorations remain shared services. YTI adds consumption
 of history and a free-form page lifecycle alongside `history_occurrences_v1`,
 which supplies history to the host, and search-oriented collection pages.
 
 Two additive, feature-negotiated host capabilities have generic fake-plugin
-tests and no YTDM-specific semantics in core:
+tests and no YTI-specific semantics in core:
 
 1. A bounded read-only occurrence snapshot service. Return stable occurrence
    and canonical identities, time precision, progress and observation evidence,

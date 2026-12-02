@@ -245,12 +245,12 @@ The left-navigation library lists are named omni-search presets. Search returns 
 
 ## Planned Features
 
-- **YTDM follow-up:** Initial Insights, activity grids, estimated time and
+- **YTI follow-up:** Initial Insights, activity grids, estimated time and
   coverage, channel shares, delay/completion/repeat metrics, and channel-card
-  summaries are implemented in the optional `YT Data Mining` package. Evaluate
+  summaries are implemented in the optional YT Insights plugin. Evaluate
   them before collecting upload inventories for release coverage. Richer
   playback evidence, AI/OpenAI integration, and discovery remain deferred;
-  `YTDM_PLAN.md` records the calculation rules and scope.
+  `YTI_PLAN.md` records the calculation rules and scope.
 
 - Make watches in a video's sparkline clickable to jump to the corresponding
   watch occurrence or date in the History timeline.
@@ -324,7 +324,7 @@ The left-navigation library lists are named omni-search presets. Search returns 
   canonical cards derive their displayed progress from the maximum occurrence.
   Manual metadata scans do not assign completion. There is no watched-interval
   chronology that can reliably distinguish resumed sessions from full rewatches.
-  Follow `YTDM_PLAN.md` for initial estimates and explicit evidence coverage;
+  Follow `YTI_PLAN.md` for initial estimates and explicit evidence coverage;
   evaluate richer observation history only with supporting fixtures.
 - Playlist Newest sorting now uses the same observed `playlists.last_changed_at`
   value displayed as **Last updated**, independent of polling cadence. Exact

@@ -39,6 +39,7 @@ PLUGIN_HOST_FEATURES = frozenset(
         "library_video_lookup_v1",
         "library_history_snapshot_v1",
         "browser_pages_v1",
+        "browser_page_paths_v1",
         "library_video_filter_metadata_v1",
         "history_occurrences_v1",
         "browser_collection_filter_groups_v1",
@@ -704,7 +705,14 @@ def _browser_page(plugin_id: str, instance: Any) -> dict[str, str] | None:
     if getattr(instance, "browser_collection", None) is not None:
         raise ValueError("A plugin cannot declare both a page and a collection")
     from types import SimpleNamespace
-    return _browser_collection(plugin_id, SimpleNamespace(browser_collection=value))
+    result = _browser_collection(plugin_id, SimpleNamespace(browser_collection=value))
+    if "path" in value:
+        path = value["path"]
+        if not isinstance(path, str) or not re.fullmatch(r"/[a-z][a-z0-9_-]{0,79}", path):
+            raise ValueError("Plugin page path must be a single local route")
+        _browser_collection(path[1:], SimpleNamespace(browser_collection=value))
+        result["path"] = path
+    return result
 
 
 def _asset_error(message: str) -> bytes:
@@ -1444,7 +1452,12 @@ class PluginManager:
                 )
             _browser_assets(instance)
             _browser_collection(record.plugin_id, instance)
-            _browser_page(record.plugin_id, instance)
+            page = _browser_page(record.plugin_id, instance)
+            if page and page["path"] != f"/{record.plugin_id}":
+                if page["path"][1:] in self._config.get("plugins", {}):
+                    raise ValueError("Plugin page path conflicts with another plugin ID")
+                if self.has_browser_collection(page["path"]):
+                    raise ValueError("Plugin page path is already in use")
             _worker_processes(instance)
             context = PluginContext(
                 root=Path(__file__).resolve().parent.parent,
@@ -1543,12 +1556,13 @@ class PluginManager:
 
     def has_browser_collection(self, path: str) -> bool:
         path = path.rstrip("/")
-        record = self._records.get(path.removeprefix("/"))
-        return bool(
-            record and record.configured.get("enabled") is True
-            and record.state == "loaded" and record.instance is not None
-            and (_browser_collection(record.plugin_id, record.instance) or _browser_page(record.plugin_id, record.instance))
-        )
+        for record in self._records.values():
+            if record.configured.get("enabled") is not True or record.state != "loaded" or record.instance is None:
+                continue
+            definition = _browser_collection(record.plugin_id, record.instance) or _browser_page(record.plugin_id, record.instance)
+            if definition and definition["path"] == path:
+                return True
+        return False
 
     def library_history_snapshot(self, **kwargs: Any) -> dict[str, Any]:
         from .config import effective_display_timezone

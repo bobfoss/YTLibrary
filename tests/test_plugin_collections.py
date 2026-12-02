@@ -2,7 +2,8 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock
 
-from yt_library.plugins import PluginManager, _browser_collection
+from yt_library.plugins import PluginManager, _browser_collection, _browser_page
+from tests.test_plugins import FakePlugin, FakeEntryPoint
 from yt_library.server import LibraryHandler
 
 
@@ -54,3 +55,42 @@ class BrowserCollectionTests(unittest.TestCase):
         handler._send_bytes.assert_called_once_with(b"shell", "text/html; charset=utf-8", cache_control="no-store")
         self.record.configured["enabled"] = False
         self.assertFalse(handler._handle_page_get("/example"))
+
+    def test_renamed_page_serves_only_its_declared_route(self) -> None:
+        del self.plugin.browser_collection
+        self.plugin.browser_page = {"label": "Example", "path": "/reports"}
+        self.assertTrue(self.manager.has_browser_collection("/reports/"))
+        self.assertFalse(self.manager.has_browser_collection("/example"))
+        handler = object.__new__(LibraryHandler)
+        handler.plugin_manager = self.manager
+        handler.render_page = Mock(return_value=b"shell")
+        handler._send_bytes = Mock()
+        self.assertTrue(handler._handle_page_get("/reports"))
+        self.assertFalse(handler._handle_page_get("/example/"))
+        handler._send_bytes.assert_called_once_with(b"shell", "text/html; charset=utf-8", cache_control="no-store")
+        self.record.configured["enabled"] = False
+        self.assertFalse(self.manager.has_browser_collection("/reports"))
+
+    def test_page_alias_cannot_claim_host_or_nonlocal_routes(self) -> None:
+        for path in ("/search", "/admin", "/api", "https://example.org", "//example.org", "/example/nested", "/../example", "/reports?x=1", "/reports\r\nLocation:x"):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                _browser_page("example", SimpleNamespace(browser_page={"label": "Example", "path": path}))
+
+    def test_page_alias_cannot_claim_another_configured_plugin(self) -> None:
+        plugin = FakePlugin()
+        plugin.browser_page = {"label": "Example", "path": "/other"}
+        manager = PluginManager({"plugins": {"subtitles": {"enabled": True}, "other": {"enabled": False}}},
+                                entry_points=[FakeEntryPoint(lambda: plugin)])
+        self.assertEqual(manager.statuses()[0]["state"], "error")
+        self.assertIn("conflicts", manager.statuses()[0]["message"])
+        self.assertFalse(manager.has_browser_collection("/other"))
+
+    def test_page_alias_cannot_claim_an_existing_page_alias(self) -> None:
+        del self.plugin.browser_collection
+        self.plugin.browser_page = {"label": "Example", "path": "/reports"}
+        plugin = FakePlugin()
+        plugin.browser_page = {"label": "Second", "path": "/reports"}
+        record = SimpleNamespace(plugin_id="subtitles", configured={"enabled": True}, state="pending", instance=None)
+        self.manager._load_plugin(record, FakeEntryPoint(lambda: plugin))
+        self.assertEqual(record.state, "error")
+        self.assertIn("already in use", record.message)

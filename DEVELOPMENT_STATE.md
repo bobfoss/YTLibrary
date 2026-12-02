@@ -419,12 +419,13 @@ counts are evidence for that milestone, not permanent expectations.
 
 ## Active And Deferred Work
 
-YTDM's initial optional Insights page is implemented (`YTDM_PLAN.md`, 2026-12-01)
+YT Insights (YTI, formerly YTDM)'s initial optional Insights page is implemented (`YTI_PLAN.md`, 2026-12-01)
 in sibling package `YT Data Mining` / `yt-data-mining`, plugin ID `data_mining`.
-Its `/data_mining` page provides estimated time, occurrence coverage, channel
+The legacy package/config ID is unchanged; the former `/data_mining` page URL is
+removed. The `/insights` page provides estimated time, occurrence coverage, channel
 shares, delay/completion/repeat metrics, drill-downs and channel popovers. Core
 adds negotiated `library_history_snapshot_v1` and `browser_pages_v1` services;
-it never imports YTDM. No core schema change or new YouTube collection is needed.
+it never imports YTI. No core schema change or new YouTube collection is needed.
 The plugin atomically rebuilds its own cache, retains complete prior results on
 refresh failures, and excludes uncertain live-stream progress from estimates.
 Upload inventories, AI/OpenAI integration, and discovery remain deferred.

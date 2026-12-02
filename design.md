@@ -1166,6 +1166,13 @@ the root while the URL changes, aborts `host.signal` when leaving, disposes late
 mount results, and contains mount/update failures. Plugins own their page root
 and must reject stale async results rather than modify host DOM.
 
+`browser_page_paths_v1` additionally permits a canonical `browser_page.path`
+such as `/reports`. It must be a single local route, must not claim a host route
+or another configured plugin ID, and must not collide with a loaded page alias.
+The declared path replaces the default `/<plugin_id>` page URL; the old route
+is not retained. Disabled/unavailable plugins supply no page route.
+This lets a page rename its public URL without migrating persistent identities.
+
 Page hosts extend the normal request/UI helpers with `navigate(params, replace)`,
 `preferences()` and serialized `savePreferences(values)`. Preferences are flat
 string maps under `plugin_page_preferences.<plugin_id>` in runtime config,
