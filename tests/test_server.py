@@ -1995,6 +1995,29 @@ class AdminServerTests(unittest.TestCase):
             self.assertFalse(response["settings"]["hideEmptyFilters"])
             self.assertEqual(response["service"]["status"], "restarting")
 
+    def test_admin_settings_patch_preserves_unedited_fields_and_invalid_proxy_drafts(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            config_path = Path(temp_dir) / "yt_library.config.json"
+            config = load_config(config_path)
+            config.update(display_timezone="UTC", use_proxy=True, proxy="socks5h://localhost:1080")
+            handler = object.__new__(server.LibraryHandler)
+            handler.config_data = config
+            handler.request_restart = Mock()
+            handler.service_status = Mock(return_value={})
+            handler.send_json = Mock()
+            handler.path = "/api/admin/settings?youtube_data_api_enabled=1"
+            handler.do_POST()
+            saved = config_path.read_bytes()
+            self.assertTrue(config["youtube_data_api_enabled"])
+            self.assertEqual(config["display_timezone"], "UTC")
+            self.assertTrue(config["use_proxy"])
+            self.assertEqual(config["proxy"], "socks5h://localhost:1080")
+            handler.path = "/api/admin/settings?proxy=http://invalid&week_start=monday"
+            handler.do_POST()
+            self.assertEqual(handler.send_json.call_args.kwargs["status"], 400)
+            self.assertEqual(config_path.read_bytes(), saved)
+            handler.request_restart.assert_not_called()
+
     def test_admin_settings_reject_invalid_week_start(self) -> None:
         config = load_config(Path("missing-test-config.json"))
         handler = object.__new__(server.LibraryHandler)

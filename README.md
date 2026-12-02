@@ -257,8 +257,11 @@ API, stream, thumbnail, and yt-dlp request through a SOCKS5 proxy. Use `socks5h`
 for proxy-side DNS resolution. The Admin Advanced panel has tabs for controls
 and the YouTube, Google, and Archivarix cookie files. Cookie updates are
 validated as Netscape exports and saved atomically; existing cookie values are
-never sent back to the browser. Changing either proxy setting restarts the
-service so all new network clients use the saved configuration.
+never sent back to the browser. Advanced header settings save automatically.
+The proxy address appears under **Use proxy**. After five seconds without
+typing, YTL validates the address and applies it if valid. An error above the
+field leaves the last saved configuration in effect. Changing the active proxy
+restarts the service so all network clients use the saved configuration.
 `dispatch_mode` selects one of two queue policies. In `delay` mode,
 `job_dispatch_delay_seconds` spaces every worker launch, regardless of worker
 type. In `throttle` mode, jobs launch without that dispatch delay and every

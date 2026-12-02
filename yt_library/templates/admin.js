@@ -76,7 +76,8 @@ const fields = {
   youtubeDataApiEnabled: document.getElementById('youtubeDataApiEnabled'),
   useProxy: document.getElementById('useProxy'),
   proxyUrl: document.getElementById('proxyUrl'),
-  saveSettings: document.getElementById('saveSettings'),
+  proxyAddress: document.getElementById('proxyAddress'),
+  proxyUrlError: document.getElementById('proxyUrlError'),
   settingsStatus: document.getElementById('settingsStatus'),
   advancedToggle: document.getElementById('advancedToggle'),
   themeToggle: document.getElementById('themeToggle'),
@@ -141,11 +142,12 @@ let dispatchSettingsDirty = false;
 let dispatchSettingsRevision = 0;
 let dispatchSettingsSaveTimer = null;
 let settingsSaving = false;
-let settingsDirty = false;
-let hideEmptyFiltersSaving = false;
-let hideEmptyFiltersDirty = false;
-let hideEmptyFiltersRevision = 0;
-let savedHideEmptyFilters = true;
+const pendingAdminSettings = new Map();
+let savedAdminSettings = null;
+let timezoneDraft = false;
+let proxyDraft = false;
+let proxyRevision = 0;
+let proxySaveTimer = null;
 let archivarixAutoRetrySaving = false;
 let archivarixAutoRetryDirty = false;
 let archivarixAutoRetryRevision = 0;
@@ -1007,20 +1009,9 @@ function render(data) {
     fields.advancedToggle.checked = savedAdvanced;
     applyAdvancedMode(savedAdvanced);
   }
-  if (!settingsSaving && !settingsDirty) {
-    fields.displayTimezone.value = settings.displayTimezone || window.YTLibraryTime.detected();
-    fields.weekStartMonday.checked = settings.weekStart === 'monday';
-    fields.weekStartSunday.checked = !fields.weekStartMonday.checked;
-    fields.useProxy.checked = Boolean(settings.useProxy);
-    fields.proxyUrl.value = settings.proxy || '';
-    fields.youtubeDataApiEnabled.checked = Boolean(settings.youtubeDataApiEnabled);
-  }
+  if (!settingsSaving) renderAdminSettings(settings);
   currentYoutubeOAuthStatus = data.youtubeOAuthStatus || {};
   renderUpdateCookieStatuses(currentCookieAuthStatuses);
-  if (!hideEmptyFiltersSaving && !hideEmptyFiltersDirty) {
-    savedHideEmptyFilters = settings.hideEmptyFilters !== false;
-    fields.hideEmptyFilters.checked = savedHideEmptyFilters;
-  }
   if (!archivarixAutoRetrySaving && !archivarixAutoRetryDirty) {
     savedArchivarixAutoRetry = settings.archivarixAutoRetry !== false;
     fields.archivarixAutoRetry.checked = savedArchivarixAutoRetry;
@@ -1352,72 +1343,118 @@ async function waitForServiceRestart(previousPid) {
   throw new Error('Service did not come back within 45 seconds');
 }
 
-async function saveAdminSettings() {
-  if (settingsSaving) return;
-  settingsSaving = true;
-  fields.saveSettings.disabled = true;
-  fields.settingsStatus.textContent = 'Saving';
-  const previousPid = currentServicePid;
-  const apiEnabled = fields.youtubeDataApiEnabled.checked;
-  try {
-    const payload = await AdminTransport.postJson('/api/admin/settings', {
-      display_timezone: fields.displayTimezone.value.trim(),
-      week_start: fields.weekStartMonday.checked ? 'monday' : 'sunday',
-      use_proxy: fields.useProxy.checked ? '1' : '0',
-      proxy: fields.proxyUrl.value.trim(),
-      youtube_data_api_enabled: apiEnabled ? '1' : '0',
-    });
-    const settings = payload.settings || {};
-    fields.displayTimezone.value = settings.displayTimezone || fields.displayTimezone.value.trim();
-    fields.weekStartMonday.checked = settings.weekStart === 'monday';
-    fields.weekStartSunday.checked = !fields.weekStartMonday.checked;
+function renderAdminSettings(settings) {
+  savedAdminSettings = settings;
+  if (!timezoneDraft) fields.displayTimezone.value = settings.displayTimezone || window.YTLibraryTime.detected();
+  fields.weekStartMonday.checked = settings.weekStart === 'monday';
+  fields.weekStartSunday.checked = !fields.weekStartMonday.checked;
+  fields.hideEmptyFilters.checked = settings.hideEmptyFilters !== false;
+  fields.youtubeDataApiEnabled.checked = Boolean(settings.youtubeDataApiEnabled);
+  if (!proxyDraft) {
     fields.useProxy.checked = Boolean(settings.useProxy);
     fields.proxyUrl.value = settings.proxy || '';
-    window.YTLibraryTime.apply(settings.displayTimezone || fields.displayTimezone.value);
-    settingsDirty = fields.youtubeDataApiEnabled.checked !== apiEnabled;
-    if (payload.restartScheduled) {
-      fields.settingsStatus.textContent = 'Restarting';
-      await waitForServiceRestart(payload.service?.pid || previousPid);
-    } else {
-      await loadStatus({ force: true });
-    }
-    fields.settingsStatus.textContent = settingsDirty ? 'Unsaved changes' : 'Saved';
-  } catch (error) {
-    fields.settingsStatus.textContent = 'Save failed';
-    alert(error.message);
-  } finally {
-    settingsSaving = false;
-    fields.saveSettings.disabled = false;
+    fields.proxyAddress.hidden = !fields.useProxy.checked;
   }
 }
 
-async function saveHideEmptyFilters() {
-  if (hideEmptyFiltersSaving || !hideEmptyFiltersDirty) return;
-  const saveRevision = hideEmptyFiltersRevision;
-  const enabled = fields.hideEmptyFilters.checked;
-  hideEmptyFiltersSaving = true;
-  hideEmptyFiltersDirty = false;
-  fields.settingsStatus.textContent = 'Saving';
+function showProxyError(message) {
+  fields.proxyUrlError.textContent = message;
+  fields.proxyUrlError.hidden = !message;
+  fields.proxyUrl.setAttribute('aria-invalid', String(Boolean(message)));
+}
+
+async function saveAdminSetting(key, params) {
+  pendingAdminSettings.set(key, { params, revision: proxyRevision });
+  if (settingsSaving) return;
+  settingsSaving = true;
+  let status = '';
   try {
-    const payload = await AdminTransport.postJson('/api/settings/hide-empty-filters', {
-      enabled: enabled ? '1' : '0',
-    });
-    savedHideEmptyFilters = payload.hideEmptyFilters !== false;
-    if (hideEmptyFiltersRevision === saveRevision) {
-      fields.hideEmptyFilters.checked = savedHideEmptyFilters;
-      fields.settingsStatus.textContent = 'Saved';
+    while (pendingAdminSettings.size) {
+      const [setting, change] = pendingAdminSettings.entries().next().value;
+      pendingAdminSettings.delete(setting);
+      fields.settingsStatus.textContent = 'Saving';
+      try {
+        const payload = await AdminTransport.postJson('/api/admin/settings', change.params);
+        savedAdminSettings = payload.settings;
+        if (setting === 'proxy' && proxyRevision === change.revision) {
+          proxyDraft = false;
+          showProxyError('');
+        }
+        if (setting === 'display_timezone') {
+          if (fields.displayTimezone.value.trim() === change.params.display_timezone) timezoneDraft = false;
+          window.YTLibraryTime.apply(savedAdminSettings.displayTimezone);
+        }
+        if (payload.restartScheduled) {
+          fields.settingsStatus.textContent = 'Restarting to apply proxy';
+          await waitForServiceRestart(payload.service.pid);
+        }
+      } catch (error) {
+        if (pendingAdminSettings.has(setting)) continue;
+        if (setting === 'proxy' && proxyRevision !== change.revision) continue;
+        if (setting === 'proxy' && proxyDraft && fields.useProxy.checked) {
+          showProxyError(error.message);
+        } else {
+          if (setting === 'display_timezone' && fields.displayTimezone.value.trim() === change.params.display_timezone) {
+            timezoneDraft = false;
+          }
+          status = error.message;
+        }
+      }
     }
-  } catch (error) {
-    if (hideEmptyFiltersRevision === saveRevision) {
-      fields.hideEmptyFilters.checked = savedHideEmptyFilters;
-      fields.settingsStatus.textContent = 'Save failed';
-    }
-    alert(error.message);
   } finally {
-    hideEmptyFiltersSaving = false;
-    if (hideEmptyFiltersDirty || hideEmptyFiltersRevision !== saveRevision) {
-      saveHideEmptyFilters();
+    settingsSaving = false;
+    if (savedAdminSettings) renderAdminSettings(savedAdminSettings);
+    renderUpdateCookieStatuses(currentCookieAuthStatuses);
+    fields.settingsStatus.textContent = status;
+    loadStatus({ force: true }).catch(() => {});
+  }
+}
+
+function cancelProxyEdit() {
+  window.clearTimeout(proxySaveTimer);
+  pendingAdminSettings.delete('proxy');
+  proxyRevision += 1;
+  showProxyError('');
+}
+
+function proxyAddressError(value) {
+  if (!value) return 'Enter a SOCKS5 proxy URL or clear Use proxy';
+  try {
+    const url = new URL(value);
+    if (!['socks5:', 'socks5h:'].includes(url.protocol)) return 'Proxy must use socks5:// or socks5h://';
+    if (!url.hostname || !Number(url.port)) return 'Enter a SOCKS5 proxy host and port';
+    if ((url.pathname && url.pathname !== '/') || url.search || url.hash) {
+      return 'SOCKS5 proxy must not include a path, query, or fragment';
     }
+  } catch {
+    return 'Enter a valid SOCKS5 proxy URL with a host and port';
+  }
+  return '';
+}
+
+function saveProxyAddressAfterTyping() {
+  cancelProxyEdit();
+  proxyDraft = true;
+  proxySaveTimer = window.setTimeout(() => {
+    const address = fields.proxyUrl.value.trim();
+    const error = proxyAddressError(address);
+    if (error) showProxyError(error);
+    else void saveAdminSetting('proxy', { use_proxy: '1', proxy: address });
+  }, 5000);
+}
+
+function changeProxyEnabled() {
+  cancelProxyEdit();
+  fields.proxyAddress.hidden = !fields.useProxy.checked;
+  proxyDraft = fields.useProxy.checked;
+  if (!fields.useProxy.checked) {
+    fields.proxyUrl.value = savedAdminSettings?.proxy || '';
+    void saveAdminSetting('proxy', { use_proxy: '0' });
+  } else if (fields.proxyUrl.value.trim()) {
+    void saveAdminSetting('proxy', { use_proxy: '1', proxy: fields.proxyUrl.value.trim() });
+  } else {
+    fields.proxyUrl.focus();
+    saveProxyAddressAfterTyping();
   }
 }
 
@@ -1896,30 +1933,36 @@ fields.themeToggle.addEventListener('change', () => {
   fields.themeToggle.checked = selectedTheme === 'dark';
 });
 window.addEventListener('ytlibrarytimezonechange', () => updateCurrentDateTime());
-fields.displayTimezone.addEventListener('input', () => { settingsDirty = true; });
-fields.weekStartSunday.addEventListener('change', () => { settingsDirty = true; });
-fields.weekStartMonday.addEventListener('change', () => { settingsDirty = true; });
-fields.hideEmptyFilters.addEventListener('change', () => {
-  hideEmptyFiltersDirty = true;
-  hideEmptyFiltersRevision += 1;
-  saveHideEmptyFilters();
+function saveDisplayTimezone() {
+  timezoneDraft = true;
+  void saveAdminSetting('display_timezone', { display_timezone: fields.displayTimezone.value.trim() });
+}
+
+fields.displayTimezone.addEventListener('input', () => { timezoneDraft = true; });
+fields.displayTimezone.addEventListener('change', saveDisplayTimezone);
+fields.displayTimezone.addEventListener('keydown', event => {
+  if (event.key === 'Enter') fields.displayTimezone.blur();
 });
+for (const radio of [fields.weekStartSunday, fields.weekStartMonday]) {
+  radio.addEventListener('change', () => saveAdminSetting('week_start', { week_start: radio.value }));
+}
+fields.hideEmptyFilters.addEventListener('change', () =>
+  saveAdminSetting('hide_empty_filters', { hide_empty_filters: fields.hideEmptyFilters.checked ? '1' : '0' }));
 fields.archivarixAutoRetry.addEventListener('change', () => {
   archivarixAutoRetryDirty = true;
   archivarixAutoRetryRevision += 1;
   saveArchivarixAutoRetry();
 });
-fields.useProxy.addEventListener('change', () => { settingsDirty = true; });
+fields.useProxy.addEventListener('change', changeProxyEnabled);
 fields.youtubeDataApiEnabled.addEventListener('change', () => {
-  settingsDirty = true;
   renderUpdateCookieStatuses(currentCookieAuthStatuses);
+  void saveAdminSetting('youtube_data_api_enabled', { youtube_data_api_enabled: fields.youtubeDataApiEnabled.checked ? '1' : '0' });
 });
-fields.proxyUrl.addEventListener('input', () => { settingsDirty = true; });
-fields.saveSettings.addEventListener('click', saveAdminSettings);
+fields.proxyUrl.addEventListener('input', saveProxyAddressAfterTyping);
 fields.restartService.addEventListener('click', restartServiceNow);
 document.getElementById('detectTimezone').addEventListener('click', () => {
   fields.displayTimezone.value = window.YTLibraryTime.detected();
-  settingsDirty = true;
+  saveDisplayTimezone();
 });
 for (const button of document.querySelectorAll('[data-advanced-tab]')) {
   button.addEventListener('click', () => selectAdvancedTab(button.dataset.advancedTab || 'youtube'));

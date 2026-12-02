@@ -2316,68 +2316,40 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             self.send_json({"ok": True, "settings": self.admin_settings()})
             return
         if parsed.path == "/api/admin/settings":
-            timezone_name = (params.get("display_timezone") or [""])[0].strip()
-            week_start = (
-                params.get("week_start")
-                or [configured_week_start(self.config_data)]
-            )[0].strip().lower()
-            hide_empty_filters = (
-                params.get("hide_empty_filters")
-                or [
-                    "1"
-                    if configured_hide_empty_filters(self.config_data)
-                    else "0"
-                ]
-            )[0].strip().lower() in {"1", "true", "yes", "on"}
-            use_proxy = (params.get("use_proxy") or ["0"])[0].strip().lower() in {
-                "1",
-                "true",
-                "yes",
-                "on",
-            }
-            proxy_url = (params.get("proxy") or [""])[0].strip()
-            if not valid_timezone_name(timezone_name):
-                self.send_json(
-                    {"error": f"Invalid IANA timezone: {timezone_name}"},
-                    status=400,
-                )
-                return
-            if week_start not in WEEK_STARTS:
-                self.send_json(
-                    {"error": f"Invalid week start: {week_start}"},
-                    status=400,
-                )
-                return
+            changes: dict[str, Any] = {}
+            for key in ("use_proxy", "youtube_data_api_enabled", "hide_empty_filters"):
+                if key in params:
+                    changes[key] = params[key][0].strip().lower() in {"1", "true", "yes", "on"}
+            if "week_start" in params:
+                week_start = params["week_start"][0].strip().lower()
+                if week_start not in WEEK_STARTS:
+                    self.send_json({"error": f"Invalid week start: {week_start}"}, status=400)
+                    return
+                changes["week_start"] = week_start
+            if "display_timezone" in params:
+                timezone_name = params["display_timezone"][0].strip()
+                if not valid_timezone_name(timezone_name):
+                    self.send_json({"error": f"Invalid IANA timezone: {timezone_name}"}, status=400)
+                    return
+                changes["display_timezone"] = timezone_name
+
+            def update_admin_settings(config: dict[str, Any]) -> tuple[str, str, bool]:
+                previous_timezone = configured_display_timezone(config)
+                previous_proxy = configured_proxy(config)
+                config.update(changes)
+                if configured_use_proxy(config) and not configured_proxy_address(config):
+                    raise ValueError("Enter a SOCKS5 proxy URL or clear Use proxy")
+                return previous_timezone, configured_display_timezone(config), previous_proxy != configured_proxy(config)
+
             try:
-                proxy_url = validated_socks5_proxy_url(proxy_url)
+                if "proxy" in params:
+                    changes["proxy"] = validated_socks5_proxy_url(params["proxy"][0])
+                if not changes:
+                    raise ValueError("No settings supplied")
+                previous_timezone, timezone_name, proxy_changed = self._update_config(update_admin_settings)
             except ValueError as exc:
                 self.send_json({"error": str(exc)}, status=400)
                 return
-            if use_proxy and not proxy_url:
-                self.send_json(
-                    {"error": "Enter a SOCKS5 proxy URL or clear Use proxy"},
-                    status=400,
-                )
-                return
-
-            def update_admin_settings(config: dict[str, Any]) -> tuple[str, bool]:
-                previous_timezone = configured_display_timezone(config)
-                proxy_changed = (
-                    configured_use_proxy(config) != use_proxy
-                    or configured_proxy_address(config) != proxy_url
-                )
-                config["display_timezone"] = timezone_name
-                config["week_start"] = week_start
-                config["hide_empty_filters"] = hide_empty_filters
-                config["use_proxy"] = use_proxy
-                config["proxy"] = proxy_url
-                if "youtube_data_api_enabled" in params:
-                    config["youtube_data_api_enabled"] = (params["youtube_data_api_enabled"][0].lower() in {"1", "true", "yes", "on"})
-                return previous_timezone, proxy_changed
-
-            previous_timezone, proxy_changed = self._update_config(
-                update_admin_settings
-            )
             self._apply_timezone_change(previous_timezone, timezone_name)
             if proxy_changed:
                 conn = connect(self.db_path)
@@ -3271,6 +3243,13 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
 
     def log_message(self, format: str, *args: Any) -> None:
         sys.stderr.write("%s - %s\n" % (self.log_date_time_string(), format % args))
+
+    def log_request(self, code: int | str = "-", size: int | str = "-") -> None:
+        if self.command == "POST" and self.path.partition("?")[0] == "/api/admin/settings":
+            # Proxy addresses can contain credentials. Keep settings values out of access logs.
+            self.log_message('"%s /api/admin/settings %s" %s %s', self.command, self.request_version, code, size)
+        else:
+            super().log_request(code, size)
 
 
 def serve(args: argparse.Namespace) -> None:

@@ -111,6 +111,9 @@
     .week-start-options label { display: flex; flex-direction: row; align-items: center; gap: 6px; color: var(--ink); }
     .week-start-options input { width: auto; margin: 0; }
     .hide-empty-filters-setting { grid-column: 1; grid-row: 3; margin-top: 2px; }
+    .network-settings { grid-column: 1 / -1; display: grid; justify-items: start; gap: 8px; width: 100%; }
+    .proxy-address { display: grid; gap: 4px; max-width: 100%; }
+    .proxy-address[hidden], #settingsStatus:empty { display: none; }
     .proxy-input { width: 320px; }
     .delay-input { width: 150px; }
     .settings-status { align-self: center; min-width: 64px; }
@@ -273,13 +276,15 @@
             </div>
           </fieldset>
           <label class="checkbox hide-empty-filters-setting"><input id="hideEmptyFilters" type="checkbox" checked>Hide empty filters</label>
-        </div>
-        <div class="header-settings-row advanced-only">
-          <label class="checkbox"><input id="useProxy" type="checkbox">Use proxy</label>
-          <label class="checkbox"><input id="youtubeDataApiEnabled" type="checkbox">Use YouTube Data API for playlist dates</label>
-          <input id="proxyUrl" class="proxy-input" type="text" aria-label="SOCKS5 proxy URL" placeholder="socks5h://127.0.0.1:1080">
-          <button id="saveSettings" class="primary" type="button">Save</button>
-          <span id="settingsStatus" class="metric settings-status" aria-live="polite"></span>
+          <div class="network-settings">
+            <label class="checkbox"><input id="useProxy" type="checkbox" aria-controls="proxyAddress">Use proxy</label>
+            <div id="proxyAddress" class="proxy-address" hidden>
+              <span id="proxyUrlError" class="metric warn" aria-live="polite" hidden></span>
+              <input id="proxyUrl" class="proxy-input" type="text" aria-label="SOCKS5 proxy URL" aria-describedby="proxyUrlError" placeholder="socks5h://127.0.0.1:1080">
+            </div>
+            <label class="checkbox"><input id="youtubeDataApiEnabled" type="checkbox">Use YouTube Data API for playlist dates</label>
+            <span id="settingsStatus" class="metric settings-status" role="status"></span>
+          </div>
         </div>
       </div>
     </header>

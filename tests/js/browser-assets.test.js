@@ -952,9 +952,64 @@ test('OAuth status follows the checkbox without altering cookie statuses or enab
     'Archivarix: valid (checked: formatted:2099-01-01T00:00:00Z)',
   ]);
   assert.match(adminSource, /youtubeDataApiEnabled\.addEventListener\('change',[\s\S]{0,100}renderUpdateCookieStatuses/);
-  assert.match(adminSource, /settingsDirty = fields\.youtubeDataApiEnabled\.checked !== apiEnabled/);
+  assert.match(adminSource, /saveAdminSetting\('youtube_data_api_enabled', \{ youtube_data_api_enabled:/);
   assert.match(source('admin.html'), /\.cookie-oauth-tail \{ display: inline-flex; flex-wrap: wrap; gap: 4px 16px; \}/);
   assert.doesNotMatch(source('admin.html'), /cookie-auth-group/);
+});
+
+test('proxy edits debounce, survive polling, and discard superseded validation errors', async () => {
+  const script = source('admin.js');
+  const initial = {useProxy: true, proxy: 'socks5h://localhost:1080', displayTimezone: 'UTC'};
+  const fields = Object.fromEntries(['useProxy', 'proxyUrl', 'proxyAddress', 'proxyUrlError', 'settingsStatus',
+    'displayTimezone', 'weekStartMonday', 'weekStartSunday', 'hideEmptyFilters', 'youtubeDataApiEnabled']
+    .map(key => [key, {setAttribute() {}}]));
+  const timers = new Map();
+  const requests = [];
+  const context = {
+    fields, URL, proxyRevision: 0, proxyDraft: false, timezoneDraft: false, proxySaveTimer: null,
+    settingsSaving: false, pendingAdminSettings: new Map(), savedAdminSettings: initial,
+    window: {
+      setTimeout(fn, delay) { assert.equal(delay, 5000); timers.set(fn, fn); return fn; },
+      clearTimeout(id) { timers.delete(id); },
+    },
+    AdminTransport: {postJson(path, params) {
+      return new Promise((resolve, reject) => requests.push({params, resolve, reject}));
+    }},
+    currentCookieAuthStatuses: {}, renderUpdateCookieStatuses() {}, loadStatus: async () => {},
+  };
+  vm.runInNewContext(script.slice(script.indexOf('function renderAdminSettings('),
+    script.indexOf('async function saveArchivarixAutoRetry(')), context);
+  const type = value => { fields.proxyUrl.value = value; context.saveProxyAddressAfterTyping(); };
+  const fire = () => { assert.equal(timers.size, 1); [...timers.values()][0](); timers.clear(); };
+  context.renderAdminSettings(initial);
+  type('socks');
+  type('bad');
+  assert.equal(requests.length, 0);
+  context.renderAdminSettings(initial);
+  assert.equal(fields.proxyUrl.value, 'bad');
+  fire();
+  assert.equal(requests.length, 0);
+  assert.match(fields.proxyUrlError.textContent, /valid SOCKS5 proxy URL/);
+  type('socks5://localhost:1081');
+  fire();
+  type('socks5://localhost:1082');
+  requests[0].reject(new Error('stale'));
+  await new Promise(setImmediate);
+  assert.equal(fields.proxyUrlError.hidden, true);
+  fire();
+  requests[1].reject(new Error('Invalid proxy address'));
+  await new Promise(setImmediate);
+  assert.equal(fields.proxyUrlError.textContent, 'Invalid proxy address');
+  assert.equal(fields.proxyUrl.value, 'socks5://localhost:1082');
+  type('another draft');
+  fields.useProxy.checked = false;
+  context.changeProxyEnabled();
+  assert.equal(fields.proxyAddress.hidden, true);
+  assert.equal(timers.size, 0);
+  assert.deepEqual({...requests[2].params}, {use_proxy: '0'});
+  requests[2].resolve({settings: {...initial, useProxy: false}});
+  await new Promise(setImmediate);
+  assert.equal(fields.proxyUrl.value, initial.proxy);
 });
 
 test('admin log messages identify completed Archivarix requests', () => {
@@ -1055,7 +1110,7 @@ test('history heatmaps honor the configured week start and label the top row', (
   assert.match(adminHtml, /<legend>Week start<\/legend>/);
   assert.match(adminHtml, /name="weekStart" value="sunday" checked/);
   assert.match(adminHtml, /name="weekStart" value="monday"/);
-  assert.match(adminSource, /week_start: fields\.weekStartMonday\.checked \? 'monday' : 'sunday'/);
+  assert.match(adminSource, /saveAdminSetting\('week_start', \{ week_start: radio\.value \}\)/);
 });
 
 test('zero-count filters use the config-backed shared visibility path', () => {
@@ -1067,14 +1122,9 @@ test('zero-count filters use the config-backed shared visibility path', () => {
   assert.match(indexSource, /function visibleMetaFilterDefinitions\(visibility, counts, definitions\)/);
   assert.match(indexSource, /!hideEmptyFilters \|\| counts === null \|\| counts === undefined \|\| metaFilterCount\(counts, key\) !== 0/);
   assert.match(adminHtml, /id="hideEmptyFilters" type="checkbox" checked>Hide empty filters/);
-  assert.match(adminSource, /AdminTransport\.postJson\('\/api\/settings\/hide-empty-filters'/);
   assert.match(
     adminSource,
-    /fields\.hideEmptyFilters\.addEventListener\('change',[\s\S]{0,180}saveHideEmptyFilters\(\)/,
-  );
-  assert.doesNotMatch(
-    adminSource,
-    /AdminTransport\.postJson\('\/api\/admin\/settings',[\s\S]{0,300}hide_empty_filters:/,
+    /fields\.hideEmptyFilters\.addEventListener\('change',[\s\S]{0,180}saveAdminSetting\('hide_empty_filters', \{ hide_empty_filters:/,
   );
 });
 
