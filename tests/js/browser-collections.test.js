@@ -54,6 +54,49 @@ function setupSearch() {
   return {plugin, context};
 }
 
+test('opt-in search fields honor defaults and round-trip explicit selections through URLs', () => {
+  const {plugin, context} = setupSearch();
+  const titleField = {dataset: {searchField: 'titles'}, checked: true, defaultChecked: true};
+  Object.assign(context, {
+    searchFields: [titleField], document: {createElement: () => ({dataset: {}, append() {}}), createTextNode: String},
+    searchInFields: {append() {}}, bindSearchField() {},
+    pluginSearchVisibility: new Map(), defaultSearchMetaVisibility: {}, searchMetaVisibility: {},
+    browserSearchPlugin: () => plugin, searchOptInKeys: () => [],
+    searchSortOptions: new Set(['newest']), currentBrowserUrl: () => '/search',
+    rememberSearchUrl() {}, updateSearchUrl() {},
+  });
+  load(context, 'registerBrowserPluginSearchField', 'activeSearchFields', 'applicableSearchFields',
+    'searchFieldParamValue', 'resetSearchMetaVisibility', 'applySearchLocation', 'applyMetaFilterParam',
+    'searchSortAllowed', 'activateSearchPreset');
+  context.applySearchPresetState = () => context.resetSearchMetaVisibility();
+  context.registerBrowserPluginSearchField(plugin, {
+    definition: {defaultEnabled: false}, key: 'example', labelText: 'Example',
+  });
+  const optInField = context.searchFields[1];
+  assert.equal(optInField.checked, false);
+  context.applySearchLocation('/search', new URLSearchParams());
+  assert.equal(titleField.checked, true);
+  assert.equal(optInField.checked, false);
+  assert.equal(context.searchUrl(), '/search');
+
+  for (const title of [true, false]) for (const optIn of [true, false]) {
+    titleField.checked = title;
+    optInField.checked = optIn;
+    const url = context.searchUrl();
+    if (title && optIn) assert.equal(new URLSearchParams(url.split('?')[1]).get('in'), 'example,titles');
+    context.applySearchLocation('/search', new URLSearchParams(url.split('?')[1]));
+    assert.equal(titleField.checked, title);
+    assert.equal(optInField.checked, optIn);
+  }
+
+  optInField.checked = true;
+  context.searchPresetDefinition = () => ({kind: 'videos'});
+  context.setBrowserUrl = () => true;
+  context.activateSearchPreset('videos');
+  assert.equal(titleField.checked, true);
+  assert.equal(optInField.checked, false);
+});
+
 test('blank Search URLs stay clean for every saved provider filter combination', () => {
   const {plugin, context} = setupSearch();
   for (const first of [true, false]) for (const second of [true, false]) {

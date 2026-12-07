@@ -243,6 +243,8 @@ facts, transient PIDs, or other runtime-only data here.
   Comments is a Videos facet with comments/no comments children and persisted
   choices; the additive `video_facet_result_cards_v1` feature lets it retain
   separate thread result cards when the comments child is enabled.
+  Search in → Comments starts unchecked on fresh searches; an explicit field
+  selection is restored from the URL. Meta → Comments remains independent.
   The generic `unified_search_cards_v1` contract integrates query-matching plugin
   cards into native sorting and pagination. Providers return lightweight video-bound
   descriptors, then hydrate only the selected page. Video facets apply before

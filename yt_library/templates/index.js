@@ -206,7 +206,8 @@ function registerBrowserPluginSearchField(plugin, registration) {
   input.className = 'search-field';
   input.type = 'checkbox';
   input.dataset.searchField = key;
-  input.checked = definition.defaultEnabled !== false;
+  input.defaultChecked = definition.defaultEnabled !== false;
+  input.checked = input.defaultChecked;
   label.append(input, document.createTextNode(` ${labelText}`));
   searchInFields.append(label);
   searchFields.push(input);
@@ -1848,7 +1849,7 @@ function searchUrl() {
   if (activeSearchPreset && activeSearchPreset !== scope) params.set('view', activeSearchPreset);
   const groupKey = searchPlaylistGroupKey || searchChannelGroupKey;
   if (groupKey) params.set('group', groupKey);
-  if (activeSearchFields().size !== applicableSearchFields().length) {
+  if (applicableSearchFields().some(input => input.checked !== input.defaultChecked)) {
     params.set('in', searchFieldParamValue() || '__none__');
   }
   for (const [groupName, paramName] of Object.entries(searchMetaParamNames)) {
@@ -1968,7 +1969,7 @@ function applySearchLocation(pathname, params) {
       input.checked = active.has(input.dataset.searchField);
     }
   } else {
-    for (const input of searchFields) input.checked = true;
+    for (const input of searchFields) input.checked = input.defaultChecked;
   }
   applySearchPresetState(appliedPreset, params.get('group') || '');
   const metaParamValues = {
@@ -2169,7 +2170,7 @@ function activateSearchPreset(preset, groupKey = '') {
     ? definition.kind
     : '';
   if (!definition.preserveQuery) search.value = '';
-  for (const input of searchFields) input.checked = true;
+  for (const input of searchFields) input.checked = input.defaultChecked;
   applySearchPresetState(preset, groupKey);
   searchResultsSort = preferredSearchResultsSort('', preset);
   searchSortExplicit = false;

@@ -911,7 +911,10 @@ api.register({
 ```
 
 `searchField` adds a checkbox under **Search in**. Its key follows the plugin ID
-syntax and must be unique. An optional nonempty `appliesToKinds` array limits
+syntax and must be unique. `defaultEnabled: false` starts the field unchecked
+on fresh searches and presets. Explicit `in` URL selections override defaults
+and survive reloads, including when every field is checked.
+An optional nonempty `appliesToKinds` array limits
 the field to matching result-kind identifiers. The host hides and disables the
 field when a scoped path selects another kind, or when broad Search has none of
 its applicable kinds selected; its checked state is retained so returning to an
