@@ -476,6 +476,10 @@ class DatabaseModuleTests(unittest.TestCase):
                         ALTER TABLE videos DROP COLUMN movie_rating;
                         ALTER TABLE videos DROP COLUMN movie_release_date;
                         ALTER TABLE videos DROP COLUMN movie_offer;
+                        DROP TRIGGER videos_note_fts_insert;
+                        DROP TRIGGER videos_note_fts_update;
+                        DROP TRIGGER videos_note_fts_delete;
+                        ALTER TABLE videos DROP COLUMN note;
                         DELETE FROM schema_migrations WHERE version >= 24;
                         """
                     )
@@ -723,6 +727,29 @@ class DatabaseModuleTests(unittest.TestCase):
         self.assertEqual(version, database.SCHEMA_VERSION)
         self.assertIsNotNone(table)
         self.assertEqual(retained, "Cookie migration survivor")
+
+    def test_cookie_last_valid_migration_only_seeds_successful_checks(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            db_path = Path(temp_dir) / "library.sqlite3"
+            database.migrate_database(db_path)
+            conn = database.connect(db_path)
+            try:
+                checked = "2026-08-19T19:20:21Z"
+                with conn:
+                    conn.execute("ALTER TABLE cookie_auth_status DROP COLUMN last_valid_at")
+                    conn.execute("DELETE FROM schema_migrations WHERE version > 38")
+                    conn.executemany(
+                        "INSERT INTO cookie_auth_status(service, status, checked_at) VALUES (?, ?, ?)",
+                        [("youtube", "expired", checked), ("google", "valid", checked)],
+                    )
+                database.migrate_database(db_path)
+                statuses = core.cookie_auth_statuses(conn)
+                self.assertEqual(statuses["youtube"]["checked_at"], checked)
+                self.assertEqual(statuses["youtube"]["last_valid_at"], "")
+                self.assertEqual(statuses["google"]["last_valid_at"], checked)
+                self.assertEqual(statuses["archivarix"]["last_valid_at"], "")
+            finally:
+                conn.close()
 
     def test_database_module_clears_unverified_positive_playability_from_version_31(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

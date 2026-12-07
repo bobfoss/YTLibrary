@@ -9000,6 +9000,7 @@ def cookie_auth_statuses(conn: sqlite3.Connection) -> dict[str, dict[str, str]]:
             "service": service,
             "status": "unknown",
             "checked_at": "",
+            "last_valid_at": "",
             "message": "",
         }
         for service in COOKIE_AUTH_SERVICES
@@ -9030,16 +9031,18 @@ def record_cookie_auth_status(
         (service,),
     ).fetchone()
     previous_status = str(previous["status"] or "") if previous else ""
+    checked_at = checked_at or utc_now()
     conn.execute(
         """
-        INSERT INTO cookie_auth_status(service, status, checked_at, message)
-        VALUES (?, ?, ?, ?)
+        INSERT INTO cookie_auth_status(service, status, checked_at, message, last_valid_at)
+        VALUES (?, ?, ?, ?, ?)
         ON CONFLICT(service) DO UPDATE SET
           status = excluded.status,
           checked_at = excluded.checked_at,
-          message = excluded.message
+          message = excluded.message,
+          last_valid_at = MAX(cookie_auth_status.last_valid_at, excluded.last_valid_at)
         """,
-        (service, status, checked_at or utc_now(), str(message or "")),
+        (service, status, checked_at, str(message or ""), checked_at if status == "valid" else ""),
     )
     if status != "valid" and status != previous_status:
         detail = str(message or "").strip()

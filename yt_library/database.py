@@ -17,7 +17,7 @@ CHANNEL_SUBSCRIPTION_CAPTURE_START = "2026-07-30T20:34:50Z"
 CHANNEL_NOTIFICATION_CAPTURE_START = "2026-07-30T20:55:56Z"
 
 SCHEMA = load_schema()
-SCHEMA_VERSION = 38
+SCHEMA_VERSION = 39
 
 
 _DATABASE_BOOTSTRAP_LOCK = threading.Lock()
@@ -519,6 +519,12 @@ def _migrate_database(conn: sqlite3.Connection) -> None:
         )
         if clip_table and "youtube_feed_ordinal" not in clip_columns:
             conn.execute("ALTER TABLE clips ADD COLUMN youtube_feed_ordinal INTEGER")
+    if 0 < current_version < 30:
+        # The bootstrap installs note-search triggers before older table alterations run.
+        for table_name in ("videos", "clips", "playlists", "channels"):
+            columns = {row["name"] for row in conn.execute(f"PRAGMA table_info({table_name})")}
+            if columns and "note" not in columns:
+                conn.execute(f"ALTER TABLE {table_name} ADD COLUMN note TEXT NOT NULL DEFAULT ''")
     _bootstrap_database(conn)
     if current_version < 2:
         conn.execute("DROP TABLE IF EXISTS app_settings")
@@ -1193,16 +1199,6 @@ def _migrate_database(conn: sqlite3.Connection) -> None:
             (29, utc_now()),
         )
     if current_version < 30:
-        for table_name in ("videos", "clips", "playlists", "channels"):
-            columns = {
-                row["name"]
-                for row in conn.execute(f"PRAGMA table_info({table_name})")
-            }
-            if "note" not in columns:
-                conn.execute(
-                    f"ALTER TABLE {table_name} "
-                    "ADD COLUMN note TEXT NOT NULL DEFAULT ''"
-                )
         conn.executescript(SCHEMA)
         conn.execute("DELETE FROM entity_note_fts")
         for entity_kind, table_name, id_column in (
@@ -1383,6 +1379,16 @@ def _migrate_database(conn: sqlite3.Connection) -> None:
                 conn.execute(f"ALTER TABLE playlist_scans ADD COLUMN {name} TEXT")
         # The old shared check cannot establish which source was attempted.
         conn.execute("INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (?, ?)", (38, utc_now()))
+
+    if current_version < 39:
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(cookie_auth_status)")}
+        if "last_valid_at" not in columns:
+            conn.execute("ALTER TABLE cookie_auth_status ADD COLUMN last_valid_at TEXT NOT NULL DEFAULT ''")
+        conn.execute(
+            "UPDATE cookie_auth_status SET last_valid_at = checked_at "
+            "WHERE status = 'valid' AND last_valid_at = ''"
+        )
+        conn.execute("INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (?, ?)", (39, utc_now()))
 
 
 def _schema_version(conn: sqlite3.Connection) -> int:

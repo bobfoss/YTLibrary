@@ -279,7 +279,7 @@ class PlaylistDateCollectionTests(unittest.TestCase):
         try:
             self.assertEqual(tuple(conn.execute("SELECT rowid,* FROM playlist_items").fetchone()), before)
             self.assertEqual(tuple(conn.execute("SELECT date_checked_at,api_date_checked_at,music_date_checked_at FROM playlist_scans").fetchone()), ("2025-01-01T00:00:00Z", None, None))
-            self.assertEqual(conn.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0], 38)
+            self.assertEqual(conn.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0], core.SCHEMA_VERSION)
             with conn:
                 conn.execute("UPDATE playlist_scans SET api_date_checked_at='2025-02-01T00:00:00Z'")
         finally:

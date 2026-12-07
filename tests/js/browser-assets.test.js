@@ -910,12 +910,12 @@ test('OAuth status follows the checkbox without altering cookie statuses or enab
       updateCookieStatus: { replaceChildren(...children) { this.children = children; } },
     },
     document: { createTextNode: text => ({ textContent: text }), createElement: () => ({ replaceChildren(...children) { this.children = children; } }) },
-    effectiveCookieStatus: () => ({ label: 'valid', tone: 'valid', checkedAt: '', message: 'Cookie accepted' }),
     fmtTime: value => `formatted:${value}`,
   };
   // Stop before the subsequent async loader rather than evaluating the whole page.
   const start = adminSource.indexOf('function renderUpdateCookieStatuses(');
   const end = adminSource.indexOf('async function loadCookieStatuses(', start);
+  vm.runInNewContext(namedFunctionSource(adminSource, 'effectiveCookieStatus'), context);
   vm.runInNewContext(adminSource.slice(start, end), context);
   const render = () => context.renderUpdateCookieStatuses({ youtube: { status: 'valid' } });
   const tail = () => context.fields.updateCookieStatus.children.find(item => item.className === 'cookie-oauth-tail');
@@ -944,12 +944,17 @@ test('OAuth status follows the checkbox without altering cookie statuses or enab
   context.currentYoutubeOAuthStatus = { enabled: true, label: 'not configured' };
   render();
   assert.equal(oauth().textContent, 'OAuth: not configured');
-  context.effectiveCookieStatus = () => ({ label: 'valid', tone: 'valid', checkedAt: '2099-01-01T00:00:00Z' });
-  render();
+  const checked = '2099-01-02T00:00:00Z';
+  const prior = '2099-01-01T00:00:00Z';
+  context.renderUpdateCookieStatuses({
+    youtube: { status: 'valid', checked_at: checked, last_valid_at: checked },
+    google: { status: 'expired', checked_at: checked, last_valid_at: prior },
+    archivarix: { status: 'error', checked_at: checked, last_valid_at: '' },
+  });
   assert.deepEqual(cookieTexts().slice(1), [
-    'YouTube: valid (checked: formatted:2099-01-01T00:00:00Z);',
-    'My Activity: valid (checked: formatted:2099-01-01T00:00:00Z);',
-    'Archivarix: valid (checked: formatted:2099-01-01T00:00:00Z)',
+    `YouTube: valid (checked: formatted:${checked}, last valid: formatted:${checked});`,
+    `My Activity: expired (checked: formatted:${checked}, last valid: formatted:${prior});`,
+    `Archivarix: error (checked: formatted:${checked}, last valid: not recorded)`,
   ]);
   assert.match(adminSource, /youtubeDataApiEnabled\.addEventListener\('change',[\s\S]{0,100}renderUpdateCookieStatuses/);
   assert.match(adminSource, /saveAdminSetting\('youtube_data_api_enabled', \{ youtube_data_api_enabled:/);

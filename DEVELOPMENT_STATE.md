@@ -105,8 +105,8 @@ facts, transient PIDs, or other runtime-only data here.
   bookkeeping record the check.
 - Supported databases upgrade through ordered migrations. The fresh schema and
   every supported upgrade path must describe the same current model. The
-  schema version is 38, adding independent API/Music date-attempt timers on top
-  of membership date provenance, first-observed and YouTube occurrence identity.
+  schema version is 39, which retains the most recent successful cookie check
+  for each service.
 
 ## Browser And Search Model
 
@@ -370,7 +370,8 @@ facts, transient PIDs, or other runtime-only data here.
   refresh metadata without assigning watch completion.
 - Cookie uploads are validated for the selected service and saved atomically.
   The Admin tracker retains the last authentication check's result and time
-  through uploads and automatic cookie rotation; only a new check replaces it.
+  through uploads and automatic cookie rotation. It also retains the time of
+  the last valid check across failures. Existing valid verdicts seed this date.
   File validity remains separate in cookie settings. Transition logging records
   entry into a non-valid state without repeating identical warnings. A service
   block caused by timeout, proxy, or quota evidence is separate from cookie

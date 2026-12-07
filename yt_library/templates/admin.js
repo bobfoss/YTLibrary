@@ -232,6 +232,7 @@ function effectiveCookieStatus(kind, authStatus) {
     label: labels[status] || 'not checked',
     tone: status === 'valid' ? 'valid' : (status === 'unknown' ? '' : 'warn'),
     checkedAt,
+    lastValidAt: String(authStatus.last_valid_at || ''),
     message: `Last authentication check. ${String(authStatus?.message || '')}`.trim(),
   };
 }
@@ -250,7 +251,10 @@ function renderUpdateCookieStatuses(statuses = {}) {
     item.className = status.tone === 'valid'
       ? 'cookie-auth-valid'
       : (status.tone === 'warn' ? 'cookie-auth-warn' : '');
-    item.textContent = `${label}: ${status.label}${status.checkedAt ? ` (checked: ${fmtTime(status.checkedAt)})` : ''}${index < labels.length - 1 ? ';' : ''}`;
+    const times = status.checkedAt
+      ? ` (checked: ${fmtTime(status.checkedAt)}, last valid: ${status.lastValidAt ? fmtTime(status.lastValidAt) : 'not recorded'})`
+      : '';
+    item.textContent = `${label}: ${status.label}${times}${index < labels.length - 1 ? ';' : ''}`;
     item.title = status.message;
     children.push(item);
   });

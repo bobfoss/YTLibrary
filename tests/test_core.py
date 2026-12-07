@@ -5199,6 +5199,7 @@ class CoreHelperTests(unittest.TestCase):
                 initial = core.cookie_auth_statuses(conn)
                 self.assertEqual(initial["youtube"]["status"], "unknown")
                 self.assertEqual(initial["google"]["checked_at"], "")
+                self.assertEqual(initial["youtube"]["last_valid_at"], "")
 
                 with conn:
                     core.record_cookie_auth_status(
@@ -5211,6 +5212,7 @@ class CoreHelperTests(unittest.TestCase):
                 current = core.cookie_auth_statuses(conn)["youtube"]
                 self.assertEqual(current["status"], "valid")
                 self.assertEqual(current["checked_at"], "2026-08-19T19:20:21Z")
+                self.assertEqual(current["last_valid_at"], current["checked_at"])
                 self.assertEqual(current["message"], "Authenticated request accepted.")
 
                 with conn:
@@ -5219,6 +5221,26 @@ class CoreHelperTests(unittest.TestCase):
                     core.cookie_auth_statuses(conn)["youtube"]["status"],
                     "unknown",
                 )
+            finally:
+                conn.close()
+
+    def test_cookie_last_valid_survives_failed_checks_and_advances_on_success(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            conn = migrated_connection(Path(tmp) / "library.sqlite3")
+            try:
+                for service in core.COOKIE_AUTH_SERVICES:
+                    last_valid = ""
+                    for day, status in enumerate(
+                        ("missing", "valid", "expired", "rejected", "error", "missing", "valid"), start=1
+                    ):
+                        checked = f"2026-08-{day:02d}T19:20:21Z"
+                        with conn:
+                            core.record_cookie_auth_status(conn, service, status, checked_at=checked)
+                        if status == "valid":
+                            last_valid = checked
+                        row = core.cookie_auth_statuses(conn)[service]
+                        self.assertEqual((row["status"], row["checked_at"], row["last_valid_at"]),
+                                         (status, checked, last_valid))
             finally:
                 conn.close()
 
