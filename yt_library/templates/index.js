@@ -208,6 +208,9 @@ function registerBrowserPluginSearchField(plugin, registration) {
   input.dataset.searchField = key;
   input.defaultChecked = definition.defaultEnabled !== false;
   input.checked = input.defaultChecked;
+  if (typeof definition.homeDefaultEnabled === 'boolean') {
+    input.dataset.homeDefaultEnabled = String(definition.homeDefaultEnabled);
+  }
   label.append(input, document.createTextNode(` ${labelText}`));
   searchInFields.append(label);
   searchFields.push(input);
@@ -1412,6 +1415,11 @@ function searchFieldParamValue() {
   return [...activeSearchFields()].sort().join(',');
 }
 
+function searchFieldDefaultChecked(input, homeSearch) {
+  const homeDefault = input.dataset.homeDefaultEnabled;
+  return homeSearch && homeDefault !== undefined ? homeDefault === 'true' : input.defaultChecked;
+}
+
 function historySearchFields() {
   return new Set(
     searchFields
@@ -1849,7 +1857,8 @@ function searchUrl() {
   if (activeSearchPreset && activeSearchPreset !== scope) params.set('view', activeSearchPreset);
   const groupKey = searchPlaylistGroupKey || searchChannelGroupKey;
   if (groupKey) params.set('group', groupKey);
-  if (applicableSearchFields().some(input => input.checked !== input.defaultChecked)) {
+  const homeSearch = !scope && !definition;
+  if (applicableSearchFields().some(input => input.checked !== searchFieldDefaultChecked(input, homeSearch))) {
     params.set('in', searchFieldParamValue() || '__none__');
   }
   for (const [groupName, paramName] of Object.entries(searchMetaParamNames)) {
@@ -1969,7 +1978,8 @@ function applySearchLocation(pathname, params) {
       input.checked = active.has(input.dataset.searchField);
     }
   } else {
-    for (const input of searchFields) input.checked = input.defaultChecked;
+    const homeSearch = !activeSearchScope && !appliedPreset;
+    for (const input of searchFields) input.checked = searchFieldDefaultChecked(input, homeSearch);
   }
   applySearchPresetState(appliedPreset, params.get('group') || '');
   const metaParamValues = {
@@ -2152,6 +2162,11 @@ function selectionFromLocation() {
     if (channelId) {
       channelDetailSearchActive = params.has('q');
       if (channelDetailSearchActive) applySearchLocation('/videos', params);
+      else {
+        for (const input of searchFields) {
+          if (input.dataset.homeDefaultEnabled !== undefined) input.checked = input.defaultChecked;
+        }
+      }
       channelDetailTab = channelDetailTabFromParams(params);
       return channelSelection(channelId);
     }
@@ -2202,6 +2217,13 @@ function activateSearchFromSelection({ resetMetaVisibility = false } = {}) {
 }
 
 function activateUnscopedSearch() {
+  if (activeSearchScope || activeSearchPreset) {
+    for (const input of searchFields) {
+      if (input.checked === searchFieldDefaultChecked(input, false)) {
+        input.checked = searchFieldDefaultChecked(input, true);
+      }
+    }
+  }
   selected = '__search__';
   activeSearchPreset = '';
   activeSearchScope = '';

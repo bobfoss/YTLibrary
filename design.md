@@ -914,6 +914,7 @@ api.register({
 syntax and must be unique. `defaultEnabled: false` starts the field unchecked
 on fresh searches and presets. Explicit `in` URL selections override defaults
 and survive reloads, including when every field is checked.
+Use `homeDefaultEnabled` to override the default only on broad home Search.
 An optional nonempty `appliesToKinds` array limits
 the field to matching result-kind identifiers. The host hides and disables the
 field when a scoped path selects another kind, or when broad Search has none of

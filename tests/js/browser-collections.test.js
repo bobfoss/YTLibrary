@@ -46,11 +46,12 @@ function setupSearch() {
     selected: '__search__', activeSearchPreset: '', activeSearchScope: '',
     searchPlaylistGroupKey: '', searchChannelGroupKey: '', currentPage: 1,
     searchPresetDefinition: () => null, activeSearchFields: () => new Set(['titles']),
-    applicableSearchFields: () => ['titles'], searchMetaParamNames: {}, searchOptInMetaFilters: [],
+    applicableSearchFields: () => [{ dataset: { searchField: 'titles' }, checked: true, defaultChecked: true }],
+    searchMetaParamNames: {}, searchOptInMetaFilters: [],
     browserVideoFacetDefinition: () => null, browserClipFacetDefinition: () => null,
     searchKindEnabled: () => false, preferredSearchResultsSort: () => 'newest',
   });
-  load(context, 'appendUrlParams', 'searchUrl');
+  load(context, 'appendUrlParams', 'searchFieldDefaultChecked', 'searchUrl');
   return {plugin, context};
 }
 
@@ -95,6 +96,34 @@ test('opt-in search fields honor defaults and round-trip explicit selections thr
   context.activateSearchPreset('videos');
   assert.equal(titleField.checked, true);
   assert.equal(optInField.checked, false);
+});
+
+test('home-only search field defaults keep scoped fields enabled and explicit home choices shareable', () => {
+  const {plugin, context} = setupSearch();
+  Object.assign(context, {
+    searchFields: [], document: {createElement: () => ({dataset: {}, append() {}}), createTextNode: String},
+    searchInFields: {append() {}}, bindSearchField() {},
+    applySearchPresetState() {}, pluginSearchVisibility: new Map(), searchOptInKeys: () => [],
+    searchMetaVisibility: {},
+    searchSortOptions: new Set(['newest']), currentBrowserUrl: () => '/search',
+    rememberSearchUrl() {}, updateSearchUrl() {},
+  });
+  load(context, 'registerBrowserPluginSearchField', 'activeSearchFields', 'applicableSearchFields',
+    'searchFieldParamValue', 'applySearchLocation', 'applyMetaFilterParam', 'searchSortAllowed');
+  context.registerBrowserPluginSearchField(plugin, {
+    definition: {homeDefaultEnabled: false}, key: 'example', labelText: 'Example',
+  });
+  const field = context.searchFields[0];
+  context.applySearchLocation('/search', new URLSearchParams());
+  assert.equal(field.checked, false);
+  assert.equal(context.searchUrl(), '/search');
+  field.checked = true;
+  assert.equal(context.searchUrl(), '/search?in=example');
+  context.applySearchLocation('/search', new URLSearchParams('in=example'));
+  assert.equal(field.checked, true);
+  context.applySearchLocation('/videos', new URLSearchParams());
+  assert.equal(field.checked, true);
+  assert.equal(context.searchUrl(), '/videos');
 });
 
 test('blank Search URLs stay clean for every saved provider filter combination', () => {
