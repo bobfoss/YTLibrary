@@ -1002,13 +1002,23 @@ class PluginManagerTests(unittest.TestCase):
                         download=True,
                     )
 
-    def test_ytdlp_access_failure_stops_dispatch_and_retains_plugin_task(self) -> None:
+    def test_access_failure_stops_dispatch_and_retains_plugin_task(self) -> None:
         class ReplayPlugin(FakePlugin):
             def run_worker(self, worker_id, task, runtime):
+                if source == "plugin_result":
+                    return {"failed": 1, "outcome": "transient_failure", "message": message}
+                if source == "plugin_exception":
+                    raise RuntimeError(message)
+                if source == "plugin_log":
+                    runtime.log("error", message)
+                    raise AssertionError("Plugin continued after reporting the 429")
                 runtime.run_youtube_ytdlp(task["video_id"], {}, download=False)
                 raise AssertionError("Extraction continued after an access failure")
 
         cases = (
+            ("plugin_log", "Subtitle retrieval transient failure: could not download the en subtitle track (HTTP 429: Too Many Requests)", "http_429"),
+            ("plugin_result", "Subtitle track download failed (HTTP 429: Too Many Requests)", "http_429"),
+            ("plugin_exception", "DownloadError: HTTP Error 429: Too Many Requests", "http_429"),
             ("error", "ERROR: Unable to download video subtitles for 'en': HTTP Error 429: Too Many Requests", "http_429"),
             ("exception", "HTTP Error 429: Too Many Requests", "http_429"),
             ("warning", "The provided YouTube account cookies are no longer valid.", "cookies_rejected"),

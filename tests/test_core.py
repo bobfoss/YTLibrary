@@ -650,7 +650,7 @@ class CoreHelperTests(unittest.TestCase):
                 expected = request_pacing.QueueRateLimitStop if status == 429 else urllib.error.HTTPError
                 with self.assertRaises(expected):
                     core.open_with_request_pacing(opener, request, timeout=1)
-                request_pacing.check_ytdlp_rate_limit("No subtitles in 429 videos")
+                self.assertFalse(request_pacing.reports_http_429("No subtitles in 429 videos"))
         opener.open.side_effect = urllib.error.HTTPError(request.full_url, 429, "error", {}, None)
         with self.assertRaises(urllib.error.HTTPError):
             core.open_with_request_pacing(opener, request, timeout=1)

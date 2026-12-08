@@ -42,9 +42,8 @@ def check_http_rate_limit(status: int | None, source: str, close: Callable[[], N
             raise QueueRateLimitStop(f"{source} returned HTTP 429 (Too Many Requests).")
 
 
-def check_ytdlp_rate_limit(message: str) -> None:
-    if re.search(r"\bHTTP(?:/\d+(?:\.\d+)?| Error| status(?: code)?)?[: ]+429\b", message, re.IGNORECASE):
-        check_http_rate_limit(429, "yt-dlp")
+def reports_http_429(message: str) -> bool:
+    return bool(re.search(r"\bHTTP(?:/\d+(?:\.\d+)?| Error| status(?: code)?)?[: ]+429\b", message, re.IGNORECASE))
 
 
 class RequestPacer:

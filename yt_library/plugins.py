@@ -31,7 +31,7 @@ from .core import YouTubeAuthenticationError, check_youtube_challenge_page, reco
 from .broadcasts import effective_broadcast_status_sql
 from .history_projection import provider_history_event_id
 from .network import socks5_proxy_handlers, ytdlp_proxy_options
-from .request_pacing import QueueRateLimitStop, request_paced_youtube_dl, stop_on_http_429
+from .request_pacing import QueueRateLimitStop, reports_http_429, request_paced_youtube_dl, stop_on_http_429
 from .time_utils import utc_now
 from .worker_runs import WorkerRunRecorder
 
@@ -568,6 +568,13 @@ class PluginWorkerRuntime:
                 )
         finally:
             conn.close()
+
+        if normalized_level in {"warn", "warning", "error"} and _youtube_worker.get() is self:
+            self._check_reported_rate_limit(normalized_message)
+
+    def _check_reported_rate_limit(self, message: str) -> None:
+        if reports_http_429(message):
+            raise QueueRateLimitStop(f"Plugin {self.plugin_id}/{self.worker_id} reported HTTP 429 (Too Many Requests).")
 
     def _interrupt_access_failure(self, failure: YouTubeAuthenticationError | QueueRateLimitStop) -> NoReturn:
         conn = connect(self._db_path)
@@ -1912,9 +1919,12 @@ class PluginManager:
         try:
             runtime._manager = self
             with stop_on_http_429():
-                return _normalize_worker_result(
+                result = _normalize_worker_result(
                     record.instance.run_worker(worker_id, dict(task), runtime)
                 )
+                if result["failed"]:
+                    runtime._check_reported_rate_limit(result["message"])
+                return result
         except PluginWorkerStopped:
             raise
         except (YouTubeAuthenticationError, QueueRateLimitStop) as exc:
@@ -1922,6 +1932,10 @@ class PluginManager:
         except Exception as exc:
             if runtime.stop_requested():
                 raise PluginWorkerStopped("Interrupted during plugin work") from exc
+            if reports_http_429(str(exc)):
+                runtime._interrupt_access_failure(QueueRateLimitStop(
+                    f"Plugin {plugin_id}/{worker_id} raised HTTP 429 (Too Many Requests)."
+                ))
             raise RuntimeError(
                 f"Plugin worker failed: {plugin_id}/{worker_id}: "
                 f"{type(exc).__name__}: {exc}"

@@ -60,7 +60,8 @@ from .history import history_match_type_for_identity, history_source_type_for_id
 from .broadcasts import broadcast_recheck_due, effective_broadcast_status, effective_broadcast_status_sql
 from .request_pacing import (
     QueueRateLimitStop,
-    check_ytdlp_rate_limit,
+    check_http_rate_limit,
+    reports_http_429,
     RequestPacer as RequestPacer,
     configure_request_pacing as configure_request_pacing,
     is_archivarix_request_url as is_archivarix_request_url,
@@ -1263,7 +1264,8 @@ def youtube_bot_challenge_message(message: str) -> bool:
 
 
 def youtube_ytdlp_access_error(message: str, *, has_cookies: bool) -> YouTubeAuthenticationError | None:
-    check_ytdlp_rate_limit(message)
+    if reports_http_429(message):
+        check_http_rate_limit(429, "yt-dlp")
     if has_cookies and "the provided youtube account cookies are no longer valid" in message.casefold():
         return YouTubeAuthenticationError("yt-dlp reports that YouTube rejected the supplied account cookies.")
     if youtube_bot_challenge_message(message):
