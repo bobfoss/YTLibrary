@@ -940,7 +940,8 @@ let pendingHistoryDate = '';
 let historyNavigationDate = '';
 let channelHistoryCounts = new Map();
 let channelTabCountCache = new Map();
-let channelDetailTab = 'playlisted-videos';
+const defaultChannelDetailTab = 'history';
+let channelDetailTab = defaultChannelDetailTab;
 let channelDetailSearchActive = false;
 let historyHeatmapDayFrame = null;
 let historyHeatmapScrollSyncToken = 0;
@@ -1210,7 +1211,7 @@ function historyDateParam(value) {
 
 function historyDateNavigationIsActive() {
   return selected === '__history__'
-    || (selected.startsWith('__channel__:') && channelDetailTab === 'history');
+    || (selected.startsWith('__channel__:') && !channelDetailSearchActive && channelDetailTab === 'history');
 }
 
 function historyCardViewportBounds() {
@@ -1358,27 +1359,17 @@ function localChannelHref(channelId, includePagination = false) {
 }
 
 function channelDetailParams() {
+  let params;
   if (channelDetailSearchActive) {
-    const params = new URL(searchUrl(), window.location.origin).searchParams;
+    params = new URL(searchUrl(), window.location.origin).searchParams;
     for (const key of ['view', 'group', 'sort', 'page', 'removed', 'duplicates']) {
       params.delete(key);
     }
-    if (channelDetailTab !== 'playlisted-videos') params.set('tab', channelDetailTab);
     if (currentPage > 1) params.set('page', String(currentPage));
-    return params;
+  } else {
+    params = paginationParams();
   }
-  if (channelDetailTab === 'history') {
-    const params = new URLSearchParams();
-    params.set('tab', 'history');
-    if (historyNavigationDate && historyDateNavigationIsActive()) {
-      params.set('date', historyNavigationDate);
-    } else if (currentPage > 1) {
-      params.set('page', String(currentPage));
-    }
-    return params;
-  }
-  const params = paginationParams();
-  if (channelDetailTab !== 'playlisted-videos') params.set('tab', channelDetailTab);
+  if (channelDetailTab !== defaultChannelDetailTab) params.set('tab', channelDetailTab);
   return params;
 }
 
@@ -1386,9 +1377,9 @@ function channelDetailTabFromParams(params) {
   if (params.get('tab') === 'history' || historyDateParam(params.get('date'))) {
     return 'history';
   }
-  const requested = params.get('tab') || '';
-  if (requested === 'playlists') return 'playlists';
-  return browserChannelVideoTab(requested) ? requested : 'playlisted-videos';
+  const requested = params.get('tab');
+  if (requested === 'playlisted-videos' || requested === 'playlists') return requested;
+  return requested && browserChannelVideoTab(requested) ? requested : defaultChannelDetailTab;
 }
 
 function localViewHref(value, includePagination = false) {
@@ -4754,7 +4745,7 @@ function activeCardLayoutContext() {
   if (selected === '__history__') return 'history';
   if (selected.startsWith('__playlist__:')) return 'playlist';
   if (selected.startsWith('__channel__:')) {
-    return browserChannelVideoTab(channelDetailTab)
+    return channelDetailSearchActive || browserChannelVideoTab(channelDetailTab)
       ? 'channel-playlisted-videos'
       : `channel-${channelDetailTab}`;
   }
@@ -6467,9 +6458,9 @@ function channelTabsFor(
   tabs.className = 'channel-tabs';
   tabs.setAttribute('role', 'tablist');
   for (const [key, label, count] of [
+    ['history', 'History', historyCount],
     ['playlisted-videos', 'Playlisted videos', playlistedVideoCount],
     ['playlists', 'Playlists', playlistCount],
-    ['history', 'History', historyCount],
     ...pluginTabs.map(tab => [
       tab.key,
       tab.definition.label,
@@ -7944,7 +7935,7 @@ viewContext.addEventListener('click', event => {
   }
   const target = event.target.closest('[data-channel-tab]');
   if (!(target instanceof HTMLButtonElement)) return;
-  channelDetailTab = target.dataset.channelTab || 'playlisted-videos';
+  channelDetailTab = target.dataset.channelTab || defaultChannelDetailTab;
   historyNavigationDate = '';
   pendingHistoryDate = '';
   currentPage = 1;
@@ -8513,7 +8504,7 @@ for (const input of searchFields) bindSearchField(input);
 function handleBrowserLocationChange() {
   selected = selectionFromLocation();
   if (!selected.startsWith('__channel__:')) {
-    channelDetailTab = 'playlisted-videos';
+    channelDetailTab = defaultChannelDetailTab;
     channelDetailSearchActive = false;
   }
   if (selected.startsWith('__playlist__:')) resetPlaylistVisibilityFor(selected.slice('__playlist__:'.length));

@@ -1773,13 +1773,45 @@ test('history document title includes the active page or date', () => {
   assert.match(indexSource, /setDocumentTitle\(`History \$\{historyTitleLocation\}`\)/);
 });
 
-test('channel non-default tabs persist in the URL from page one', () => {
+test('channel URLs default to History and preserve explicit tabs, dates, and pages', () => {
   const indexSource = source('index.js');
-
-  assert.match(indexSource, /function channelDetailParams\(\)[\s\S]*?channelDetailTab !== 'playlisted-videos'[\s\S]*?params\.set\('tab', channelDetailTab\)/);
-  assert.match(indexSource, /function channelDetailParams\(\)[\s\S]*?params\.set\('tab', 'history'\)[\s\S]*?else if \(currentPage > 1\)[\s\S]*?params\.set\('page', String\(currentPage\)\)/);
-  assert.match(indexSource, /function channelDetailTabFromParams\(params\)[\s\S]*?requested === 'playlists'[\s\S]*?browserChannelVideoTab\(requested\)[\s\S]*?'playlisted-videos'/);
-  assert.match(indexSource, /channelDetailTab = channelDetailTabFromParams\(params\)/);
+  const context = {
+    URL, URLSearchParams, window: { location: { origin: 'http://localhost' } },
+    selected: '__channel__:example', currentPage: 1, historyNavigationDate: '',
+    activeBrowserCollection: () => null,
+    browserChannelVideoTab: key => key === 'plugin-example',
+    searchUrl: () => '/search?q=example&view=videos',
+  };
+  const state = indexSource.slice(indexSource.indexOf('const defaultChannelDetailTab'), indexSource.indexOf('let channelDetailSearchActive'));
+  vm.runInNewContext(state + '\nlet channelDetailSearchActive = false;', context);
+  for (const name of ['historyDateParam', 'historyDateNavigationIsActive', 'paginationParams', 'channelDetailTabFromParams', 'channelDetailParams', 'activeCardLayoutContext']) {
+    vm.runInNewContext(namedFunctionSource(indexSource, name), context);
+  }
+  const select = query => {
+    context.params = new URLSearchParams(query);
+    return vm.runInNewContext('channelDetailTab = channelDetailTabFromParams(params)', context);
+  };
+  assert.equal(vm.runInNewContext('channelDetailTab', context), 'history');
+  for (const query of ['', 'tab=history', 'tab=unknown']) assert.equal(select(query), 'history');
+  assert.equal(context.channelDetailParams().toString(), '');
+  context.currentPage = 2;
+  assert.equal(context.channelDetailParams().toString(), 'page=2');
+  context.historyNavigationDate = '2026-11-01';
+  assert.equal(select('date=2026-11-01'), 'history');
+  assert.equal(context.channelDetailParams().toString(), 'date=2026-11-01');
+  context.historyNavigationDate = '';
+  context.currentPage = 1;
+  for (const tab of ['playlisted-videos', 'playlists', 'plugin-example']) {
+    assert.equal(select('tab=' + tab), tab);
+    assert.equal(context.channelDetailParams().toString(), 'tab=' + tab);
+  }
+  vm.runInNewContext('channelDetailSearchActive = true', context);
+  select('tab=playlists');
+  assert.equal(context.channelDetailParams().toString(), 'q=example&tab=playlists');
+  select('');
+  assert.equal(context.channelDetailParams().toString(), 'q=example');
+  assert.equal(context.activeCardLayoutContext(), 'channel-playlisted-videos');
+  assert.equal(context.historyDateNavigationIsActive(), false);
 });
 
 test('channel tabs use independent persisted card layouts', () => {
@@ -1818,8 +1850,7 @@ test('channel tabs use independent persisted card layouts', () => {
 test('channel tabs distinguish playlisted videos from owned playlists', () => {
   const indexSource = source('index.js');
 
-  assert.match(indexSource, /\['playlisted-videos', 'Playlisted videos', playlistedVideoCount\]/);
-  assert.match(indexSource, /\['playlists', 'Playlists', playlistCount\]/);
+  assert.match(namedFunctionSource(indexSource, 'channelTabsFor'), /\['history', 'History', historyCount\],\s*\['playlisted-videos', 'Playlisted videos', playlistedVideoCount\],\s*\['playlists', 'Playlists', playlistCount\],\s*\.\.\.pluginTabs/);
   assert.match(indexSource, /fetchChannelPlaylists\(channelReference\)/);
   assert.match(indexSource, /No playlists match this channel\./);
 });
