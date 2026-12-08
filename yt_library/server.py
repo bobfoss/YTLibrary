@@ -1507,6 +1507,25 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
         if parsed.path == "/api/videos":
             params = urllib.parse.parse_qs(parsed.query)
             query = (params.get("q") or [""])[0]
+            scope = (params.get("scope") or ["playlist"])[0]
+            if (
+                scope == "channel"
+                and query.strip()
+                and set(params.get("video_search_plugin", [])) - {"__none__"}
+            ):
+                headers = getattr(self, "headers", {})
+                referer = headers.get("Referer", "")
+                host = headers.get("Host", "")
+                from_channel_page = bool(host) and referer.startswith((
+                    f"http://{host}/channels/", f"https://{host}/channels/",
+                ))
+                if from_channel_page or headers.get("Sec-Fetch-Site") == "same-origin":
+                    # An older page still renders this response as videos.
+                    self.send_json(
+                        {"error": "Reload this channel page to see matching subtitles, comments, and live chats as separate cards."},
+                        status=409,
+                    )
+                    return
             try:
                 limit = max(1, min(500, int((params.get("limit") or ["100"])[0] or 100)))
                 offset = max(0, int((params.get("offset") or ["0"])[0] or 0))
@@ -1529,7 +1548,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             try:
                 data = video_collection_data(
                     conn,
-                    scope=(params.get("scope") or ["playlist"])[0],
+                    scope=scope,
                     channel_id=(params.get("channel_id") or [""])[0],
                     query=query,
                     search_fields=query_set_param(params, "search_fields"),

@@ -1080,6 +1080,26 @@ class AdminServerTests(unittest.TestCase):
         connection.close.assert_called_once_with()
         handler.send_json.assert_called_once_with(payload)
 
+    def test_old_channel_search_tab_gets_reload_message_for_plugin_matches(self) -> None:
+        for headers in (
+            {"Sec-Fetch-Site": "same-origin"},
+            {"Host": "library.local:8765", "Referer": "http://library.local:8765/channels/UCscoped?q=gratitude"},
+        ):
+            with self.subTest(headers=headers):
+                handler = object.__new__(server.LibraryHandler)
+                handler.headers = headers
+                handler.plugin_manager = Mock()
+                handler.send_json = Mock()
+                handler._handle_library_get(urllib.parse.urlparse(
+                    "/api/videos?scope=channel&channel_id=UCscoped&q=gratitude"
+                    "&search_fields=live_chat&video_search_plugin=live_chat"
+                    "&plugin_filters_live_chat=%7B%22own%22%3Atrue%2C%22others%22%3Afalse%7D"
+                ))
+                args, kwargs = handler.send_json.call_args
+                self.assertEqual(kwargs["status"], 409)
+                self.assertIn("Reload this channel page", args[0]["error"])
+                handler.plugin_manager.filter_videos.assert_not_called()
+
     def test_get_dispatches_page_admin_and_library_routes(self) -> None:
         handler = object.__new__(server.LibraryHandler)
         handler._handle_page_get = Mock(return_value=False)
