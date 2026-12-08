@@ -42,6 +42,7 @@ from .core import (
     RECENT_HISTORY_OVERLAP_DAYS,
     HistoryDayOverlapTracker,
     YouTubeAuthenticationError,
+    YouTubeBotChallenge,
     archivarix_session_status,
     archivarix_timeout_error,
     cache_channel_thumbnail,
@@ -88,6 +89,7 @@ from .core import (
     rebuild_history_reconciliation,
     rebuild_playlist_reconciliation,
     record_cookie_auth_status,
+    record_youtube_access_failure,
     recover_archivarix_video,
     remove_worker_queue_entry,
     request_text,
@@ -213,7 +215,7 @@ def youtube_authentication_debug_message(
     parts = [
         exc.diagnostics,
         youtube_cookie_diagnostics(cookie_file),
-        cached_youtube_authentication_probe(cookie_file, proxy_url),
+        "" if isinstance(exc, YouTubeBotChallenge) else cached_youtube_authentication_probe(cookie_file, proxy_url),
     ]
     return "YouTube authentication diagnostics: " + " | ".join(part for part in parts if part)
 
@@ -542,18 +544,14 @@ class MetadataWorker(_ThreadWorkerLifecycle):
                 except YouTubeAuthenticationError as exc:
                     authentication_error = f"Metadata worker stopped: {exc}"
                     self._set_blocked_reason(authentication_error)
+                    with conn:
+                        record_youtube_access_failure(conn, exc)
                     debug_message = youtube_authentication_debug_message(
                         exc,
                         cookie_file,
                         proxy_url,
                     )
                     with conn:
-                        record_cookie_auth_status(
-                            conn,
-                            "youtube",
-                            cookie_auth_failure_status(str(exc)),
-                            str(exc),
-                        )
                         runs.finish(
                             run_id,
                             status="error",
@@ -589,18 +587,14 @@ class MetadataWorker(_ThreadWorkerLifecycle):
                     except YouTubeAuthenticationError as exc:
                         authentication_error = f"Metadata worker stopped: {exc}"
                         self._set_blocked_reason(authentication_error)
+                        with conn:
+                            record_youtube_access_failure(conn, exc)
                         debug_message = youtube_authentication_debug_message(
                             exc,
                             cookie_file,
                             proxy_url,
                         )
                         with conn:
-                            record_cookie_auth_status(
-                                conn,
-                                "youtube",
-                                cookie_auth_failure_status(str(exc)),
-                                str(exc),
-                            )
                             runs.finish(
                                 run_id,
                                 status="error",
@@ -975,12 +969,7 @@ class ClipWorker(_ThreadWorkerLifecycle):
             message = f"Clip worker stopped: {exc}"
             self._set_blocked_reason(message)
             with conn:
-                record_cookie_auth_status(
-                    conn,
-                    "youtube",
-                    cookie_auth_failure_status(str(exc)),
-                    str(exc),
-                )
+                record_youtube_access_failure(conn, exc)
                 log_worker_event(conn, run_id, "clip error", message, clip_id)
         except ProxyUnavailableError as exc:
             with conn:
@@ -1270,17 +1259,10 @@ class PlaylistScanWorker(_ThreadWorkerLifecycle):
                                 last_playlist_id="",
                                 message=message,
                             )
-                    except ProxyUnavailableError:
+                    except (ProxyUnavailableError, YouTubeAuthenticationError):
                         raise
                     except Exception as exc:
                         with conn:
-                            if isinstance(exc, YouTubeAuthenticationError):
-                                record_cookie_auth_status(
-                                    conn,
-                                    "youtube",
-                                    cookie_auth_failure_status(str(exc)),
-                                    str(exc),
-                                )
                             processed += 1
                             failed += 1
                             message = f"Playlist discovery failed: {exc}"
@@ -1340,7 +1322,7 @@ class PlaylistScanWorker(_ThreadWorkerLifecycle):
                             playlist_url,
                         )
                         header_metadata.update(collaboration_metadata)
-                    except ProxyUnavailableError:
+                    except (ProxyUnavailableError, YouTubeAuthenticationError):
                         raise
                     except Exception as exc:
                         collaboration_debug = youtube_request_error_diagnostics(
@@ -1349,11 +1331,13 @@ class PlaylistScanWorker(_ThreadWorkerLifecycle):
                         )
                 header_count_available = bool(header_metadata.get("has_video_count"))
                 metadata_only = payload.get("metadata_only") is True
+                if header_page_requires_login and not header_count_available:
+                    raise YouTubeAuthenticationError(
+                        "YouTube login session is not accepted by YouTube",
+                        youtube_page_diagnostics(header_page, "playlist header"),
+                    )
                 if metadata_only:
-                    if header_page_requires_login and not header_count_available:
-                        status = "error"
-                        error = "skipping: YouTube login session is not accepted by YouTube"
-                    elif not header_page:
+                    if not header_page:
                         status = "error"
                         error = "skipping: YouTube playlist metadata request failed"
                         if header_fetch_error:
@@ -1401,13 +1385,6 @@ class PlaylistScanWorker(_ThreadWorkerLifecycle):
                             )
                         else:
                             failed += 1
-                            if header_page_requires_login:
-                                record_cookie_auth_status(
-                                    conn,
-                                    "youtube",
-                                    cookie_auth_failure_status(error),
-                                    error.removeprefix("skipping: "),
-                                )
                             log_playlist_scan_event(
                                 conn,
                                 run_id,
@@ -1455,32 +1432,16 @@ class PlaylistScanWorker(_ThreadWorkerLifecycle):
                     if delay and worker_queue_type_count(conn, "playlist") > 0:
                         time.sleep(delay)
                     continue
-                if not header_count_available and header_page_requires_login:
-                    status = "error"
-                    error = "skipping: YouTube login session is not accepted by YouTube"
-                    with conn:
-                        record_cookie_auth_status(
-                            conn,
-                            "youtube",
-                            "rejected",
-                            "YouTube login session is not accepted by YouTube.",
-                        )
-                    youtube_debug = (
-                        youtube_page_diagnostics(header_page, "playlist header")
-                        + " | "
-                        + youtube_cookie_diagnostics(row_cookie_file)
+                try:
+                    videos, playlist_metadata = scan_playlist_ytdlp(
+                        playlist_id,
+                        row_cookie_file,
+                        proxy_url,
                     )
-                else:
-                    try:
-                        videos, playlist_metadata = scan_playlist_ytdlp(
-                            playlist_id,
-                            row_cookie_file,
-                            proxy_url,
-                        )
-                    except ProxyUnavailableError:
-                        raise
-                    except Exception as exc:
-                        ytdlp_error = str(exc)
+                except (ProxyUnavailableError, YouTubeAuthenticationError):
+                    raise
+                except Exception as exc:
+                    ytdlp_error = str(exc)
                 ytdlp_count = len(videos)
                 ytdlp_expected_count = int(playlist_metadata.get("video_count") or 0)
                 if (
@@ -1584,6 +1545,8 @@ class PlaylistScanWorker(_ThreadWorkerLifecycle):
                         proxy_url=proxy_url,
                     )
                     if not session_valid:
+                        if cookie_auth_failure_status(session_message) in {"rejected", "expired"}:
+                            raise YouTubeAuthenticationError(session_message)
                         status = "error"
                         error = f"skipping: {session_message}"
                         youtube_debug = youtube_cookie_diagnostics(row_cookie_file)
@@ -1822,6 +1785,14 @@ class PlaylistScanWorker(_ThreadWorkerLifecycle):
                             f"{title}: YouTube collaborator diagnostics: {collaboration_debug}",
                             playlist_id,
                         )
+                if date_config is not None and status == "ok" and not removed_from_library and not self._stop.is_set():
+                    collect_playlist_dates(
+                        conn, dict(date_config, youtube_cookies=str(row_cookie_file)), playlist_id,
+                        should_stop=self._stop.is_set,
+                        manual=bool(row["manual"]) or payload.get("date_collection_manual") is True,
+                        run_id=run_id,
+                    )
+                with conn:
                     if queue_id:
                         conn.execute("DELETE FROM worker_queue WHERE queue_id = ?", (queue_id,))
                     remaining = worker_queue_type_count(conn, "playlist")
@@ -1837,13 +1808,6 @@ class PlaylistScanWorker(_ThreadWorkerLifecycle):
                             f"{remaining} playlist jobs remain queued"
                         ),
                     )
-                if date_config is not None and status == "ok" and not removed_from_library and not self._stop.is_set():
-                    collect_playlist_dates(
-                        conn, dict(date_config, youtube_cookies=str(row_cookie_file)), playlist_id,
-                        should_stop=self._stop.is_set,
-                        manual=bool(row["manual"]) or payload.get("date_collection_manual") is True,
-                        run_id=run_id,
-                    )
                 if delay and worker_queue_type_count(conn, "playlist") > 0:
                     time.sleep(delay)
             with conn:
@@ -1854,6 +1818,13 @@ class PlaylistScanWorker(_ThreadWorkerLifecycle):
                 )
                 if record_summary:
                     log_playlist_scan_event(conn, run_id, "info", f"Playlist scan complete: {processed} processed")
+        except YouTubeAuthenticationError as exc:
+            with conn:
+                record_youtube_access_failure(conn, exc)
+                runs.finish(run_id, status="blocked", message=str(exc))
+                log_playlist_scan_event(conn, run_id, "error", str(exc), current_playlist_id)
+                if exc.diagnostics:
+                    log_playlist_scan_event(conn, run_id, "debug", exc.diagnostics, current_playlist_id)
         except ProxyUnavailableError as exc:
             with conn:
                 proxy_message = record_proxy_hold(
@@ -2178,6 +2149,8 @@ class LiveHistoryWorker(_ThreadWorkerLifecycle):
         except Exception as exc:
             if isinstance(exc, YouTubeAuthenticationError):
                 error_message = str(exc)
+                with conn:
+                    record_youtube_access_failure(conn, exc)
                 debug_message = youtube_authentication_debug_message(
                     exc,
                     cookie_file,
@@ -2193,13 +2166,6 @@ class LiveHistoryWorker(_ThreadWorkerLifecycle):
                 error_message = str(exc)
                 debug_message = ""
             with conn:
-                if isinstance(exc, YouTubeAuthenticationError):
-                    record_cookie_auth_status(
-                        conn,
-                        "youtube",
-                        cookie_auth_failure_status(error_message),
-                        error_message,
-                    )
                 runs.finish(
                     run_id,
                     status="error",
@@ -2853,6 +2819,8 @@ class WorkerQueueDispatcher(_ThreadWorkerLifecycle):
         config_data: dict[str, Any] | None = None,
         plugin_manager: PluginManager | None = None,
         queue_ids: Collection[int] | None = None,
+        *,
+        resume_youtube: bool = False,
     ) -> dict[str, Any]:
         from .plugin_installation import maintenance_pending
 
@@ -2867,6 +2835,9 @@ class WorkerQueueDispatcher(_ThreadWorkerLifecycle):
 
         conn = connect(db_path)
         try:
+            youtube_hold = external_service_block(conn, "youtube")
+            if youtube_hold["blocked"] and (not resume_youtube or self.is_alive()):
+                return {"started": False, "blocked": True, "message": youtube_hold["message"]}
             proxy_block = external_service_block(conn, "proxy")
             if proxy_url or proxy_block["blocked"]:
                 proxy_available, proxy_message = probe_socks5_proxy(proxy_url)
@@ -2900,6 +2871,10 @@ class WorkerQueueDispatcher(_ThreadWorkerLifecycle):
                         "blocked": True,
                         "message": proxy_message,
                     }
+            if youtube_hold["blocked"]:
+                with conn:
+                    clear_external_service_block(conn, "youtube")
+                    log_worker_queue_event(conn, "info", "Manual queue start cleared the YouTube hold.")
         finally:
             conn.close()
 
@@ -3188,8 +3163,12 @@ class WorkerQueueDispatcher(_ThreadWorkerLifecycle):
                     )
             finally:
                 conn.close()
+        monitor = connect(db_path)
         try:
             while not self._stop.is_set():
+                if monitor.execute("SELECT 1 FROM external_service_blocks WHERE service='youtube'").fetchone():
+                    self._stop.set()
+                    break
                 if self._archivarix_retry_requested.is_set():
                     self._archivarix_retry_requested.clear()
                     archivarix_blocked = False
@@ -3581,6 +3560,7 @@ class WorkerQueueDispatcher(_ThreadWorkerLifecycle):
                     last_dispatch = launched_at or time.monotonic()
                     next_dispatch = last_dispatch + effective_job_delay
         finally:
+            monitor.close()
             with self._lock:
                 metadata_workers = [worker for worker, _run_id in self._metadata_workers.values()]
                 clip_workers = [worker for worker, _run_id in self._clip_workers.values()]

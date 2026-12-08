@@ -376,6 +376,11 @@ facts, transient PIDs, or other runtime-only data here.
   entry into a non-valid state without repeating identical warnings. A service
   block caused by timeout, proxy, or quota evidence is separate from cookie
   validity.
+- A YouTube cookie rejection or expiry and an explicit YouTube bot challenge
+  each stop the entire queue. Admin shows the reason. Scheduled updates can
+  still enqueue work. **Start queue** clears the hold for a manual retry.
+  The shared yt-dlp worker service records an explicit rejection even when a
+  plugin would otherwise handle the extraction failure itself.
 - Admin shows OAuth credential readiness to the right of cookie statuses when
   the API checkbox is checked. It inspects only the configured token file and
   distinguishes ready, refresh-on-use, missing/invalid and sign-in-required

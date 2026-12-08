@@ -113,6 +113,8 @@ def web_playlist_dates(config: dict[str, Any], playlist_id: str, *, should_stop:
         url = origin + "/playlist?list=" + core.urllib.parse.quote(playlist_id)
         page = core.request_text(opener, url)
         if not core.youtube_page_is_authenticated(page):
+            if core.youtube_page_login_state(page) is False and cookie_path.is_file():
+                raise core.YouTubeAuthenticationError("YouTube rejected the playlist date session.")
             raise ValueError("Playlist date web session not authenticated")
         conf: dict[str, Any] = {}
         for match in re.finditer(r"ytcfg.set\(\s*(\{)", page):
@@ -141,7 +143,11 @@ def web_playlist_dates(config: dict[str, Any], playlist_id: str, *, should_stop:
             with core.open_with_request_pacing(opener, request, timeout=30) as response:
                 data = json.loads(response.read().decode("utf-8"))
             nodes = list(core.walk(data))
-            if data.get("error") or any(n.get("loggedOut") is True for n in nodes):
+            core.check_youtube_challenge_response(data)
+            logged_out = any(n.get("loggedOut") is True for n in nodes)
+            if logged_out and cookie_path.is_file():
+                raise core.YouTubeAuthenticationError("YouTube rejected the playlist date session.")
+            if data.get("error") or logged_out:
                 raise ValueError("Playlist date web request failed")
             if music and any(n.get("votingEnabled") is True or n.get("isVotingEnabled") is True for n in nodes):
                 raise ValueError("Voting playlist dates are not supported")
@@ -194,7 +200,7 @@ def collect_playlist_dates(
     manual: bool = False,
     run_id: str = "",
 ) -> int:
-    from .core import log_playlist_scan_event
+    from .core import YouTubeAuthenticationError, log_playlist_scan_event
     from .config import configured_youtube_data_api_enabled
     missing = conn.execute("SELECT COUNT(*) FROM playlist_items WHERE playlist_id=? AND membership_state='current' AND video_id IS NOT NULL AND COALESCE(added_at,'')=''", (playlist_id,)).fetchone()[0]
     scan = conn.execute("SELECT date_checked_at, api_date_checked_at, music_date_checked_at, scan_status FROM playlist_scans WHERE playlist_id=?", (playlist_id,)).fetchone()
@@ -234,9 +240,11 @@ def collect_playlist_dates(
                 count = apply_added_dates(conn, playlist_id, evidence)
                 log_playlist_scan_event(conn, run_id, "info", f"Playlist date/occurrence evidence: {count} memberships enriched from {source}; existing dates and membership preserved", playlist_id)
             saved += count
-        except DateCollectionStopped:
+        except (DateCollectionStopped, YouTubeAuthenticationError) as exc:
             with conn:
                 conn.execute(f"UPDATE playlist_scans SET {column}=NULL, date_checked_at=? WHERE playlist_id=?", (previous_checked_at, playlist_id))
+            if isinstance(exc, YouTubeAuthenticationError):
+                raise
             break
         except ProxyUnavailableError:
             raise

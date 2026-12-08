@@ -960,7 +960,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
         finally:
             conn.close()
 
-    def _start_worker_queue(self) -> dict[str, Any]:
+    def _start_worker_queue(self, *, resume_youtube: bool = False) -> dict[str, Any]:
         args = (
             self.db_path,
             self.cookie_file,
@@ -968,10 +968,11 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             self.config_data,
         )
         plugin_manager = getattr(self, "plugin_manager", None)
+        if plugin_manager is not None:
+            args += (plugin_manager,)
         dispatcher = (
-            WORKER_QUEUE_DISPATCHER.start(*args, plugin_manager)
-            if plugin_manager is not None
-            else WORKER_QUEUE_DISPATCHER.start(*args)
+            WORKER_QUEUE_DISPATCHER.start(*args, resume_youtube=True)
+            if resume_youtube else WORKER_QUEUE_DISPATCHER.start(*args)
         )
         if not dispatcher.get("blocked"):
             UPDATE_SCHEDULER.clear_proxy_error()
@@ -2743,7 +2744,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             self.send_json({"ok": removed, "removed": removed})
             return
         if parsed.path == "/api/admin/queue/start":
-            dispatcher = self._start_worker_queue()
+            dispatcher = self._start_worker_queue(resume_youtube=params.get("resume_youtube") == ["1"])
             self.send_json({"ok": True, "dispatcher": dispatcher})
             return
         if parsed.path == "/api/admin/archivarix/retry":

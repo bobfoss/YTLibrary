@@ -714,7 +714,7 @@ class WorkerQueueTests(unittest.TestCase):
             self.assertEqual([worker_type for worker_type, _ in launches], ["metadata", "playlist"])
             self.assertGreaterEqual(launches[1][1] - launches[0][1], 0.18)
 
-    def test_youtube_authentication_block_does_not_stop_placeholder_work(self) -> None:
+    def test_rejected_youtube_cookie_stops_all_dispatch_and_retains_pending_rows(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             db_path = Path(temp_dir) / "library.sqlite3"
             youtube_cookie_file = Path(temp_dir) / "youtube-cookies.txt"
@@ -747,10 +747,12 @@ class WorkerQueueTests(unittest.TestCase):
                         priority=1,
                     )
                     core.enqueue_history_task(conn, "recent", priority=1)
+                    conn.execute("UPDATE worker_queue SET priority=-1 WHERE worker_type='metadata'")
             finally:
                 conn.close()
 
             dispatcher = WorkerQueueDispatcher()
+            dispatcher.update_dispatch_settings("delay", 5.0, 1, 1)
             with (
                 patch(
                     "yt_library.workers.youtube_session_status",
@@ -781,19 +783,9 @@ class WorkerQueueTests(unittest.TestCase):
                 self.assertEqual(core.worker_queue_type_count(conn, "metadata"), 1)
                 self.assertEqual(core.worker_queue_type_count(conn, "playlist"), 1)
                 self.assertEqual(core.worker_queue_type_count(conn, "history"), 1)
-                self.assertEqual(core.worker_queue_type_count(conn, "placeholder"), 0)
-                placeholder_run = conn.execute(
-                    """
-                    SELECT status, recovery_status, message
-                    FROM placeholder_recovery_worker_runs
-                    ORDER BY started_at DESC
-                    LIMIT 1
-                    """
-                ).fetchone()
-                self.assertEqual(
-                    tuple(placeholder_run),
-                    ("complete", "not_found", "not found"),
-                )
+                self.assertEqual(core.worker_queue_type_count(conn, "placeholder"), 1)
+                self.assertEqual(conn.execute("SELECT count(*) FROM placeholder_recovery_worker_runs").fetchone()[0], 0)
+                self.assertEqual(core.external_service_block(conn, "youtube")["reason_code"], "cookies_rejected")
             finally:
                 conn.close()
 

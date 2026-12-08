@@ -6,10 +6,12 @@ import copy
 from collections.abc import (
     Callable,
     Collection,
+    Iterator,
     Iterable as IterableCollection,
     Mapping,
 )
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
 from functools import partial
 import http.cookiejar
 import importlib.metadata as importlib_metadata
@@ -22,9 +24,10 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, NoReturn
 
 from .database import connect
+from .core import YouTubeAuthenticationError, check_youtube_challenge_page, record_youtube_access_failure
 from .broadcasts import effective_broadcast_status_sql
 from .history_projection import provider_history_event_id
 from .network import socks5_proxy_handlers, ytdlp_proxy_options
@@ -178,7 +181,7 @@ class PluginYoutubeSession:
 
         from .core import request_youtubei_json
 
-        with self._request_lock:
+        with _worker_youtube_session(), self._request_lock:
             response = request_youtubei_json(
                 self._opener,
                 self._cookie_jar,
@@ -236,6 +239,7 @@ def _open_plugin_youtube_session(
     if len(page_body) > PLUGIN_YOUTUBE_PAGE_BYTES:
         raise RuntimeError("YouTube watch page exceeds 16 MiB")
     page = page_body.decode("utf-8", "replace")
+    check_youtube_challenge_page(page)
     if not youtube_page_is_authenticated(page):
         raise youtube_authentication_error(page, "plugin video session")
     config = extract_ytcfg(page)
@@ -259,6 +263,20 @@ def _open_plugin_youtube_session(
         client_context=youtube_web_context(config),
         referer=referer,
     )
+
+
+_youtube_worker = ContextVar["PluginWorkerRuntime | None"]("youtube_worker", default=None)
+
+
+@contextmanager
+def _worker_youtube_session() -> Iterator[None]:
+    try:
+        yield
+    except YouTubeAuthenticationError as exc:
+        runtime = _youtube_worker.get()
+        if runtime is not None:
+            runtime._interrupt_youtube_access(exc)
+        raise
 
 
 @dataclass(frozen=True)
@@ -322,9 +340,10 @@ class PluginContext:
 
         if not callable(self._youtube_session_factory):
             raise RuntimeError("YouTube video sessions are unavailable")
-        if comment_id:
-            return self._youtube_session_factory(video_id, comment_id=comment_id)
-        return self._youtube_session_factory(video_id)
+        with _worker_youtube_session():
+            if comment_id:
+                return self._youtube_session_factory(video_id, comment_id=comment_id)
+            return self._youtube_session_factory(video_id)
 
     def my_activity_session(self) -> Any:
         if not callable(self._my_activity_session_factory):
@@ -335,7 +354,8 @@ class PluginContext:
         """Open a host-authenticated, read-only browse client at an allowed origin."""
         if not callable(self._youtube_browse_session_factory):
             raise RuntimeError("YouTube browse sessions are unavailable")
-        return self._youtube_browse_session_factory(origin)
+        with _worker_youtube_session():
+            return self._youtube_browse_session_factory(origin)
 
     def youtube_account_identity(self) -> dict[str, str]:
         """Resolve the active cookie account's channel without exposing credentials."""
@@ -549,6 +569,16 @@ class PluginWorkerRuntime:
         finally:
             conn.close()
 
+    def _interrupt_youtube_access(self, failure: YouTubeAuthenticationError) -> NoReturn:
+        conn = connect(self._db_path)
+        try:
+            with conn:
+                record_youtube_access_failure(conn, failure)
+        finally:
+            conn.close()
+        self._stop_event.set()
+        raise PluginWorkerStopped(str(failure)) from failure
+
     def run_youtube_ytdlp(
         self,
         video_id: str,
@@ -581,9 +611,14 @@ class PluginWorkerRuntime:
         except ImportError as exc:
             raise RuntimeError("yt-dlp is not installed") from exc
 
-        from .core import temporary_ytdlp_cookie_file
+        from .core import temporary_ytdlp_cookie_file, youtube_ytdlp_access_error
 
         runtime = self
+
+        def check_access(message: str) -> None:
+            failure = youtube_ytdlp_access_error(message, has_cookies=working_cookie_file is not None)
+            if failure:
+                self._interrupt_youtube_access(failure)
 
         class PluginYtdlpLogger:
             def debug(self, message: str) -> None:
@@ -596,9 +631,11 @@ class PluginWorkerRuntime:
 
             def warning(self, message: str) -> None:
                 runtime.log("warn", str(message or ""))
+                check_access(str(message or ""))
 
             def error(self, message: str) -> None:
                 runtime.log("error", str(message or ""))
+                check_access(str(message or ""))
 
         def stop_hook(_status: dict[str, Any]) -> None:
             if runtime.stop_requested():
@@ -629,8 +666,13 @@ class PluginWorkerRuntime:
                     }
                 )
                 url = f"https://www.youtube.com/watch?v={normalized_video_id}"
-                with request_paced_youtube_dl(yt_dlp, host_options) as ydl:
-                    info = ydl.extract_info(url, download=download)
+                try:
+                    with request_paced_youtube_dl(yt_dlp, host_options) as ydl:
+                        info = ydl.extract_info(url, download=download)
+                except Exception as exc:
+                    if not self.stop_requested():
+                        check_access(str(exc))
+                    raise
             if self.stop_requested():
                 raise PluginWorkerStopped("Stopped after yt-dlp retrieval")
         except Exception as exc:
@@ -1863,6 +1905,7 @@ class PluginManager:
             raise RuntimeError(f"Plugin worker is unavailable: {plugin_id}/{worker_id}")
         if self.process_definition(plugin_id, worker_id) is None:
             raise LookupError(f"Unknown plugin worker process: {plugin_id}/{worker_id}")
+        token = _youtube_worker.set(runtime)
         try:
             runtime._manager = self
             return _normalize_worker_result(
@@ -1870,11 +1913,17 @@ class PluginManager:
             )
         except PluginWorkerStopped:
             raise
+        except YouTubeAuthenticationError as exc:
+            runtime._interrupt_youtube_access(exc)
         except Exception as exc:
+            if runtime.stop_requested():
+                raise PluginWorkerStopped("Interrupted during plugin work") from exc
             raise RuntimeError(
                 f"Plugin worker failed: {plugin_id}/{worker_id}: "
                 f"{type(exc).__name__}: {exc}"
             ) from exc
+        finally:
+            _youtube_worker.reset(token)
 
     def handle_api(
         self,

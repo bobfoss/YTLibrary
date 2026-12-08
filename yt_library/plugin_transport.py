@@ -40,7 +40,7 @@ class PluginYoutubeBrowseSession:
     def __init__(self, cookie_file: Path, proxy_url: str, origin: str) -> None:
         if origin not in self.ORIGINS:
             raise ValueError("Unsupported YouTube browse origin")
-        from .core import load_cookie_jar, youtube_page_is_authenticated
+        from .core import YouTubeAuthenticationError, check_youtube_challenge_page, load_cookie_jar, youtube_page_is_authenticated
         from .network import socks5_proxy_handlers
 
         self._origin = origin
@@ -52,8 +52,9 @@ class PluginYoutubeBrowseSession:
         page = self._read(urllib.request.Request(origin + "/", headers={
             "User-Agent": self.USER_AGENT, "Accept-Language": "en-US,en;q=0.9",
         })).decode("utf-8", "replace")
+        check_youtube_challenge_page(page)
         if not youtube_page_is_authenticated(page):
-            raise RuntimeError("YouTube browse session is signed out; refresh the YouTube cookie export")
+            raise YouTubeAuthenticationError("YouTube browse session is signed out; refresh the YouTube cookie export")
         config = {}
         for match in re.finditer(r"ytcfg.set\(\s*(\{)", page):
             try:
@@ -77,7 +78,8 @@ class PluginYoutubeBrowseSession:
         return body
 
     def browse(self, *, browse_id: str = "", continuation: str = "") -> dict:
-        from .core import sapisid_auth_header, walk
+        from .core import YouTubeAuthenticationError, check_youtube_challenge_response, sapisid_auth_header, walk
+        from .plugins import _worker_youtube_session
 
         if bool(browse_id) == bool(continuation):
             raise ValueError("Supply either a browse ID or a continuation")
@@ -99,10 +101,13 @@ class PluginYoutubeBrowseSession:
                 headers["X-Goog-PageId"] = self._config["DELEGATED_SESSION_ID"]
             url = self._origin + "/youtubei/v1/browse?key=" + urllib.parse.quote(self._config.get("INNERTUBE_API_KEY", ""))
             response = json.loads(self._read(urllib.request.Request(url, data=body, headers=headers)))
-        if not isinstance(response, dict) or response.get("error"):
-            raise RuntimeError("YouTube browse request failed; saved data has been retained")
-        if any(node.get("loggedOut") is True for node in walk(response)):
-            raise RuntimeError("YouTube browse session is signed out; refresh the YouTube cookie export")
+        with _worker_youtube_session():
+            if isinstance(response, dict):
+                check_youtube_challenge_response(response)
+            if not isinstance(response, dict) or response.get("error"):
+                raise RuntimeError("YouTube browse request failed; saved data has been retained")
+            if any(node.get("loggedOut") is True for node in walk(response)):
+                raise YouTubeAuthenticationError("YouTube browse session is signed out; refresh the YouTube cookie export")
         return response
 
 

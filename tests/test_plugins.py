@@ -1002,6 +1002,76 @@ class PluginManagerTests(unittest.TestCase):
                         download=True,
                     )
 
+    def test_ytdlp_access_failure_stops_dispatch_and_retains_plugin_task(self) -> None:
+        class ReplayPlugin(FakePlugin):
+            def run_worker(self, worker_id, task, runtime):
+                runtime.run_youtube_ytdlp(task["video_id"], {}, download=False)
+                raise AssertionError("Extraction continued after an access failure")
+
+        cases = (
+            ("warning", "The provided YouTube account cookies are no longer valid.", "cookies_rejected"),
+            ("error", "Sign in to confirm you’re not a bot.", "bot_challenge"),
+            ("exception", "Sign in to confirm you're not a bot.", "bot_challenge"),
+        )
+        for source, message, reason in cases:
+            with self.subTest(source=source), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                config = load_config(root / "config.json")
+                db_path = root / "library.sqlite3"
+                cookies = root / "cookies.txt"
+                cookies.write_text("test export", encoding="utf-8")
+                conn = migrated_connection(db_path)
+                manager = PluginManager(
+                    {"plugins": {"subtitles": {"enabled": True}}}, db_path=db_path,
+                    entry_points=[FakeEntryPoint(ReplayPlugin)],
+                )
+
+                class YoutubeDL:
+                    def __init__(self, options):
+                        self.logger = options["logger"]
+
+                    def __enter__(self):
+                        return self
+
+                    def __exit__(self, *args):
+                        pass
+
+                    def extract_info(self, url, *, download):
+                        if source == "exception":
+                            raise RuntimeError(message)
+                        getattr(self.logger, source)(message)
+
+                try:
+                    with conn:
+                        core.record_cookie_auth_status(conn, "youtube", "valid", checked_at="2026-01-01T00:00:00Z")
+                        core.upsert_video(conn, "abcdefghijk", title="Test")
+                        manager.enqueue_process(conn, "subtitles", "fetch", {}, manual=True)
+                        core.enqueue_playlist_scan_item(conn, "PLlater", priority=999999)
+                    dispatcher = WorkerQueueDispatcher()
+                    with patch.dict(sys.modules, {"yt_dlp": SimpleNamespace(YoutubeDL=YoutubeDL)}):
+                        self.assertTrue(dispatcher.start(db_path, cookies, root, config, manager)["started"])
+                        deadline = time.monotonic() + 5
+                        while dispatcher.is_alive() and time.monotonic() < deadline:
+                            time.sleep(0.01)
+                    self.assertFalse(dispatcher.is_alive())
+                    self.assertEqual(core.worker_queue_count(conn), 2)
+                    run = conn.execute("SELECT status, outcome FROM plugin_worker_runs").fetchone()
+                    self.assertEqual(tuple(run), ("interrupted", "cancelled"))
+                    self.assertEqual(core.external_service_block(conn, "youtube")["reason_code"], reason)
+                    cookie = core.cookie_auth_statuses(conn)["youtube"]
+                    self.assertEqual(cookie["status"], "rejected" if reason == "cookies_rejected" else "valid")
+                    self.assertEqual(cookie["last_valid_at"], "2026-01-01T00:00:00Z")
+                    if reason == "bot_challenge":
+                        self.assertEqual(cookie["checked_at"], cookie["last_valid_at"])
+                    self.assertTrue(WorkerQueueDispatcher().start(db_path, cookies, root)["blocked"])
+                    with conn:
+                        conn.execute("DELETE FROM worker_queue")
+                    self.assertTrue(dispatcher.start(db_path, cookies, root, config, resume_youtube=True)["started"])
+                    dispatcher._thread.join(5)
+                    self.assertFalse(core.external_service_block(conn, "youtube")["blocked"])
+                finally:
+                    conn.close()
+
     def test_invalid_plugin_admin_action_is_nonfatal(self) -> None:
         class InvalidAdminPlugin(FakePlugin):
             worker_processes = (

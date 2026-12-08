@@ -1248,6 +1248,44 @@ class YouTubeAuthenticationError(RuntimeError):
         self.diagnostics = diagnostics
 
 
+class YouTubeBotChallenge(YouTubeAuthenticationError):
+    """An explicit anti-bot response, independent of cookie validity."""
+
+    def __init__(self) -> None:
+        super().__init__("YouTube requested verification that the viewer is not a bot.")
+
+
+def youtube_bot_challenge_message(message: str) -> bool:
+    text = message.casefold().replace("’", "'")
+    return "confirm you're not a bot" in text or "our systems have detected unusual traffic" in text
+
+
+def youtube_ytdlp_access_error(message: str, *, has_cookies: bool) -> YouTubeAuthenticationError | None:
+    if has_cookies and "the provided youtube account cookies are no longer valid" in message.casefold():
+        return YouTubeAuthenticationError("yt-dlp reports that YouTube rejected the supplied account cookies.")
+    if youtube_bot_challenge_message(message):
+        return YouTubeBotChallenge()
+    return None
+
+
+def check_youtube_challenge_response(payload: dict[str, Any]) -> None:
+    for section_name, key in (("playabilityStatus", "reason"), ("error", "message")):
+        section = payload.get(section_name)
+        if isinstance(section, dict) and youtube_bot_challenge_message(text_from_runs(section.get(key))):
+            raise YouTubeBotChallenge()
+
+
+def check_youtube_challenge_page(page: str) -> None:
+    if not re.search(r"not a bot|unusual traffic", page, re.IGNORECASE):
+        return
+    check_youtube_challenge_response(extract_json_assignment(page, "ytInitialPlayerResponse") or {})
+    if (
+        re.search(r"""<form\b[^>]*\bid=["']captcha-form["']""", page, re.IGNORECASE)
+        and "our systems have detected unusual traffic" in page.casefold()
+    ):
+        raise YouTubeBotChallenge()
+
+
 def youtube_page_is_authenticated(html_text: str) -> bool:
     return youtube_page_login_state(html_text) is True
 
@@ -1375,7 +1413,10 @@ def request_bytes(
 
 def request_text(opener: urllib.request.OpenerDirector, url: str) -> str:
     body, _ = request_bytes(opener, url)
-    return body.decode("utf-8", "replace")
+    page = body.decode("utf-8", "replace")
+    if is_youtube_request_url(url):
+        check_youtube_challenge_page(page)
+    return page
 
 
 def group_sort_tree(export: dict[str, Any]) -> list[GroupNode]:
@@ -1594,7 +1635,10 @@ def request_youtubei_json(
     url = f"https://www.youtube.com/youtubei/v1/{api_path}?key={urllib.parse.quote(api_key)}"
     req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers)
     with open_with_request_pacing(opener, req, timeout=30) as response:
-        return json.loads(response.read().decode("utf-8", "replace"))
+        result = json.loads(response.read().decode("utf-8", "replace"))
+    if isinstance(result, dict):
+        check_youtube_challenge_response(result)
+    return result
 
 
 def walk(value: Any):
@@ -3266,7 +3310,7 @@ def fetch_youtube_history_web(
     referer = "https://www.youtube.com/feed/history"
     page = request_text(opener, referer)
     if "Watch history isn't viewable when signed out" in page or "Keep track of what you watch" in page:
-        raise RuntimeError("YouTube history page is not signed in with the provided cookie file.")
+        raise YouTubeAuthenticationError("YouTube history page is not signed in with the provided cookie file.")
     config = extract_ytcfg(page)
     api_key = config.get("INNERTUBE_API_KEY", "")
     client_version = config.get("INNERTUBE_CLIENT_VERSION", "")
@@ -4863,10 +4907,13 @@ def scan_playlist_ytdlp(
             return
 
         def warning(self, message: str) -> None:
+            error = youtube_ytdlp_access_error(message, has_cookies=working_cookie_file is not None)
+            if error:
+                raise error
             messages.append(message)
 
         def error(self, message: str) -> None:
-            messages.append(message)
+            self.warning(message)
 
     try:
         with temporary_ytdlp_cookie_file(cookie_file) as working_cookie_file:
@@ -4875,7 +4922,6 @@ def scan_playlist_ytdlp(
                 "extract_flat": "in_playlist",
                 "ignoreerrors": True,
                 "logger": YtdlpLogger(),
-                "no_warnings": True,
                 "quiet": True,
                 "skip_download": True,
                 **ytdlp_proxy_options(proxy_url),
@@ -4883,6 +4929,11 @@ def scan_playlist_ytdlp(
             with request_paced_youtube_dl(yt_dlp, options) as ydl:
                 info = ydl.extract_info(url, download=False)
     except Exception as exc:
+        if isinstance(exc, YouTubeAuthenticationError):
+            raise
+        access_error = youtube_ytdlp_access_error(str(exc), has_cookies=cookie_file.is_file())
+        if access_error:
+            raise access_error from exc
         proxy_error = proxy_unavailable_error(exc, proxy_url)
         if proxy_error:
             raise proxy_error from exc
@@ -8943,6 +8994,7 @@ def _admin_runtime_status_from_connection(
         "workerQueueStats": queue_stats,
         "workerQueueCount": queue_count,
         "cookieAuthStatuses": cookie_auth_statuses(conn),
+        "youtubeBlock": external_service_block(conn, "youtube"),
         "archivarixBlock": external_service_block(conn, "archivarix"),
         "proxyBlock": external_service_block(conn, "proxy"),
     }
@@ -9055,6 +9107,26 @@ def record_cookie_auth_status(
                 + (f": {detail}" if detail else "")
             ),
         )
+    if service == "youtube" and status in {"expired", "rejected"}:
+        hold_youtube_queue(conn, f"cookies_{status}", f"YouTube account cookies were {status}.")
+
+
+def hold_youtube_queue(conn: sqlite3.Connection, reason_code: str, reason: str) -> None:
+    message = f"{reason} Queue stopped. Use Start queue to retry."
+    inserted = conn.execute(
+        "INSERT INTO external_service_blocks(service, reason_code, message, blocked_at) "
+        "VALUES ('youtube', ?, ?, ?) ON CONFLICT(service) DO NOTHING",
+        (reason_code, message, utc_now()),
+    ).rowcount
+    if inserted:
+        log_worker_queue_event(conn, "warn", message)
+
+
+def record_youtube_access_failure(conn: sqlite3.Connection, exc: YouTubeAuthenticationError) -> None:
+    if isinstance(exc, YouTubeBotChallenge):
+        hold_youtube_queue(conn, "bot_challenge", str(exc))
+    else:
+        record_cookie_auth_status(conn, "youtube", cookie_auth_failure_status(str(exc)), str(exc))
 
 
 def clear_cookie_auth_status(conn: sqlite3.Connection, service: str) -> bool:
@@ -9076,6 +9148,8 @@ def cookie_auth_failure_status(message: str) -> str:
     if "missing" in normalized:
         return "missing"
     if "could not be read" in normalized:
+        return "error"
+    if "youtube request failed" in normalized:
         return "error"
     return "rejected"
 

@@ -955,6 +955,18 @@ class CoreHelperTests(unittest.TestCase):
         self.assertIn("ejs=available", diagnostics)
         self.assertIn("clients=web_safari", diagnostics)
 
+    def test_youtube_queue_hold_requires_an_access_signal(self) -> None:
+        challenge = "Sign in to confirm you're not a bot"
+        core.check_youtube_challenge_page(f'<p>{challenge}</p><script src="recaptcha.js"></script>')
+        player = {"playabilityStatus": {"status": "LOGIN_REQUIRED", "reason": challenge}}
+        with self.assertRaises(core.YouTubeBotChallenge):
+            core.check_youtube_challenge_page("var ytInitialPlayerResponse = " + json.dumps(player) + ";")
+        for message in ("Video is unavailable", "Sign in to confirm your age", "HTTP Error 429"):
+            self.assertIsNone(core.youtube_ytdlp_access_error(message, has_cookies=True))
+        self.assertIsNone(core.youtube_ytdlp_access_error(
+            "The provided YouTube account cookies are no longer valid.", has_cookies=False,
+        ))
+
     def test_youtube_ytdlp_probe_diagnostics_classify_bot_challenge(self) -> None:
         diagnostics = core.youtube_ytdlp_probe_diagnostics(
             ["ERROR: Sign in to confirm you're not a bot"],
