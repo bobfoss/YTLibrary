@@ -493,6 +493,10 @@ def playlist_detail_data(conn: sqlite3.Connection, playlist_id: str) -> dict[str
     return next((row for row in _playlist_rows(conn) if row.get("playlist_id") == playlist_id), None)
 
 
+def _channel_video_title_match(pattern: str) -> str:
+    return f"lower(COALESCE(v.title, '') || ' ' || COALESCE(v.video_id, '')) LIKE {pattern} ESCAPE '\\'"
+
+
 def _video_candidate_query(
     *,
     scope: str,
@@ -507,14 +511,11 @@ def _video_candidate_query(
     active_search_fields = {"titles", "descriptions"} if search_fields is None else set(search_fields)
     search_clauses = []
     if "titles" in active_search_fields:
-        title_haystack = (
-            "COALESCE(v.title, '') || ' ' || COALESCE(v.video_id, '')"
-            if scope == "channel"
-            else "COALESCE(v.title, '') || ' ' || COALESCE(ch.title, '') || ' ' || "
-            "COALESCE(v.video_id, '')"
-        )
         search_clauses.append(
-            f"lower({title_haystack}) LIKE :query ESCAPE '\\'"
+            _channel_video_title_match(":query")
+            if scope == "channel"
+            else "lower(COALESCE(v.title, '') || ' ' || COALESCE(ch.title, '') || ' ' || "
+            "COALESCE(v.video_id, '')) LIKE :query ESCAPE '\\'"
         )
     if "descriptions" in active_search_fields:
         search_clauses.append("lower(COALESCE(v.description, '')) LIKE :query ESCAPE '\\'")
@@ -2542,6 +2543,7 @@ def _omni_video_sql_data(
     candidate_limit: int,
     display_timezone: str,
     include_filtered_ids: bool = False,
+    video_channel_id: str = "",
 ) -> dict[str, Any]:
     _populate_omni_video_filter_table(
         conn,
@@ -2570,6 +2572,8 @@ def _omni_video_sql_data(
           )
         )
     """
+    if video_channel_id:
+        video_title_match = _channel_video_title_match(":pattern")
     video_description_match = "lower(v.description) LIKE :pattern ESCAPE '\\'"
     video_matches = []
     if query:
@@ -2577,12 +2581,27 @@ def _omni_video_sql_data(
             video_matches.append(video_title_match)
         if search_descriptions:
             video_matches.append(video_description_match)
-        if has_video_search_matches:
-            video_matches.append(video_search_match_sql)
         if has_annotation_search_matches:
             video_matches.append(annotation_search_match_sql)
     else:
         video_matches.append("1 = 1")
+    native_text_match = " OR ".join(f"({match})" for match in video_matches) or "0"
+    if has_video_search_matches:
+        video_matches.append(video_search_match_sql)
+    native_result_clause = " AND candidate.native_text_hit = 1" if video_channel_id else ""
+    channel_scope_clause = "AND v.channel_id = :video_channel_id" if video_channel_id else ""
+    stats_scope_clause = (
+        "AND video_id IN (SELECT video_id FROM videos WHERE channel_id = :video_channel_id)"
+        if video_channel_id else ""
+    )
+    sort_date = (
+        "COALESCE(NULLIF(metadata_upload_date, ''), updated_at, '')"
+        if video_channel_id
+        else """COALESCE(
+            NULLIF(omni_date_sort_at(latest_watch_at, :display_timezone), ''),
+            NULLIF(added_at, ''), NULLIF(metadata_upload_date, ''), updated_at, ''
+        )"""
+    )
     video_title_hit = (
         "1" if not query else (video_title_match if search_titles else "0")
     )
@@ -2599,6 +2618,7 @@ def _omni_video_sql_data(
             "included_filter_count": len(active_video_id_filters),
             "candidate_limit": max(1, int(candidate_limit)),
             "display_timezone": display_timezone or "UTC",
+            "video_channel_id": video_channel_id,
         }
     )
     conn.create_function(
@@ -2629,15 +2649,16 @@ def _omni_video_sql_data(
         """
     conn.execute("DROP TABLE IF EXISTS temp.omni_playlist_stats")
     conn.execute(
-        """
+        f"""
         CREATE TEMP TABLE omni_playlist_stats AS
         SELECT video_id,
                MIN(COALESCE(added_at, '')) AS added_at,
                COUNT(*) AS playlist_count
         FROM playlist_items
-        WHERE video_id IS NOT NULL
+        WHERE video_id IS NOT NULL {stats_scope_clause}
         GROUP BY video_id
-        """
+        """,
+        sql_params,
     )
     conn.execute(
         "CREATE UNIQUE INDEX temp.idx_omni_playlist_stats_id "
@@ -2666,8 +2687,10 @@ def _omni_video_sql_data(
                  0
                ) AS latest_youtube_ordinal
         FROM {history_table}
+        WHERE 1 {stats_scope_clause}
         GROUP BY video_id
-        """
+        """,
+        sql_params,
     )
     conn.execute(
         "CREATE UNIQUE INDEX temp.idx_omni_history_stats_id "
@@ -2692,12 +2715,14 @@ def _omni_video_sql_data(
                  v.ai_disclosure,
                  COALESCE(v.note, '') AS note,
                  CASE WHEN {video_title_hit} THEN 1 ELSE 0 END AS title_hit,
+                 CASE WHEN ({native_text_match}) THEN 1 ELSE 0 END AS native_text_hit,
                  CASE WHEN {video_search_match_sql} THEN 1 ELSE 0 END AS plugin_search_hit,
                  CASE WHEN {annotation_search_match_sql} THEN 1 ELSE 0 END AS annotation_search_hit
           FROM videos v
           {candidate_channel_join}
-          WHERE ({' OR '.join(f'({match})' for match in video_matches)})
+          WHERE ({' OR '.join(f'({match})' for match in video_matches) or '0'})
             AND ({video_source_clause})
+            {channel_scope_clause}
         ),
         enriched AS (
           SELECT candidate.*,
@@ -2715,6 +2740,7 @@ def _omni_video_sql_data(
           SELECT video_id,
                  source_order,
                  title_hit,
+                 native_text_hit,
                  plugin_search_hit,
                  annotation_search_hit,
                  {availability_sql} AS availability_category,
@@ -2768,15 +2794,10 @@ def _omni_video_sql_data(
                  CASE WHEN trim(note) <> '' THEN 'with_note' ELSE 'without_note' END
                    AS note_presence_category,
                  watch_count,
-                 latest_youtube_ordinal,
-                 CASE WHEN latest_watch_at = '' THEN 1 ELSE 0 END AS sort_date_fallback,
-                 COALESCE(
-                   NULLIF(omni_date_sort_at(latest_watch_at, :display_timezone), ''),
-                   NULLIF(added_at, ''),
-                   NULLIF(metadata_upload_date, ''),
-                   updated_at,
-                   ''
-                 ) AS sort_date,
+                 CASE WHEN :video_channel_id = '' THEN latest_youtube_ordinal ELSE 0 END AS latest_youtube_ordinal,
+                 CASE WHEN :video_channel_id = '' THEN latest_watch_at = ''
+                   ELSE ({sort_date}) = '' END AS sort_date_fallback,
+                 {sort_date} AS sort_date,
                  omni_casefold(title) AS sort_title
           FROM enriched
         )
@@ -2977,7 +2998,7 @@ def _omni_video_sql_data(
     filtered_total = int(
         conn.execute(
             f"SELECT COUNT(*) FROM temp.omni_video_candidates candidate "
-            f"WHERE {native_filter_clause} AND {plugin_match_clause}",
+            f"WHERE {native_filter_clause} AND {plugin_match_clause}{native_result_clause}",
             sql_params,
         ).fetchone()[0]
         or 0
@@ -3002,7 +3023,7 @@ def _omni_video_sql_data(
         f"""
         SELECT *
         FROM temp.omni_video_candidates candidate
-        WHERE {native_filter_clause} AND {plugin_match_clause}
+        WHERE {native_filter_clause} AND {plugin_match_clause}{native_result_clause}
         ORDER BY {order_by}
         LIMIT :candidate_limit
         """,
@@ -3022,7 +3043,7 @@ def _omni_video_sql_data(
             "kind": "video",
             "score": int(row["score"]),
             "matchedDescription": (
-                not title_hit and not plugin_search_hit and not annotation_search_hit
+                not title_hit and (video_channel_id or not plugin_search_hit) and not annotation_search_hit
             ),
             "item": item,
             "_title": row["sort_title"],
@@ -3032,11 +3053,11 @@ def _omni_video_sql_data(
             "_history_ordinal": int(row["latest_youtube_ordinal"] or 0),
             "_feed_ordinal": 0,
         }
-        result["pluginSearchMatch"] = plugin_search_hit
+        result["pluginSearchMatch"] = plugin_search_hit and not video_channel_id
         result["pluginSearchMatches"] = sorted(
             plugin_id
             for plugin_id, video_ids in active_video_search_match_memberships.items()
-            if item["video_id"] in video_ids
+            if not video_channel_id and item["video_id"] in video_ids
         )
         result["_native_pre_filtered"] = True
         result["_sql_video_candidate"] = True
@@ -3071,6 +3092,7 @@ def omni_search_data(
     playlist_id_filter: Collection[str] | None = None,
     channel_group_key: str = "",
     channel_id_filter: Collection[str] | None = None,
+    video_channel_id: str = "",
     video_source: str = "",
     channel_source: str = "",
     video_meta_filters: set[str] | None = None,
@@ -3112,6 +3134,13 @@ def omni_search_data(
     excluded_history_plugins: Collection[str] = (),
 ) -> dict[str, Any]:
     query = query.strip()
+    if video_channel_id:
+        result_kinds = {"video"}
+        video_search_match_ids = ()
+        video_search_match_memberships = None
+        plugin_result_descriptors = [
+            row for row in plugin_result_descriptors if not row.get("standalone")
+        ]
     video_bound_descriptors = [row for row in plugin_result_descriptors if not row.get("standalone")]
     if query and video_bound_descriptors:
         video_search_match_ids = set(video_search_match_ids) | {
@@ -3148,7 +3177,7 @@ def omni_search_data(
     active_search_fields = set(
         search_fields if search_fields is not None else OMNI_SEARCH_FIELDS
     ) & OMNI_SEARCH_FIELDS
-    default_sort = "relevance" if query else "newest"
+    default_sort = "relevance" if query and not video_channel_id else "newest"
     sort = sort if sort in OMNI_SEARCH_SORTS else default_sort
     if sort == "recently_subscribed" and active_result_kinds != {"channel"}:
         sort = default_sort
@@ -3727,15 +3756,17 @@ def omni_search_data(
             active_video_search_match_memberships=active_video_search_match_memberships,
             sort=sort,
             include_filtered_ids=bool(
-                video_bound_descriptors or provider_tracks or (represented_listens and plugin_result_descriptors)
+                video_channel_id or video_bound_descriptors or provider_tracks
+                or (represented_listens and plugin_result_descriptors)
             ),
+            video_channel_id=video_channel_id,
             # Reserve room for canonical candidates replaced by grouped provider cards.
             candidate_limit=offset + limit + len(provider_tracks),
             display_timezone=display_timezone,
         )
         results.extend(video_sql_data["results"])
 
-    if "video" in active_result_kinds and video_source == "":
+    if "video" in active_result_kinds and video_source == "" and not video_channel_id:
         library_video_ids = set(video_sql_data.get("video_ids") or ())
         projected_items: dict[str, dict[str, Any]] = {}
         for plugin_id, projections in active_video_projections.items():
@@ -4153,7 +4184,10 @@ def omni_search_data(
         "sort": sort,
         "limit": limit,
         "offset": offset,
-        "watchTimelineRange": _search_watch_timeline_range(conn, plugin_history_events or (), watch_zone),
+        "watchTimelineRange": (
+            None if video_channel_id else _search_watch_timeline_range(conn, plugin_history_events or (), watch_zone)
+        ),
+        **({"sourceVideoTotal": len(eligible_sql_video_ids)} if video_channel_id else {}),
         "total": total,
         "counts": counts,
         "metaCounts": meta_counts,

@@ -621,10 +621,10 @@ function browserVideoFacetResultPlugins() {
   ));
 }
 
-function browserServerSearchPlugins(query) {
+function browserServerSearchPlugins(query, channelScoped = false) {
   if (!query.trim() || !searchKindEnabled('videos')) return [];
   return browserVideoFilterPlugins().filter(plugin => (
-    plugin.search.serverResults === true
+    (plugin.search.serverResults === true || (channelScoped && plugin.search.channelResults === true))
     && browserVideoFacetState(plugin).present
     && (!browserSearchFieldDefinition(plugin) || browserPluginSearchFieldEnabled(plugin))
   ));
@@ -5249,6 +5249,51 @@ function appendPluginSearchWarnings(container, errors) {
   }
 }
 
+function videoSearchParams() {
+  const params = {
+    video_type: metaFilterParamValue(searchMetaVisibility.videoType),
+    video_broadcast_status: metaFilterParamValue(searchMetaVisibility.broadcastStatus),
+    video_ai_disclosure: metaFilterParamValue(searchMetaVisibility.aiDisclosure),
+    video_meta: metaFilterParamValue(searchMetaVisibility.videos, ['removed']),
+    video_reaction: metaFilterParamValue(searchMetaVisibility.reactions),
+    video_completion: metaFilterParamValue(searchMetaVisibility.completion),
+    video_completion_min_percent: String(partialCompletionMinimumPercent),
+    video_notes: metaFilterParamValue(searchMetaVisibility.videoNotes),
+  };
+  if (!allMetaFiltersEnabled(searchMetaVisibility.uploaderCategory)) {
+    params.video_uploader_category = metaFilterParamValue(searchMetaVisibility.uploaderCategory);
+  }
+  return params;
+}
+
+function appendVideoSearchFacetParams(params) {
+  for (const plugin of browserVideoFilterPlugins()) {
+    const { present, absent } = browserVideoFacetState(plugin);
+    params.append('video_facet_plugin', plugin.id);
+    if (present && !absent) params.append('video_filter_plugin', plugin.id);
+    if (absent && !present) params.append('video_exclude_filter_plugin', plugin.id);
+  }
+}
+
+function fetchChannelSearch(channelId, query, page = currentPage) {
+  if (!query) return fetchVideoCollection(channelScopedVideoCollectionOptions(channelId, page));
+  const params = new URLSearchParams({
+    ...videoSearchParams(),
+    video_channel_id: channelId,
+    q: query,
+    search_fields: searchFieldParamValue() || '__none__',
+    sort: 'newest',
+  });
+  appendVideoSearchFacetParams(params);
+  for (const plugin of browserServerSearchPlugins(query, true)) params.append('result_plugin', plugin.id);
+  for (const plugin of browserSearchPlugins()) appendPluginSearchFilterParams(params, plugin, true);
+  const size = pageSizeNumber();
+  const limit = Number.isFinite(size) ? size : 5000;
+  params.set('limit', String(limit));
+  params.set('offset', String((Math.max(1, Number(page) || 1) - 1) * limit));
+  return fetchViewData(`/api/search?${params}`);
+}
+
 async function fetchOmniSearch(query, page = currentPage) {
   const size = pageSizeNumber();
   const limit = Number.isFinite(size) ? size : 5000;
@@ -5295,15 +5340,8 @@ async function fetchOmniSearch(query, page = currentPage) {
     kinds: kindsValue,
     playlist_group_key: searchPlaylistGroupKey,
     channel_group_key: searchChannelGroupKey,
-    video_type: metaFilterParamValue(searchMetaVisibility.videoType),
-    video_broadcast_status: metaFilterParamValue(searchMetaVisibility.broadcastStatus),
-    video_ai_disclosure: metaFilterParamValue(searchMetaVisibility.aiDisclosure),
-    video_meta: metaFilterParamValue(searchMetaVisibility.videos, ['removed']),
-    video_reaction: metaFilterParamValue(searchMetaVisibility.reactions),
-    video_completion: metaFilterParamValue(searchMetaVisibility.completion),
-    video_completion_min_percent: String(partialCompletionMinimumPercent),
+    ...videoSearchParams(),
     video_playlist_membership: metaFilterParamValue(searchMetaVisibility.membership),
-    video_notes: metaFilterParamValue(searchMetaVisibility.videoNotes),
     clip_ownership: metaFilterParamValue(searchMetaVisibility.clipOwnership),
     clip_notes: metaFilterParamValue(searchMetaVisibility.clipNotes),
     channel_subscription: metaFilterParamValue(searchMetaVisibility.channelSubscription),
@@ -5315,12 +5353,6 @@ async function fetchOmniSearch(query, page = currentPage) {
     playlist_notes: metaFilterParamValue(searchMetaVisibility.playlistNotes),
     sort: searchResultsSort,
   });
-  if (!allMetaFiltersEnabled(searchMetaVisibility.uploaderCategory)) {
-    coreParams.set(
-      'video_uploader_category',
-      metaFilterParamValue(searchMetaVisibility.uploaderCategory),
-    );
-  }
   const pluginKey = browserSearchPlugins()
     .map(browserPluginStateKey)
     .filter(Boolean)
@@ -5371,15 +5403,7 @@ async function fetchOmniSearch(query, page = currentPage) {
   return cachedRequest(omniSearchCache, key, async () => {
     const pluginPayload = await fetchBrowserPluginSearches(query, limit, offset);
     const requestParams = new URLSearchParams(coreParams);
-    for (const plugin of browserVideoFilterPlugins()) {
-      const state = browserVideoFacetState(plugin);
-      requestParams.append('video_facet_plugin', plugin.id);
-      if (state.present && !state.absent) {
-        requestParams.append('video_filter_plugin', plugin.id);
-      } else if (state.absent && !state.present) {
-        requestParams.append('video_exclude_filter_plugin', plugin.id);
-      }
-    }
+    appendVideoSearchFacetParams(requestParams);
     for (const plugin of browserClipFilterPlugins()) {
       const state = browserClipFacetState(plugin);
       requestParams.append('clip_facet_plugin', plugin.id);
@@ -6847,14 +6871,10 @@ async function renderCurrentView() {
     viewContext.replaceChildren(...channelChrome);
     if (channelDetailSearchActive) {
       const layoutContext = 'channel-playlisted-videos';
-      meta.textContent = '';
-      grid.replaceChildren();
       empty.hidden = true;
       let payload;
       try {
-        payload = await fetchVideoCollection(
-          channelScopedVideoCollectionOptions(channelId),
-        );
+        payload = await fetchChannelSearch(channelId, query);
       } catch (error) {
         if (generation !== renderGeneration) return;
         stopSearchFilterProgress();
@@ -6865,8 +6885,7 @@ async function renderCurrentView() {
       }
       if (generation !== renderGeneration) return;
       stopSearchFilterProgress();
-      const rows = payload.results || [];
-      const searchResults = scopedVideoSearchResults(rows);
+      const searchResults = query ? (payload.results || []) : scopedVideoSearchResults(payload.results || []);
       const pluginErrors = [...(payload.pluginErrors || [])];
       const resultPresentations = await prepareBrowserSearchResultPresentations(
         searchResults,
@@ -6875,8 +6894,13 @@ async function renderCurrentView() {
         generation,
       );
       if (generation !== renderGeneration) return;
-      renderScopedVideoSearchFacets(payload);
-      const pageInfo = remotePayloadPageInfo(payload, rows.length);
+      if (query) {
+        renderSearchMetaFilters(payload);
+        setPresetLinkCount('videos', Number(payload.sourceVideoTotal || 0));
+      } else {
+        renderScopedVideoSearchFacets(payload);
+      }
+      const pageInfo = remotePayloadPageInfo(payload, searchResults.length);
       meta.innerHTML = cardLayoutHtml(cardLayoutFor(layoutContext), layoutContext);
       appendPluginSearchWarnings(meta, pluginErrors);
       renderPager(pageInfo);
@@ -6889,7 +6913,8 @@ async function renderCurrentView() {
       const decoration = decorateEntityCardBatch(
         [
           channelEntry,
-          ...rows.map((video, index) => entityCardEntry('video', video, cards[index])),
+          ...searchResults.flatMap((result, index) => result.kind === 'video'
+            ? [entityCardEntry('video', result.item, cards[index])] : []),
         ],
         'channel-search',
         cardLayoutFor(layoutContext),
@@ -6899,12 +6924,12 @@ async function renderCurrentView() {
       grid.replaceChildren(...cards);
       await decoration;
       if (generation !== renderGeneration) return;
-      empty.hidden = rows.length !== 0;
+      empty.hidden = searchResults.length !== 0;
       empty.textContent = payload.resultsIncomplete
-        ? 'No available matches. Some search sources are unavailable.' : 'No videos match this channel.';
+        ? 'No available matches. Some search sources are unavailable.' : 'No matches in this channel.';
       if (!payload.resultsIncomplete) scheduleAdjacentPagePrefetch(
         pageInfo,
-        page => fetchVideoCollection(channelScopedVideoCollectionOptions(channelId, page)),
+        page => fetchChannelSearch(channelId, query, page),
       );
     } else if (channelDetailTab === 'history') {
       const layoutContext = 'channel-history';

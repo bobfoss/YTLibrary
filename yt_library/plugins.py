@@ -2099,13 +2099,19 @@ class PluginManager:
 
     def search_result_descriptors(
         self, plugin_id: str, query: str, *, filters: Mapping[str, bool] | None = None,
+        video_ids: frozenset[str] | None = None,
     ) -> list[dict[str, Any]]:
-        if not query.strip():
+        if not query.strip() or (video_ids is not None and not video_ids):
             return []
-        payload = self._search_card_handler(plugin_id, "search_result_descriptors")(
-            query, **self._search_filter_kwargs(plugin_id, filters),
-        )
-        return self._normalize_search_descriptors(plugin_id, payload)
+        instance = self._search_instance(plugin_id)
+        kwargs = self._search_filter_kwargs(plugin_id, filters)
+        scoped = getattr(instance, "scoped_search_result_descriptors", None)
+        if video_ids is not None and callable(scoped):
+            payload = scoped(query, video_ids=video_ids, **kwargs)
+        else:
+            payload = self._search_card_handler(plugin_id, "search_result_descriptors")(query, **kwargs)
+        results = self._normalize_search_descriptors(plugin_id, payload, allow_date_only=video_ids is not None)
+        return results if video_ids is None else [row for row in results if row["video_id"] in video_ids]
 
     def standalone_search_result_descriptors(
         self, plugin_id: str, query: str, *, filters: Mapping[str, bool] | None = None,
@@ -2127,6 +2133,7 @@ class PluginManager:
     @staticmethod
     def _normalize_search_descriptors(
         plugin_id: str, payload: Iterable[Mapping[str, Any]], *, standalone: bool = False,
+        allow_date_only: bool = False,
     ) -> list[dict[str, Any]]:
         results = []
         seen = set()
@@ -2147,9 +2154,10 @@ class PluginManager:
                 value = raw.get(key)
                 if value:
                     parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-                    if parsed.tzinfo is None:
+                    if parsed.tzinfo is not None:
+                        value = parsed.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+                    elif not (allow_date_only and str(value) == parsed.date().isoformat()):
                         raise ValueError("Plugin search dates must include a timezone")
-                    value = parsed.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
                 dates[key] = value or ""
             likes = raw.get("like_count")
             if likes is not None and (type(likes) is not int or likes < 0):

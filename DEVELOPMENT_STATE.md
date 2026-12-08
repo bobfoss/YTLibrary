@@ -130,7 +130,10 @@ facts, transient PIDs, or other runtime-only data here.
   timed listens using sorting anchors, without assigning times to date-only rows.
   Saved exact Music listens remain in History after cookie expiry. Feed-only
   observations without exact dates sort last and stay outside the daily heatmap.
-- Playlist and channel detail searches reuse the scoped native search model.
+- Nonblank channel searches use mixed-result search scoped to channel-owned
+  videos. Native text produces video cards, while transcript, comment, and
+  replay hits produce provider cards. Core merges them before pagination.
+  Playlist detail search and blank channel browsing retain the scoped video model.
   An empty channel query still represents that channel's video universe,
   including its title, filters, and complete scoped counts.
 - SQLite owns filtering, stable facet counts, sorting, totals, and pagination.

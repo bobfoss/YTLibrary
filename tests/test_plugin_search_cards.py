@@ -62,6 +62,33 @@ class UnifiedSearchCardTests(unittest.TestCase):
         self.assertEqual(filtered["counts"]["plugins"], {"example": 1})
         self.assertEqual({row["item"]["video_id"] for row in filtered["results"]}, {"ABCDEFGHIJK"})
 
+    def test_channel_search_keeps_plugin_only_matches_separate_and_scoped(self):
+        self.conn.execute("INSERT INTO channels(channel_id, title) VALUES ('UCtarget', 'Needle channel')")
+        self.conn.execute("UPDATE videos SET channel_id='UCtarget', upload_date='2024-01-01'")
+        self.conn.execute("UPDATE videos SET title='Transcript only' WHERE video_id='abcdefghijk'")
+        core.upsert_video(self.conn, "xXxXxXxXxXx", title="Needle elsewhere", channel_id="UCother")
+        self.descriptors.extend([
+            dict(self.descriptors[0], id="elsewhere", video_id="xXxXxXxXxXx"),
+            dict(self.descriptors[0], id="independent", standalone=True),
+        ])
+        pages = [self.search(video_channel_id="UCtarget", limit=1, offset=offset) for offset in range(3)]
+        self.assertEqual([page["total"] for page in pages], [3, 3, 3])
+        self.assertEqual([page["sourceVideoTotal"] for page in pages], [2, 2, 2])
+        self.assertEqual(
+            [(row["kind"], row.get("id") or row["item"]["video_id"]) for page in pages for row in page["results"]],
+            [("plugin", "late"), ("plugin", "early"), ("video", "ABCDEFGHIJK")],
+        )
+        self.assertEqual(pages[0]["counts"]["videos"], 1)
+        only_cards = self.search(video_channel_id="UCtarget", search_fields=set())
+        self.assertEqual(only_cards["total"], 2)
+        restricted = self.search(video_channel_id="UCtarget", video_id_exclusion_filters=[{"abcdefghijk"}])
+        self.assertEqual(restricted["total"], 2)
+        self.assertEqual(restricted["sourceVideoTotal"], 1)
+        native_only = omni_search_data(self.conn, "needle", video_channel_id="UCtarget")
+        self.assertEqual([row["item"]["video_id"] for row in native_only["results"]], ["ABCDEFGHIJK"])
+        by_channel_name = omni_search_data(self.conn, "needle channel", video_channel_id="UCtarget")
+        self.assertEqual(by_channel_name["results"], [])
+
     def test_standalone_cards_interleave_on_blank_search_across_pages(self):
         descriptors = [
             dict(self.descriptors[0], id="first", video_id="", standalone=True,
@@ -130,6 +157,22 @@ class PluginSearchBoundaryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.manager.hydrate_search_results("example", ["one"], "match")
 
+    def test_scoped_descriptors_can_narrow_lookup_and_validate_channel_membership(self):
+        self.plugin.scoped_search_result_descriptors.return_value = [
+            dict(self.descriptor, newest_at="2026-01-01"),
+            dict(self.descriptor, id="outside", video_id="zyxwvutsrqp"),
+        ]
+        scope = frozenset({self.descriptor["video_id"]})
+        rows = self.manager.search_result_descriptors("example", "match", video_ids=scope)
+        self.assertEqual([(row["id"], row["newest_at"]) for row in rows], [("one", "2026-01-01")])
+        self.plugin.scoped_search_result_descriptors.assert_called_once_with("match", video_ids=scope)
+        self.plugin.search_result_descriptors.assert_not_called()
+        self.plugin.scoped_search_result_descriptors = None
+        self.plugin.search_result_descriptors.return_value = [
+            self.descriptor, dict(self.descriptor, id="outside", video_id="zyxwvutsrqp"),
+        ]
+        self.assertEqual(len(self.manager.search_result_descriptors("example", "match", video_ids=scope)), 1)
+
     def test_server_requests_only_selected_plugins_and_hydrates_only_the_page(self):
         manager = Mock()
         manager.search_result_descriptors.return_value = [self.descriptor]
@@ -180,6 +223,18 @@ class PluginSearchBoundaryTests(unittest.TestCase):
         server.hydrate_plugin_search_cards(manager, page, "match", [])
         self.assertNotIn("error", page["results"][0])
         self.assertEqual(page["results"][1]["error"], "unavailable")
+
+    def test_channel_card_hydration_rejects_a_changed_source(self):
+        manager = Mock()
+        manager.hydrate_search_results.return_value = {"one": {"video_id": "zyxwvutsrqp"}}
+        page = {
+            "sourceVideoTotal": 1,
+            "results": [{"kind": "plugin", "pluginId": "example", "id": "one", "item": {"video_id": "abcdefghijk"}}],
+        }
+        server.hydrate_plugin_search_cards(manager, page, "match", [])
+        self.assertTrue(page["resultsIncomplete"])
+        self.assertIn("changed source", page["results"][0]["error"])
+        self.assertEqual(page["results"][0]["item"]["video_id"], "abcdefghijk")
 
     def test_optional_filters_reach_matching_and_hydration_without_breaking_legacy_plugins(self):
         self.plugin.search_filter_keys = {"first", "second"}

@@ -36,7 +36,8 @@ function setup(fetch) {
     'omniBroadcastStatusCountsCache', 'omniAiDisclosureCountsCache', 'omniVideoPluginFacetCountsCache',
     'omniClipPluginFacetCountsCache', 'omniReactionCountsCache', 'omniCompletionCountsCache',
     'omniPlaylistMembershipCountsCache', 'omniUploaderCategoryCountsCache']) context[name] = new Map();
-  return load(context, 'trimRequestCache', 'cachedRequest', 'fetchOmniSearch');
+  return load(context, 'trimRequestCache', 'cachedRequest', 'videoSearchParams',
+    'appendVideoSearchFacetParams', 'fetchOmniSearch');
 }
 
 test('partial search is explicit and is not cached as a complete result or facet snapshot', async () => {

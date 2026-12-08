@@ -295,9 +295,10 @@ test('browser plugins are loaded through a generic registration contract', () =>
   assert.match(indexSource, /browserVideoFacetState/);
   assert.match(indexSource, /facetSelections\.push\([\s\S]*browserVideoFilterPlugins/);
   assert.match(indexSource, /restoreEmptySearchKindFacets[\s\S]*Object\.assign\(state, \{ present: true, absent: true \}\)/);
-  assert.match(indexSource, /requestParams\.append\('video_facet_plugin', plugin\.id\)/);
-  assert.match(indexSource, /requestParams\.append\('video_filter_plugin', plugin\.id\)/);
-  assert.match(indexSource, /requestParams\.append\('video_exclude_filter_plugin', plugin\.id\)/);
+  assert.match(indexSource, /appendVideoSearchFacetParams\(requestParams\)/);
+  assert.match(indexSource, /params\.append\('video_facet_plugin', plugin\.id\)/);
+  assert.match(indexSource, /params\.append\('video_filter_plugin', plugin\.id\)/);
+  assert.match(indexSource, /params\.append\('video_exclude_filter_plugin', plugin\.id\)/);
   assert.match(indexSource, /plugin\?\.search\?\.searchField/);
   assert.match(indexSource, /label\.dataset\.browserPluginSearchField = plugin\.id/);
   assert.match(indexSource, /requestParams\.append\('video_search_plugin', plugin\.id\)/);

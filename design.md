@@ -1007,13 +1007,17 @@ Plugins perform all I/O in `prepare`, create a distinct summary element per
 result, and use the host highlighting helpers for marked snippets. There is no
 imperative native-card decoration hook.
 
-The same presentation contract applies to native-video results returned by
-scoped playlist and channel searches. Those collection responses preserve
-`pluginSearchMatches`, and the browser invokes the generic preparation and
-rendering path so a plugin match has the same label, summary, highlighting, and
-failure containment as it does in unscoped omni-search. A plugin search field
-whose applicable kind is `videos` is visible before typing on channel detail
-because that detail search box targets the channel's videos.
+Scoped playlist searches preserve `pluginSearchMatches` and reuse native-card
+presentations. Nonblank channel searches instead request mixed results from
+`/api/search` with `video_channel_id`. Core checks the source video's channel
+and active filters, then merges and paginates matching video and provider
+cards. A video card requires its own title, description, tag, or note match.
+Providers can reuse their unified search methods or implement
+`scoped_search_result_descriptors(query, *, video_ids)` to narrow the lookup
+before reading their catalog. The host passes the same declared filter
+options and hydrates via the existing method. Scoped descriptors may carry
+date-only ISO dates. Browser providers may declare `search.channelResults`
+to opt into channel cards while keeping their existing Home presentation.
 
 The second pattern is a separate result type. Use it only when results are not
 best represented as canonical host entities. Omit both `videoFacet` and

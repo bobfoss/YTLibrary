@@ -265,11 +265,12 @@ def plugin_search_filter_kwargs(params: dict[str, list[str]], plugin_id: str) ->
 def plugin_search_card_query_data(
     manager: PluginManager, params: dict[str, list[str]], query: str,
     *, unavailable_plugins: Iterable[str] = (),
+    video_ids: frozenset[str] | None = None,
 ) -> dict[str, Any]:
     descriptors = []
     errors = []
     filter_counts = {}
-    standalone_plugins = dict.fromkeys(params.get("standalone_result_plugin", []))
+    standalone_plugins = dict.fromkeys(params.get("standalone_result_plugin", [])) if video_ids is None else {}
     for plugin_id in standalone_plugins:
         try:
             rows, counts = manager.standalone_search_result_descriptors(
@@ -286,9 +287,10 @@ def plugin_search_card_query_data(
             if plugin_id in unavailable_plugins or plugin_id in standalone_plugins:
                 continue
             try:
-                descriptors.extend(manager.search_result_descriptors(
-                    plugin_id, query, **plugin_search_filter_kwargs(params, plugin_id),
-                ))
+                options = plugin_search_filter_kwargs(params, plugin_id)
+                if video_ids is not None:
+                    options["video_ids"] = video_ids
+                descriptors.extend(manager.search_result_descriptors(plugin_id, query, **options))
             except DisabledSearchPluginError:
                 continue
             except Exception as exc:
@@ -313,8 +315,14 @@ def hydrate_plugin_search_cards(
             for result in results:
                 if result["id"] not in items:
                     raise ValueError("A matching result is no longer available; refresh search")
+                item = items[result["id"]]
+                if "sourceVideoTotal" in data:
+                    video_id = result["item"]["video_id"]
+                    if item.get("video_id", video_id) != video_id:
+                        raise ValueError("The matching result changed source videos; refresh search")
+                    item = {**item, "video_id": video_id}
                 play_count = result.get("item", {}).get("play_count")
-                result["item"] = items[result["id"]]
+                result["item"] = item
                 if play_count is not None:
                     result["item"]["play_count"] = play_count
         except Exception as exc:
@@ -1656,13 +1664,24 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
         if parsed.path == "/api/search":
             params = urllib.parse.parse_qs(parsed.query)
             query = (params.get("q") or [""])[0]
+            video_channel_id = (params.get("video_channel_id") or [""])[0].strip()
+            scoped_video_ids = None
+            if video_channel_id:
+                params["video_search_plugin"] = ["__none__"]
+                scoped_video_ids = frozenset()
             playlist_group_key = (params.get("playlist_group_key") or [""])[0]
             channel_group_key = (params.get("channel_group_key") or [""])[0]
             known_playlist_ids: frozenset[str] | None = None
             known_channel_ids: frozenset[str] | None = None
-            if playlist_group_key or channel_group_key:
+            if playlist_group_key or channel_group_key or (video_channel_id and params.get("result_plugin") and query.strip()):
                 conn = connect(self.db_path)
                 try:
+                    if video_channel_id:
+                        scoped_video_ids = frozenset(
+                            row[0] for row in conn.execute(
+                                "SELECT video_id FROM videos WHERE channel_id = ?", (video_channel_id,),
+                            )
+                        )
                     if playlist_group_key:
                         known_playlist_ids = frozenset(
                             str(row[0])
@@ -1702,7 +1721,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
                     self.plugin_manager,
                     params,
                     query,
-                    include_projections=True,
+                    include_projections=not video_channel_id,
                     isolate_errors=True,
                 )
             except (LookupError, RuntimeError, TypeError, ValueError) as exc:
@@ -1714,6 +1733,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             search_cards = plugin_search_card_query_data(
                 self.plugin_manager, params, query,
                 unavailable_plugins={error["id"] for error in plugin_data["errors"]},
+                video_ids=scoped_video_ids,
             )
             search_cards["errors"].extend(plugin_data["errors"])
             try:
@@ -1731,7 +1751,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
                         self.plugin_manager,
                         params,
                         query,
-                        library_clip_descriptors(conn),
+                        library_clip_descriptors(conn) if not video_channel_id else (),
                     )
                 except (LookupError, RuntimeError, TypeError, ValueError) as exc:
                     self.send_json(
@@ -1743,7 +1763,9 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
                     conn,
                     query,
                     plugin_result_descriptors=search_cards["descriptors"],
-                    plugin_history_events=self.plugin_manager.history_occurrences()["events"],
+                    plugin_history_events=(
+                        self.plugin_manager.history_occurrences()["events"] if not video_channel_id else None
+                    ),
                     excluded_history_plugins=params.get("exclude_history_plugin", []),
                     search_fields=search_fields,
                     result_kinds=query_set_param(params, "kinds"),
@@ -1751,6 +1773,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
                     playlist_id_filter=playlist_id_filter,
                     channel_group_key=channel_group_key,
                     channel_id_filter=channel_id_filter,
+                    video_channel_id=video_channel_id,
                     video_source=(params.get("video_source") or [""])[0],
                     channel_source=(params.get("channel_source") or [""])[0],
                     video_meta_filters=query_set_param(params, "video_meta"),
