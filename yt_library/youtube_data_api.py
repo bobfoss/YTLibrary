@@ -12,6 +12,8 @@ from datetime import timezone
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
+from .request_pacing import check_http_rate_limit
+
 
 YOUTUBE_READONLY_SCOPE = "https://www.googleapis.com/auth/youtube.readonly"
 
@@ -157,15 +159,21 @@ def _load_credentials(client_secrets_path: Path, token_path: Path, proxy_url: st
             f"Could not load the YouTube OAuth token: {exc}"
         ) from exc
     if credentials.expired and credentials.refresh_token:
+        class RefreshRequest(Request):
+            def __call__(self, *args: Any, **kwargs: Any) -> Any:
+                response = super().__call__(*args, **kwargs)
+                check_http_rate_limit(response.status, "Google OAuth")
+                return response
+
         try:
             if proxy_url:
                 import requests
                 with requests.Session() as session:
                     session.trust_env = False
                     session.proxies.update({"http": proxy_url, "https": proxy_url})
-                    credentials.refresh(Request(session=session))
+                    credentials.refresh(RefreshRequest(session=session))
             else:
-                credentials.refresh(Request())
+                credentials.refresh(RefreshRequest())
         except Exception as exc:
             raise YouTubeDataApiAuthenticationError(
                 f"Could not refresh the YouTube OAuth token: {exc}"
@@ -276,6 +284,7 @@ def _response_pages(
         try:
             response = request_factory(page_token).execute()
         except Exception as exc:
+            check_http_rate_limit(getattr(getattr(exc, "resp", None), "status", None), "YouTube Data API")
             raise YouTubeDataApiError(f"YouTube Data API request failed: {exc}") from exc
         if not isinstance(response, dict):
             raise YouTubeDataApiError("YouTube Data API returned an unexpected response")

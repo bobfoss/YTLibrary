@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator
 
 from .network import socks5_proxy_handlers
+from .request_pacing import open_with_request_pacing
 
 
 MY_ACTIVITY_YOUTUBE_URL = "https://myactivity.google.com/product/youtube?hl=en"
@@ -620,7 +621,7 @@ def _fetch_my_activity_page(opener: Any, *, timeout: float) -> str:
         headers=_request_headers(),
     )
     try:
-        with opener.open(request, timeout=timeout) as response:
+        with open_with_request_pacing(opener, request, timeout=timeout) as response:
             final_url = response.geturl()
             page_bytes = response.read()
             charset = response.headers.get_content_charset() or "utf-8"
@@ -685,7 +686,7 @@ def _fetch_my_activity_continuation(
 ) -> MyActivityPage:
     request = _continuation_request(session, continuation_token)
     try:
-        with opener.open(request, timeout=timeout) as response:
+        with open_with_request_pacing(opener, request, timeout=timeout) as response:
             response_bytes = response.read()
             charset = response.headers.get_content_charset() or "utf-8"
     except urllib.error.HTTPError as exc:

@@ -59,6 +59,8 @@ from .database import (
 from .history import history_match_type_for_identity, history_source_type_for_identity
 from .broadcasts import broadcast_recheck_due, effective_broadcast_status, effective_broadcast_status_sql
 from .request_pacing import (
+    QueueRateLimitStop,
+    check_ytdlp_rate_limit,
     RequestPacer as RequestPacer,
     configure_request_pacing as configure_request_pacing,
     is_archivarix_request_url as is_archivarix_request_url,
@@ -1261,6 +1263,7 @@ def youtube_bot_challenge_message(message: str) -> bool:
 
 
 def youtube_ytdlp_access_error(message: str, *, has_cookies: bool) -> YouTubeAuthenticationError | None:
+    check_ytdlp_rate_limit(message)
     if has_cookies and "the provided youtube account cookies are no longer valid" in message.casefold():
         return YouTubeAuthenticationError("yt-dlp reports that YouTube rejected the supplied account cookies.")
     if youtube_bot_challenge_message(message):
@@ -8995,6 +8998,7 @@ def _admin_runtime_status_from_connection(
         "workerQueueCount": queue_count,
         "cookieAuthStatuses": cookie_auth_statuses(conn),
         "youtubeBlock": external_service_block(conn, "youtube"),
+        "rateLimitBlock": external_service_block(conn, "rate_limit"),
         "archivarixBlock": external_service_block(conn, "archivarix"),
         "proxyBlock": external_service_block(conn, "proxy"),
     }
@@ -9108,15 +9112,19 @@ def record_cookie_auth_status(
             ),
         )
     if service == "youtube" and status in {"expired", "rejected"}:
-        hold_youtube_queue(conn, f"cookies_{status}", f"YouTube account cookies were {status}.")
+        hold_worker_queue(conn, "youtube", f"cookies_{status}", f"YouTube account cookies were {status}.")
 
 
-def hold_youtube_queue(conn: sqlite3.Connection, reason_code: str, reason: str) -> None:
+def record_queue_rate_limit(conn: sqlite3.Connection, exc: QueueRateLimitStop) -> None:
+    hold_worker_queue(conn, "rate_limit", "http_429", str(exc))
+
+
+def hold_worker_queue(conn: sqlite3.Connection, service: str, reason_code: str, reason: str) -> None:
     message = f"{reason} Queue stopped. Use Start queue to retry."
     inserted = conn.execute(
         "INSERT INTO external_service_blocks(service, reason_code, message, blocked_at) "
-        "VALUES ('youtube', ?, ?, ?) ON CONFLICT(service) DO NOTHING",
-        (reason_code, message, utc_now()),
+        "VALUES (?, ?, ?, ?) ON CONFLICT(service) DO NOTHING",
+        (service, reason_code, message, utc_now()),
     ).rowcount
     if inserted:
         log_worker_queue_event(conn, "warn", message)
@@ -9124,7 +9132,7 @@ def hold_youtube_queue(conn: sqlite3.Connection, reason_code: str, reason: str) 
 
 def record_youtube_access_failure(conn: sqlite3.Connection, exc: YouTubeAuthenticationError) -> None:
     if isinstance(exc, YouTubeBotChallenge):
-        hold_youtube_queue(conn, "bot_challenge", str(exc))
+        hold_worker_queue(conn, "youtube", "bot_challenge", str(exc))
     else:
         record_cookie_auth_status(conn, "youtube", cookie_auth_failure_status(str(exc)), str(exc))
 

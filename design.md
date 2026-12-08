@@ -1735,7 +1735,8 @@ rollbacks to the surrounding worker transaction. Fetching, queue disposition,
 logs, retry policy, and error classification remain owned by each worker.
 
 - Metadata tasks fetch channel pages directly when keyed by channel and watch pages directly when keyed by video. They never use YouTube's search interface as a metadata fallback.
-- A YouTube account cookie rejection, expiry, or explicit bot challenge places the entire worker queue on hold. The host records cookie rejections from its yt-dlp service and keeps the last successful check time. A bot challenge alone leaves the cookie verdict intact. Interrupted work stays queued. The hold survives scheduled updates and service restarts until the operator chooses **Start queue** in Admin (`POST /api/admin/queue/start?resume_youtube=1`).
+- An HTTP 429 during queued work pauses the entire queue until **Start queue**. The rate-limit hold is independent of cookie validity and survives service restarts. The interrupted job remains available for retry.
+- A YouTube account cookie rejection, expiry, or explicit bot challenge places the entire worker queue on hold. The host records cookie rejections from its yt-dlp service and keeps the last successful check time. A bot challenge alone leaves the cookie verdict intact. Interrupted work stays queued. The hold survives scheduled updates and service restarts until the operator chooses **Start queue** in Admin (`POST /api/admin/queue/start?resume_holds=1`).
 - Playlist tasks scan playlists with yt-dlp first and fall back to the web
   parser when needed. They record reported, exposed, and unavailable counts
   without replacing a fuller scan with a short result, and compare successful

@@ -3,13 +3,48 @@
 from __future__ import annotations
 
 import random
+import re
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any
 
 from .config import configured_dispatch_mode, configured_request_delay_range
+
+
+class QueueRateLimitStop(BaseException):
+    """Cancel queued work through extractor retries and optional metadata fallbacks."""
+
+
+_stop_on_429 = ContextVar("stop_on_http_429", default=False)
+
+
+@contextmanager
+def stop_on_http_429() -> Iterator[None]:
+    token = _stop_on_429.set(True)
+    try:
+        yield
+    finally:
+        _stop_on_429.reset(token)
+
+
+def check_http_rate_limit(status: int | None, source: str, close: Callable[[], None] | None = None) -> None:
+    if status == 429 and _stop_on_429.get():
+        try:
+            if close is not None:
+                close()
+        finally:
+            raise QueueRateLimitStop(f"{source} returned HTTP 429 (Too Many Requests).")
+
+
+def check_ytdlp_rate_limit(message: str) -> None:
+    if re.search(r"\bHTTP(?:/\d+(?:\.\d+)?| Error| status(?: code)?)?[: ]+429\b", message, re.IGNORECASE):
+        check_http_rate_limit(429, "yt-dlp")
 
 
 class RequestPacer:
@@ -100,7 +135,14 @@ def open_with_request_pacing(
         request.full_url
     ):
         _request_pacer.wait()
-    return opener.open(request, timeout=timeout)
+    source = urllib.parse.urlsplit(request.full_url).hostname or "Remote server"
+    try:
+        response = opener.open(request, timeout=timeout)
+    except urllib.error.HTTPError as exc:
+        check_http_rate_limit(exc.code, source, exc.close)
+        raise
+    check_http_rate_limit(getattr(response, "status", None), source, getattr(response, "close", None))
+    return response
 
 
 def request_paced_youtube_dl(
@@ -110,6 +152,13 @@ def request_paced_youtube_dl(
     class RequestPacedYoutubeDL(yt_dlp_module.YoutubeDL):
         def urlopen(self, req: Any) -> Any:
             pace_outbound_request()
-            return super().urlopen(req)
+            try:
+                response = super().urlopen(req)
+            except Exception as exc:
+                check_http_rate_limit(getattr(exc, "status", None), "yt-dlp", getattr(exc, "close", None))
+                raise
+            # Some extractors request the HTTP error response as ordinary data.
+            check_http_rate_limit(getattr(response, "status", None), "yt-dlp", getattr(response, "close", None))
+            return response
 
     return RequestPacedYoutubeDL(options)

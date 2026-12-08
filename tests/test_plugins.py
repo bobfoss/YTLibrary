@@ -1009,6 +1009,8 @@ class PluginManagerTests(unittest.TestCase):
                 raise AssertionError("Extraction continued after an access failure")
 
         cases = (
+            ("error", "ERROR: Unable to download video subtitles for 'en': HTTP Error 429: Too Many Requests", "http_429"),
+            ("exception", "HTTP Error 429: Too Many Requests", "http_429"),
             ("warning", "The provided YouTube account cookies are no longer valid.", "cookies_rejected"),
             ("error", "Sign in to confirm you’re not a bot.", "bot_challenge"),
             ("exception", "Sign in to confirm you're not a bot.", "bot_challenge"),
@@ -1057,18 +1059,19 @@ class PluginManagerTests(unittest.TestCase):
                     self.assertEqual(core.worker_queue_count(conn), 2)
                     run = conn.execute("SELECT status, outcome FROM plugin_worker_runs").fetchone()
                     self.assertEqual(tuple(run), ("interrupted", "cancelled"))
-                    self.assertEqual(core.external_service_block(conn, "youtube")["reason_code"], reason)
+                    self.assertEqual(core.external_service_block(conn, "rate_limit" if reason == "http_429" else "youtube")["reason_code"], reason)
                     cookie = core.cookie_auth_statuses(conn)["youtube"]
                     self.assertEqual(cookie["status"], "rejected" if reason == "cookies_rejected" else "valid")
                     self.assertEqual(cookie["last_valid_at"], "2026-01-01T00:00:00Z")
-                    if reason == "bot_challenge":
+                    if reason != "cookies_rejected":
                         self.assertEqual(cookie["checked_at"], cookie["last_valid_at"])
                     self.assertTrue(WorkerQueueDispatcher().start(db_path, cookies, root)["blocked"])
                     with conn:
                         conn.execute("DELETE FROM worker_queue")
-                    self.assertTrue(dispatcher.start(db_path, cookies, root, config, resume_youtube=True)["started"])
+                    self.assertTrue(dispatcher.start(db_path, cookies, root, config, resume_holds=True)["started"])
                     dispatcher._thread.join(5)
                     self.assertFalse(core.external_service_block(conn, "youtube")["blocked"])
+                    self.assertFalse(core.external_service_block(conn, "rate_limit")["blocked"])
                 finally:
                     conn.close()
 

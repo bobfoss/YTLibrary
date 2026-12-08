@@ -27,11 +27,11 @@ from pathlib import Path
 from typing import Any, Iterable, NoReturn
 
 from .database import connect
-from .core import YouTubeAuthenticationError, check_youtube_challenge_page, record_youtube_access_failure
+from .core import YouTubeAuthenticationError, check_youtube_challenge_page, record_queue_rate_limit, record_youtube_access_failure
 from .broadcasts import effective_broadcast_status_sql
 from .history_projection import provider_history_event_id
 from .network import socks5_proxy_handlers, ytdlp_proxy_options
-from .request_pacing import request_paced_youtube_dl
+from .request_pacing import QueueRateLimitStop, request_paced_youtube_dl, stop_on_http_429
 from .time_utils import utc_now
 from .worker_runs import WorkerRunRecorder
 
@@ -275,7 +275,7 @@ def _worker_youtube_session() -> Iterator[None]:
     except YouTubeAuthenticationError as exc:
         runtime = _youtube_worker.get()
         if runtime is not None:
-            runtime._interrupt_youtube_access(exc)
+            runtime._interrupt_access_failure(exc)
         raise
 
 
@@ -569,11 +569,14 @@ class PluginWorkerRuntime:
         finally:
             conn.close()
 
-    def _interrupt_youtube_access(self, failure: YouTubeAuthenticationError) -> NoReturn:
+    def _interrupt_access_failure(self, failure: YouTubeAuthenticationError | QueueRateLimitStop) -> NoReturn:
         conn = connect(self._db_path)
         try:
             with conn:
-                record_youtube_access_failure(conn, failure)
+                if isinstance(failure, QueueRateLimitStop):
+                    record_queue_rate_limit(conn, failure)
+                else:
+                    record_youtube_access_failure(conn, failure)
         finally:
             conn.close()
         self._stop_event.set()
@@ -618,7 +621,7 @@ class PluginWorkerRuntime:
         def check_access(message: str) -> None:
             failure = youtube_ytdlp_access_error(message, has_cookies=working_cookie_file is not None)
             if failure:
-                self._interrupt_youtube_access(failure)
+                self._interrupt_access_failure(failure)
 
         class PluginYtdlpLogger:
             def debug(self, message: str) -> None:
@@ -1908,13 +1911,14 @@ class PluginManager:
         token = _youtube_worker.set(runtime)
         try:
             runtime._manager = self
-            return _normalize_worker_result(
-                record.instance.run_worker(worker_id, dict(task), runtime)
-            )
+            with stop_on_http_429():
+                return _normalize_worker_result(
+                    record.instance.run_worker(worker_id, dict(task), runtime)
+                )
         except PluginWorkerStopped:
             raise
-        except YouTubeAuthenticationError as exc:
-            runtime._interrupt_youtube_access(exc)
+        except (YouTubeAuthenticationError, QueueRateLimitStop) as exc:
+            runtime._interrupt_access_failure(exc)
         except Exception as exc:
             if runtime.stop_requested():
                 raise PluginWorkerStopped("Interrupted during plugin work") from exc

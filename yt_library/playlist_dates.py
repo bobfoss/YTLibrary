@@ -10,7 +10,7 @@ import sqlite3
 from typing import Any, Callable
 
 from .config import config_path, configured_proxy
-from .request_pacing import pace_outbound_request
+from .request_pacing import QueueRateLimitStop, pace_outbound_request
 from .time_utils import utc_now
 from .youtube_data_api import build_youtube_data_service, playlist_item_set_video_id, _response_pages
 from .network import ProxyUnavailableError, proxy_unavailable_error
@@ -240,10 +240,10 @@ def collect_playlist_dates(
                 count = apply_added_dates(conn, playlist_id, evidence)
                 log_playlist_scan_event(conn, run_id, "info", f"Playlist date/occurrence evidence: {count} memberships enriched from {source}; existing dates and membership preserved", playlist_id)
             saved += count
-        except (DateCollectionStopped, YouTubeAuthenticationError) as exc:
+        except (DateCollectionStopped, YouTubeAuthenticationError, QueueRateLimitStop) as exc:
             with conn:
                 conn.execute(f"UPDATE playlist_scans SET {column}=NULL, date_checked_at=? WHERE playlist_id=?", (previous_checked_at, playlist_id))
-            if isinstance(exc, YouTubeAuthenticationError):
+            if not isinstance(exc, DateCollectionStopped):
                 raise
             break
         except ProxyUnavailableError:

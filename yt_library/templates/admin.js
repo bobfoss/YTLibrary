@@ -63,6 +63,8 @@ const fields = {
   workerQueuePanel: document.getElementById('workerQueuePanel'),
   retryProxy: document.getElementById('retryProxy'),
   proxyBlock: document.getElementById('proxyBlock'),
+  rateLimitBlock: document.getElementById('rateLimitBlock'),
+  rateLimitMessage: document.getElementById('rateLimitMessage'),
   youtubeBlock: document.getElementById('youtubeBlock'),
   youtubeBlockMessage: document.getElementById('youtubeBlockMessage'),
   proxyBlockMessage: document.getElementById('proxyBlockMessage'),
@@ -985,6 +987,9 @@ function renderRuntimeStatus(data) {
   fields.startWorkerQueue.classList.toggle('primary', !queueWorkerActive);
   fields.stopWorkerQueue.classList.toggle('danger', queueWorkerActive);
 
+  const rateLimit = data.rateLimitBlock || {};
+  fields.rateLimitBlock.hidden = !rateLimit.blocked;
+  fields.rateLimitMessage.textContent = rateLimit.message || '';
   const youtubeBlock = data.youtubeBlock || {};
   fields.youtubeBlock.hidden = !youtubeBlock.blocked;
   fields.youtubeBlockMessage.textContent = youtubeBlock.message || '';
@@ -1890,7 +1895,7 @@ document.getElementById('importTakeoutHistory').addEventListener('click', () => 
 });
 document.getElementById('reconcileHistory').addEventListener('click', () => post('/api/admin/history/reconcile').catch(error => alert(error.message)));
 document.getElementById('reconcilePlaylists').addEventListener('click', () => post('/api/admin/playlists/reconcile').catch(error => alert(error.message)));
-document.getElementById('startWorkerQueue').addEventListener('click', () => post('/api/admin/queue/start', { resume_youtube: 1 }).catch(error => alert(error.message)));
+document.getElementById('startWorkerQueue').addEventListener('click', () => post('/api/admin/queue/start', { resume_holds: 1 }).catch(error => alert(error.message)));
 fields.retryProxy.addEventListener('click', () => post('/api/admin/proxy/retry').catch(error => alert(error.message)));
 document.getElementById('retryArchivarix').addEventListener('click', () => post('/api/admin/archivarix/retry').catch(error => alert(error.message)));
 document.getElementById('rebuildWorkerQueue').addEventListener('click', () => {

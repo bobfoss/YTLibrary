@@ -376,6 +376,7 @@ facts, transient PIDs, or other runtime-only data here.
   entry into a non-valid state without repeating identical warnings. A service
   block caused by timeout, proxy, or quota evidence is separate from cookie
   validity.
+- An outbound HTTP 429 during queued work, including subtitle downloads, stops dispatch across services. Admin shows the rate-limit reason and **Start queue** retries retained work.
 - A YouTube cookie rejection or expiry and an explicit YouTube bot challenge
   each stop the entire queue. Admin shows the reason. Scheduled updates can
   still enqueue work. **Start queue** clears the hold for a manual retry.

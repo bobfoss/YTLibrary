@@ -25,6 +25,33 @@ from tests.support import migrated_connection
 
 
 class WorkerQueueTests(unittest.TestCase):
+    def test_clip_http_429_retains_job_and_cookie_verdict(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            db = root / "library.sqlite3"
+            conn = migrated_connection(db)
+            try:
+                with conn:
+                    core.enqueue_clip_item(conn, clip_id="UgkxLimitedClip", title="Keep me", manual=True)
+                    core.record_cookie_auth_status(conn, "youtube", "valid")
+                row = dict(core.worker_queue_rows(conn)[0])
+                cookie = root / "cookies.txt"
+                cookie.touch()
+                before = core.cookie_auth_statuses(conn)["youtube"]
+                opener = Mock()
+                opener.open.side_effect = urllib.error.HTTPError("https://www.youtube.com", 429, "Too Many Requests", {}, None)
+                with (
+                    patch("yt_library.workers.load_cookie_opener", return_value=opener),
+                    patch("yt_library.workers.youtube_session_status", return_value=(True, "")),
+                ):
+                    ClipWorker()._run("clip-run", db, cookie, row, "")
+                self.assertEqual(core.worker_queue_rows(conn)[0]["queue_id"], row["queue_id"])
+                self.assertEqual(core.cookie_auth_statuses(conn)["youtube"], before)
+                self.assertIn("www.youtube.com returned HTTP 429", core.admin_runtime_status(db)["rateLimitBlock"]["message"])
+                opener.open.assert_called_once()
+            finally:
+                conn.close()
+
     def test_clip_worker_saves_clip_identity_and_queues_source_metadata(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             db_path = Path(temp_dir) / "library.sqlite3"

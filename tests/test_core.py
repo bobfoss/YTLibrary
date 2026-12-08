@@ -641,6 +641,36 @@ class CoreHelperTests(unittest.TestCase):
         self.assertEqual(result, "opened:playlist-request")
         self.assertEqual(ydl.options, {"quiet": True})
 
+    def test_rate_limit_stop_only_applies_to_queued_429_responses(self) -> None:
+        opener = Mock()
+        request = urllib.request.Request("https://tube.archivarix.net/api/search")
+        for status in (403, 429, 500):
+            opener.open.side_effect = urllib.error.HTTPError(request.full_url, status, "error", {}, None)
+            with self.subTest(status=status), request_pacing.stop_on_http_429():
+                expected = request_pacing.QueueRateLimitStop if status == 429 else urllib.error.HTTPError
+                with self.assertRaises(expected):
+                    core.open_with_request_pacing(opener, request, timeout=1)
+                request_pacing.check_ytdlp_rate_limit("No subtitles in 429 videos")
+        opener.open.side_effect = urllib.error.HTTPError(request.full_url, 429, "error", {}, None)
+        with self.assertRaises(urllib.error.HTTPError):
+            core.open_with_request_pacing(opener, request, timeout=1)
+
+    def test_ytdlp_429_response_interrupts_before_extractor_retries(self) -> None:
+        response = Mock(status=429)
+
+        class YoutubeDL:
+            def __init__(self, options):
+                pass
+
+            def urlopen(self, request):
+                return response
+
+        with request_pacing.stop_on_http_429():
+            ydl = core.request_paced_youtube_dl(Mock(YoutubeDL=YoutubeDL), {})
+            with self.assertRaises(request_pacing.QueueRateLimitStop):
+                ydl.urlopen("https://www.youtube.com/api/timedtext")
+        response.close.assert_called_once_with()
+
     def test_placeholder_recovery_exposes_its_persisted_run_id(self) -> None:
         entered = threading.Event()
         release = threading.Event()

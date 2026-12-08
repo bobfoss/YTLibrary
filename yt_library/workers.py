@@ -90,6 +90,7 @@ from .core import (
     rebuild_playlist_reconciliation,
     record_cookie_auth_status,
     record_youtube_access_failure,
+    record_queue_rate_limit,
     recover_archivarix_video,
     remove_worker_queue_entry,
     request_text,
@@ -132,6 +133,7 @@ from .core import (
 from .my_activity import MyActivityError, fetch_my_activity_pages
 from .network import ProxyUnavailableError, probe_socks5_proxy, proxy_unavailable_error
 from .plugins import PluginManager, PluginTaskWorker
+from .request_pacing import QueueRateLimitStop, stop_on_http_429
 from .worker_runs import WorkerRunRecorder
 from .playlist_dates import collect_playlist_dates
 
@@ -394,6 +396,7 @@ class MetadataWorker(_ThreadWorkerLifecycle):
             requested_message="Stop requested",
         )
 
+    @stop_on_http_429()
     def _run(
         self,
         run_id: str,
@@ -737,6 +740,10 @@ class MetadataWorker(_ThreadWorkerLifecycle):
                 )
                 if record_summary:
                     log_worker_event(conn, run_id, "info", f"Worker complete: {processed} processed")
+        except QueueRateLimitStop as exc:
+            with conn:
+                record_queue_rate_limit(conn, exc)
+                runs.finish(run_id, status="blocked", message=str(exc))
         except ProxyUnavailableError as exc:
             with conn:
                 proxy_message = record_proxy_hold(
@@ -805,6 +812,7 @@ class ClipWorker(_ThreadWorkerLifecycle):
             requested_message="Stop requested",
         )
 
+    @stop_on_http_429()
     def _run(
         self,
         run_id: str,
@@ -965,6 +973,10 @@ class ClipWorker(_ThreadWorkerLifecycle):
                     f"ok: {metadata.get('title') or clip_id}",
                     clip_id,
                 )
+        except QueueRateLimitStop as exc:
+            with conn:
+                record_queue_rate_limit(conn, exc)
+                log_worker_event(conn, run_id, "clip warn", str(exc), clip_id)
         except YouTubeAuthenticationError as exc:
             message = f"Clip worker stopped: {exc}"
             self._set_blocked_reason(message)
@@ -1061,6 +1073,7 @@ class PlaylistScanWorker(_ThreadWorkerLifecycle):
             requested_message="Playlist scan stop requested",
         )
 
+    @stop_on_http_429()
     def _run(
         self,
         run_id: str,
@@ -1818,6 +1831,10 @@ class PlaylistScanWorker(_ThreadWorkerLifecycle):
                 )
                 if record_summary:
                     log_playlist_scan_event(conn, run_id, "info", f"Playlist scan complete: {processed} processed")
+        except QueueRateLimitStop as exc:
+            with conn:
+                record_queue_rate_limit(conn, exc)
+                runs.finish(run_id, status="blocked", message=str(exc))
         except YouTubeAuthenticationError as exc:
             with conn:
                 record_youtube_access_failure(conn, exc)
@@ -1898,6 +1915,7 @@ class LiveHistoryWorker(_ThreadWorkerLifecycle):
             requested_message="History fetch stop requested",
         )
 
+    @stop_on_http_429()
     def _run(
         self,
         run_id: str,
@@ -2125,6 +2143,10 @@ class LiveHistoryWorker(_ThreadWorkerLifecycle):
                     last_video_id=last_video_id,
                 )
                 log_live_history_event(conn, run_id, "info" if status == "complete" else "warn", final_message)
+        except QueueRateLimitStop as exc:
+            with conn:
+                record_queue_rate_limit(conn, exc)
+                runs.finish(run_id, status="blocked", message=str(exc))
         except ProxyUnavailableError as exc:
             with conn:
                 proxy_message = record_proxy_hold(
@@ -2244,6 +2266,7 @@ class PlaceholderRecoveryWorker(_ThreadWorkerLifecycle):
             requested_message="Placeholder recovery stop requested",
         )
 
+    @stop_on_http_429()
     def _run(
         self,
         run_id: str,
@@ -2560,6 +2583,10 @@ class PlaceholderRecoveryWorker(_ThreadWorkerLifecycle):
                     failed=1 if status == "error" else 0,
                 )
                 log_placeholder_recovery_event(conn, run_id, level, message, video_id)
+        except QueueRateLimitStop as exc:
+            with conn:
+                record_queue_rate_limit(conn, exc)
+                runs.finish(run_id, status="blocked", message=str(exc))
         except ProxyUnavailableError as exc:
             with conn:
                 proxy_message = record_proxy_hold(
@@ -2601,6 +2628,7 @@ class PlaceholderRecoveryWorker(_ThreadWorkerLifecycle):
 PLACEHOLDER_RECOVERY_WORKER = PlaceholderRecoveryWorker()
 
 
+@stop_on_http_429()
 def run_optional_account_sync(
     db_path: Path,
     config: dict[str, Any],
@@ -2691,6 +2719,14 @@ def run_optional_account_sync(
                     )
             finally:
                 conn.close()
+        except QueueRateLimitStop as exc:
+            conn = connect(db_path)
+            try:
+                with conn:
+                    record_queue_rate_limit(conn, exc)
+            finally:
+                conn.close()
+            return {"completed": False, "source_failed": True}
         except (MyActivityError, OSError, RuntimeError) as exc:
             source_failed = True
             detected_proxy_error = proxy_unavailable_error(exc, proxy_url)
@@ -2820,7 +2856,7 @@ class WorkerQueueDispatcher(_ThreadWorkerLifecycle):
         plugin_manager: PluginManager | None = None,
         queue_ids: Collection[int] | None = None,
         *,
-        resume_youtube: bool = False,
+        resume_holds: bool = False,
     ) -> dict[str, Any]:
         from .plugin_installation import maintenance_pending
 
@@ -2835,9 +2871,10 @@ class WorkerQueueDispatcher(_ThreadWorkerLifecycle):
 
         conn = connect(db_path)
         try:
-            youtube_hold = external_service_block(conn, "youtube")
-            if youtube_hold["blocked"] and (not resume_youtube or self.is_alive()):
-                return {"started": False, "blocked": True, "message": youtube_hold["message"]}
+            holds = [external_service_block(conn, service) for service in ("youtube", "rate_limit")]
+            for hold in holds:
+                if hold["blocked"] and (not resume_holds or self.is_alive()):
+                    return {"started": False, "blocked": True, "message": hold["message"]}
             proxy_block = external_service_block(conn, "proxy")
             if proxy_url or proxy_block["blocked"]:
                 proxy_available, proxy_message = probe_socks5_proxy(proxy_url)
@@ -2871,10 +2908,11 @@ class WorkerQueueDispatcher(_ThreadWorkerLifecycle):
                         "blocked": True,
                         "message": proxy_message,
                     }
-            if youtube_hold["blocked"]:
-                with conn:
-                    clear_external_service_block(conn, "youtube")
-                    log_worker_queue_event(conn, "info", "Manual queue start cleared the YouTube hold.")
+            with conn:
+                for hold in holds:
+                    if hold["blocked"]:
+                        clear_external_service_block(conn, hold["service"])
+                        log_worker_queue_event(conn, "info", f"Manual queue start cleared the {hold['service']} hold.")
         finally:
             conn.close()
 
@@ -3166,7 +3204,7 @@ class WorkerQueueDispatcher(_ThreadWorkerLifecycle):
         monitor = connect(db_path)
         try:
             while not self._stop.is_set():
-                if monitor.execute("SELECT 1 FROM external_service_blocks WHERE service='youtube'").fetchone():
+                if monitor.execute("SELECT 1 FROM external_service_blocks WHERE service IN ('youtube', 'rate_limit')").fetchone():
                     self._stop.set()
                     break
                 if self._archivarix_retry_requested.is_set():

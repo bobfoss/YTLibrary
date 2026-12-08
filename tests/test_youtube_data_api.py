@@ -10,11 +10,13 @@ from yt_library import core, workers
 from yt_library.config import load_config
 from yt_library.my_activity import MyActivityError
 from yt_library.queries import channel_list_data
+from yt_library.request_pacing import QueueRateLimitStop, stop_on_http_429
 from yt_library.youtube_data_api import (
     YouTubeAccountSnapshot,
     YouTubePlaylist,
     YouTubePlaylistItem,
     YouTubeSubscription,
+    _response_pages,
     build_youtube_data_service,
     fetch_youtube_account_snapshot,
     playlist_item_set_video_id,
@@ -118,6 +120,15 @@ class FakeService:
 
 
 class YouTubeDataApiTests(unittest.TestCase):
+    def test_api_http_429_interrupts_before_playlist_date_fallback(self) -> None:
+        error = Exception("request failed")
+        error.resp = Mock(status=429)
+        request_factory = Mock()
+        request_factory.return_value.execute.side_effect = error
+        with stop_on_http_429(), self.assertRaisesRegex(QueueRateLimitStop, "YouTube Data API returned HTTP 429"):
+            list(_response_pages(request_factory))
+        request_factory.assert_called_once_with("")
+
     def test_occurrence_decoder_requires_verified_shape_and_playlist(self) -> None:
         def encode(value):
             return base64.urlsafe_b64encode(value).decode()
