@@ -7,6 +7,38 @@ from yt_library import core, database, history, time_utils
 
 
 class DatabaseModuleTests(unittest.TestCase):
+    def test_v39_upgrade_preserves_plugin_queue_and_run_rows(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            db = Path(folder) / "upgrade.sqlite3"
+            database.migrate_database(db)
+            conn = database.connect(db)
+            try:
+                with conn:
+                    conn.execute("ALTER TABLE worker_queue DROP COLUMN outcome_scope")
+                    conn.execute("ALTER TABLE plugin_worker_runs DROP COLUMN outcome_scope")
+                    conn.execute("DELETE FROM schema_migrations WHERE version > 39")
+                    conn.execute(
+                        "INSERT INTO worker_queue(subject_key, worker_type, created_at, updated_at) "
+                        "VALUES ('fixture', 'plugin', 'now', 'now')"
+                    )
+                    conn.execute(
+                        "INSERT INTO plugin_worker_runs(run_id, plugin_id, worker_id, started_at) "
+                        "VALUES ('fixture', 'sample', 'fetch', 'now')"
+                    )
+            finally:
+                conn.close()
+            database.migrate_database(db)
+            conn = database.connect(db)
+            try:
+                self.assertEqual(tuple(conn.execute(
+                    "SELECT subject_key, outcome_scope FROM worker_queue"
+                ).fetchone()), ("fixture", ""))
+                self.assertEqual(tuple(conn.execute(
+                    "SELECT run_id, outcome_scope FROM plugin_worker_runs"
+                ).fetchone()), ("fixture", ""))
+            finally:
+                conn.close()
+
     def test_core_preserves_moved_helper_imports(self) -> None:
         self.assertIs(core.connect, database.connect)
         self.assertIs(core.migrate_database, database.migrate_database)

@@ -280,6 +280,22 @@ $python = "C:\Users\michael.keenan\personal\YT Library\.venv\Scripts\python.exe"
 & $python -m pip install -e "C:\path\to\YT Example"
 ```
 
+With `admin_select_settings_v1`, a plugin can declare single-value selects via
+`admin_select_settings()`. Return objects with `id`, `label`, `value`,
+`options` (a list of value/label objects), and an optional `description`.
+Advanced Admin posts JSON `{id, value}` to the plugin's `admin-settings`
+route. The host validates the option, then calls
+`save_admin_select_setting(id, value)`; the plugin persists and applies it
+and returns the saved value. Saving does not dispatch any tasks.
+
+With `worker_outcome_scopes_v1`, planned tasks may include `outcome_scope`
+(an opaque string, up to 80 characters). YTL copies it to each run. For
+independent variants of the same subject, include the variant in `task_id`
+to scope queue deduplication without changing the visible `subject_id`. Call
+`latest_worker_outcomes(worker_id, scope=...)` to filter before selecting
+the latest result for each subject. `include_unscoped=True` also considers
+preexisting unscoped history when the plugin knows it belongs to that scope.
+
 YTL configuration is keyed by plugin ID. The host interprets `enabled`; all
 other fields are opaque plugin configuration copied into `PluginContext`:
 

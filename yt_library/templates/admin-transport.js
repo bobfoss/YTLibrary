@@ -4,7 +4,15 @@
   async function postJson(path, params = {}) {
     const query = new URLSearchParams(params).toString();
     const url = query ? `${path}?${query}` : path;
-    const response = await global.fetch(url, { method: 'POST' });
+    return post(url);
+  }
+
+  function postBody(path, body) {
+    return post(path, { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  }
+
+  async function post(path, options) {
+    const response = await global.fetch(path, { method: 'POST', ...options });
     let payload = {};
     try {
       payload = await response.json();
@@ -21,5 +29,5 @@
     return payload;
   }
 
-  global.YTLibraryAdminTransport = Object.freeze({ postJson });
+  global.YTLibraryAdminTransport = Object.freeze({ postJson, postBody });
 })(window);

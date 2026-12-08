@@ -17,7 +17,7 @@ CHANNEL_SUBSCRIPTION_CAPTURE_START = "2026-07-30T20:34:50Z"
 CHANNEL_NOTIFICATION_CAPTURE_START = "2026-07-30T20:55:56Z"
 
 SCHEMA = load_schema()
-SCHEMA_VERSION = 39
+SCHEMA_VERSION = 40
 
 
 _DATABASE_BOOTSTRAP_LOCK = threading.Lock()
@@ -1389,6 +1389,13 @@ def _migrate_database(conn: sqlite3.Connection) -> None:
             "WHERE status = 'valid' AND last_valid_at = ''"
         )
         conn.execute("INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (?, ?)", (39, utc_now()))
+
+    if current_version < 40:
+        for table in ("worker_queue", "plugin_worker_runs"):
+            columns = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+            if "outcome_scope" not in columns:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN outcome_scope TEXT NOT NULL DEFAULT ''")
+        conn.execute("INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (?, ?)", (40, utc_now()))
 
 
 def _schema_version(conn: sqlite3.Connection) -> int:

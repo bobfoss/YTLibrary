@@ -66,6 +66,8 @@ PLUGIN_HOST_FEATURES = frozenset(
         "browser_collection_sections_v1",
         "browser_collection_headers_v1",
         "browser_worker_actions_v1",
+        "admin_select_settings_v1",
+        "worker_outcome_scopes_v1",
         "browser_video_card_artwork_v1",
     }
 )
@@ -441,27 +443,34 @@ class PluginPlanningContext:
         for row in rows:
             yield dict(row)
 
-    def latest_worker_outcomes(self, worker_id: str) -> dict[str, dict[str, Any]]:
+    def latest_worker_outcomes(
+        self, worker_id: str, *, scope: str | None = None, include_unscoped: bool = False,
+    ) -> dict[str, dict[str, Any]]:
         normalized_worker_id = str(worker_id or "").strip()
         if not PLUGIN_PROCESS_ID.fullmatch(normalized_worker_id):
             raise ValueError(f"Invalid plugin worker ID: {worker_id}")
+        scope_filter = ""
+        args = [self.plugin_id, normalized_worker_id]
+        if scope is not None:
+            scope_filter = "AND outcome_scope IN (?, '')" if include_unscoped else "AND outcome_scope = ?"
+            args.append(scope)
         return {
             str(row["subject_id"]): dict(row)
             for row in self._conn.execute(
-                """
-                SELECT subject_id, outcome, status, finished_at, message
+                f"""
+                SELECT subject_id, outcome, status, finished_at, message, outcome_scope
                 FROM (
-                  SELECT subject_id, outcome, status, finished_at, message,
+                  SELECT subject_id, outcome, status, finished_at, message, outcome_scope,
                          ROW_NUMBER() OVER (
                            PARTITION BY subject_id
                            ORDER BY started_at DESC, run_id DESC
                          ) AS rank
                   FROM plugin_worker_runs
-                  WHERE plugin_id = ? AND worker_id = ? AND subject_id <> ''
+                  WHERE plugin_id = ? AND worker_id = ? AND subject_id <> '' {scope_filter}
                 )
                 WHERE rank = 1
                 """,
-                (self.plugin_id, normalized_worker_id),
+                args,
             )
         }
 
@@ -1100,6 +1109,40 @@ def _plugin_admin_metrics(raw_metrics: Any) -> list[dict[str, Any]]:
     return metrics
 
 
+def _plugin_admin_settings(instance: Any) -> list[dict[str, Any]]:
+    declare = getattr(instance, "admin_select_settings", None)
+    if not callable(declare):
+        return []
+    raw_settings = list(declare())
+    if len(raw_settings) > 12:
+        raise ValueError("Too many plugin settings")
+    settings = []
+    seen = set()
+    for raw in raw_settings:
+        key = _short_text(raw["id"], maximum=80)
+        if not PLUGIN_PROCESS_ID.fullmatch(key) or key in seen:
+            raise ValueError("Invalid or duplicate plugin setting ID")
+        seen.add(key)
+        options = list(raw["options"])
+        if not 1 <= len(options) <= 256:
+            raise ValueError("Invalid number of plugin setting options")
+        normalized = [
+            {"value": _short_text(option["value"], maximum=80),
+             "label": _short_text(option["label"], maximum=120)}
+            for option in options
+        ]
+        values = {item["value"] for item in normalized}
+        value = raw["value"]
+        if "" in values or len(values) != len(options) or value not in values:
+            raise ValueError("Invalid options or value for plugin setting")
+        settings.append({
+            "id": key, "value": value, "options": normalized,
+            "label": _short_text(raw["label"], maximum=120),
+            "description": _short_text(raw.get("description"), maximum=250),
+        })
+    return settings
+
+
 def _plugin_admin_inputs(
     worker_id: str,
     action_id: str,
@@ -1346,6 +1389,7 @@ def _normalize_plugin_task(raw: Any) -> dict[str, Any]:
         "video_id": video_id,
         "title": title,
         "payload_json": payload_json,
+        "outcome_scope": _short_text(raw.get("outcome_scope"), maximum=80),
         "priority": max(-1_000, min(1_000, priority)),
     }
 
@@ -1581,6 +1625,9 @@ class PluginManager:
             admin_metrics = _plugin_admin_metrics(plugin_status.get("adminMetrics"))
             if admin_metrics:
                 payload["adminMetrics"] = admin_metrics
+            settings = _plugin_admin_settings(instance)
+            if settings:
+                payload["adminSelectSettings"] = settings
             payload["state"] = str(plugin_status.get("state") or "ready")
         except Exception as exc:
             payload["state"] = "error"
@@ -1770,10 +1817,10 @@ class PluginManager:
                 """
                 INSERT OR IGNORE INTO worker_queue(
                   subject_key, worker_type, task_type, video_id, current_title,
-                  source_key, priority, manual, plugin_subject_id, payload_json,
+                  source_key, priority, manual, plugin_subject_id, payload_json, outcome_scope,
                   created_at, updated_at
                 )
-                VALUES (?, 'plugin', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, 'plugin', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     subject_key,
@@ -1785,6 +1832,7 @@ class PluginManager:
                     1 if manual else 0,
                     task["subject_id"],
                     task["payload_json"],
+                    task["outcome_scope"],
                     now,
                     now,
                 ),
@@ -1803,6 +1851,7 @@ class PluginManager:
                         END,
                         plugin_subject_id = ?,
                         payload_json = ?,
+                        outcome_scope = ?,
                         updated_at = ?
                     WHERE subject_key = ?
                     """,
@@ -1812,6 +1861,7 @@ class PluginManager:
                         task["title"],
                         task["subject_id"],
                         task["payload_json"],
+                        task["outcome_scope"],
                         now,
                         subject_key,
                     ),
@@ -1960,6 +2010,16 @@ class PluginManager:
                 "plugin": self._record_status(record),
             }
         try:
+            if method == "POST" and path == "admin-settings" and body is not None:
+                settings = _plugin_admin_settings(record.instance)
+                setting = next((item for item in settings if item["id"] == body.get("id")), None)
+                save = getattr(record.instance, "save_admin_select_setting", None)
+                if not setting or not callable(save):
+                    return 404, {"error": "Unknown plugin setting"}
+                if not any(option["value"] == body.get("value") for option in setting["options"]):
+                    return 400, {"error": "Choose one of the listed options"}
+                value = save(setting["id"], body["value"])
+                return 200, {"value": value}
             if body is None:
                 response = record.instance.handle_api(method, path, query)
             else:
@@ -2515,6 +2575,7 @@ class PluginTaskWorker:
                     worker_id=worker_id,
                     queue_id=queue_id,
                     subject_id=subject_id,
+                    outcome_scope=str(row.get("outcome_scope") or ""),
                 )
         finally:
             conn.close()
@@ -2554,6 +2615,7 @@ class PluginTaskWorker:
                 "video_id": str(row.get("video_id") or ""),
                 "title": str(row.get("current_title") or ""),
                 "payload": payload,
+                "outcome_scope": str(row.get("outcome_scope") or ""),
             }
             result = manager.run_worker(plugin_id, worker_id, task, runtime)
             if self._stop.is_set():

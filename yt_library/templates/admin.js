@@ -911,7 +911,34 @@ function pluginEnabledControlHtml(plugin) {
   `;
 }
 
+const pluginSettingDrafts = new Map();
+let pluginSettingSaving = false;
+let pluginSettingsRefreshing = false;
+
+function pluginAdminSettingsHtml(plugin) {
+  return (plugin.adminSelectSettings || []).map(setting => {
+    const key = `${plugin.id}/${setting.id}`;
+    const draft = pluginSettingDrafts.get(key);
+    const value = draft?.value ?? setting.value;
+    return `
+      <form class="controls plugin-admin-setting advanced-only" data-plugin-id="${escapeHtml(plugin.id)}"
+            data-setting-id="${escapeHtml(setting.id)}" data-saved-value="${escapeHtml(setting.value)}">
+        <label>${escapeHtml(setting.label)}
+          <select name="value">
+            ${setting.options.map(option => `<option value="${escapeHtml(option.value)}"
+              ${option.value === value ? 'selected' : ''}>${escapeHtml(option.label)}</option>`).join('')}
+          </select>
+        </label>
+        <button type="submit" ${value === setting.value ? 'disabled' : ''}>Save</button>
+        <span class="metric" aria-live="polite">${escapeHtml(draft?.message || setting.description)}</span>
+      </form>`;
+  }).join('');
+}
+
 function renderPluginWorkstreams(plugins) {
+  // Polling must not replace a native dropdown while the user is using it.
+  if (!pluginSettingsRefreshing && (pluginSettingSaving ||
+      document.activeElement?.matches('.plugin-admin-setting select'))) return;
   syncPluginLogSources(plugins);
   const sections = [];
   const videoActions = [];
@@ -944,6 +971,7 @@ function renderPluginWorkstreams(plugins) {
           <h3>${escapeHtml(plugin.name || plugin.id)}</h3>
           ${pluginEnabledControlHtml(plugin)}
         </div>
+        ${pluginAdminSettingsHtml(plugin)}
         ${pluginAdminMetricsHtml(plugin)}
         ${pluginBlocks.join('') || `<p class="message">${escapeHtml(plugin.message || plugin.state || 'Unavailable')}</p>`}
       </section>
@@ -1825,6 +1853,7 @@ async function enqueuePluginProcess(event) {
   const action = event.target.closest('.plugin-process-action');
   if (!action) return;
   event.preventDefault();
+  if (pluginSettingSaving) return;
   const button = action.querySelector('.plugin-process-enqueue');
   const pluginId = action.dataset.pluginId || '';
   const workerId = action.dataset.pluginWorkerId || '';
@@ -1895,6 +1924,47 @@ async function savePluginEnabled(event) {
   }
 }
 fields.pluginWorkstreams.addEventListener('submit', enqueuePluginProcess);
+fields.pluginWorkstreams.addEventListener('change', event => {
+  const form = event.target.closest('.plugin-admin-setting');
+  if (!form) return;
+  const value = form.elements.value.value;
+  const key = `${form.dataset.pluginId}/${form.dataset.settingId}`;
+  pluginSettingDrafts.set(key, { value });
+  form.querySelector('button').disabled = value === form.dataset.savedValue;
+  form.querySelector('[aria-live]').textContent = value === form.dataset.savedValue ? '' : 'Unsaved change';
+});
+fields.pluginWorkstreams.addEventListener('submit', async event => {
+  const form = event.target.closest('.plugin-admin-setting');
+  if (!form) return;
+  event.preventDefault();
+  if (pluginSettingSaving) return;
+  const select = form.elements.value;
+  const value = select.value;
+  const button = form.querySelector('button');
+  const message = form.querySelector('[aria-live]');
+  const { pluginId, settingId } = form.dataset;
+  const key = `${pluginId}/${settingId}`;
+  pluginSettingSaving = true;
+  select.disabled = button.disabled = true;
+  message.textContent = 'Saving';
+  try {
+    const payload = await AdminTransport.postBody(
+      `/api/plugins/${encodeURIComponent(pluginId)}/admin-settings`, { id: settingId, value },
+    );
+    form.dataset.savedValue = payload.value;
+    pluginSettingDrafts.set(key, { message: 'Saved' });
+    message.textContent = 'Saved';
+    pluginSettingsRefreshing = true;
+    await loadStatus({ force: true }).catch(() => {});
+  } catch (error) {
+    message.textContent = error.message;
+    pluginSettingDrafts.set(key, { value, message: error.message });
+  } finally {
+    pluginSettingsRefreshing = pluginSettingSaving = false;
+    select.disabled = false;
+    button.disabled = value === form.dataset.savedValue;
+  }
+});
 fields.pluginWorkstreams.addEventListener('change', savePluginEnabled);
 window.addEventListener('ytl-plugins-changed', () => loadStatus({ force: true }).catch(error => console.error(error)));
 fields.videoPluginProcesses.addEventListener('submit', enqueuePluginProcess);

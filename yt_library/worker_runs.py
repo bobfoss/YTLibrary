@@ -97,6 +97,7 @@ WORKER_RUN_SPECS: dict[WorkerRunKind, WorkerRunSpec] = {
                 "worker_id",
                 "queue_id",
                 "subject_id",
+                "outcome_scope",
                 "outcome",
                 "skipped",
             }

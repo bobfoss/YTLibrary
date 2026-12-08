@@ -225,6 +225,8 @@ facts, transient PIDs, or other runtime-only data here.
   Plugin-specific policy, labels, facets, matching rules, views, and actions
   remain in the plugin.
 - The Python plugin API and browser API are both version 2 at this snapshot.
+  Advanced Admin supports plugin-owned single-select settings, and plugin
+  worker runs can scope retry history independently of displayed subject IDs.
   Breaking changes bump the owning version; additive host services are
   feature-negotiated.
 - Plugins are discovered through `yt_library.plugins` entry points but load

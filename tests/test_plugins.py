@@ -247,6 +247,7 @@ class FakePlugin:
                 "video_id": row["video_id"],
                 "title": row["title"],
                 "payload": {"example": True},
+                "outcome_scope": "sample-scope",
             }
             for row in context.library_videos()
         ]
@@ -1153,6 +1154,51 @@ class PluginManagerTests(unittest.TestCase):
         self.assertEqual(status["state"], "error")
         self.assertIn("value must be a nonnegative integer", status["message"])
 
+    def test_generic_admin_select_setting_validates_and_saves_one_value(self) -> None:
+        plugin = FakePlugin()
+        setting = {
+            "id": "mode", "label": "Mode", "value": "first",
+            "options": [{"label": "First", "value": "first"}, {"label": "Second", "value": "second"}],
+        }
+        plugin.admin_select_settings = lambda: [setting]
+        plugin.save_admin_select_setting = Mock(return_value="second")
+        manager = PluginManager(
+            {"plugins": {"subtitles": {"enabled": True}}},
+            entry_points=[FakeEntryPoint(lambda: plugin)],
+        )
+        self.assertEqual(manager.statuses()[0]["adminSelectSettings"][0]["value"], "first")
+        for invalid in ("third", ["first", "second"]):
+            status, _ = manager.handle_api("subtitles", "POST", "admin-settings", {}, {"id": "mode", "value": invalid})
+            self.assertEqual(status, 400)
+        plugin.save_admin_select_setting.assert_not_called()
+        self.assertEqual(
+            manager.handle_api("subtitles", "POST", "admin-settings", {}, {"id": "mode", "value": "second"}),
+            (200, {"value": "second"}),
+        )
+        plugin.save_admin_select_setting.assert_called_once_with("mode", "second")
+
+    def test_worker_outcome_scope_history_is_filtered_before_ranking(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            conn = migrated_connection(Path(folder) / "library.sqlite3")
+            try:
+                conn.executemany(
+                    """
+                    INSERT INTO plugin_worker_runs(run_id, plugin_id, worker_id, subject_id, status,
+                                                   started_at, outcome_scope, outcome)
+                    VALUES (?, 'example', 'fetch', 'subject', 'complete', ?, ?, ?)
+                    """,
+                    [("legacy", "2026-01-01", "", "legacy"), ("scoped", "2026-01-02", "first", "no_track"),
+                     ("other", "2026-01-03", "second", "found")],
+                )
+                planning = PluginPlanningContext(conn, "example")
+                self.assertEqual(planning.latest_worker_outcomes("fetch")["subject"]["outcome"], "found")
+                self.assertEqual(planning.latest_worker_outcomes("fetch", scope="first")["subject"]["outcome"], "no_track")
+                self.assertEqual(planning.latest_worker_outcomes("fetch", scope="third"), {})
+                self.assertEqual(planning.latest_worker_outcomes("fetch", scope="third", include_unscoped=True)
+                                 ["subject"]["outcome"], "legacy")
+            finally:
+                conn.close()
+
     def test_plugin_process_plans_queues_runs_and_logs_host_owned_work(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             db_path = Path(temp_dir) / "library.sqlite3"
@@ -1193,6 +1239,7 @@ class PluginManagerTests(unittest.TestCase):
             self.assertEqual(row["task_type"], "fetch")
             self.assertEqual(row["plugin_subject_id"], "abcdefghijk")
             self.assertEqual(row["payload_json"], '{"example":true}')
+            self.assertEqual(row["outcome_scope"], "sample-scope")
             self.assertTrue(plugin.planned_params["manual"])
             self.assertEqual(queue_log["subject_id"], "abcdefghijk")
 
@@ -1243,6 +1290,7 @@ class PluginManagerTests(unittest.TestCase):
             self.assertEqual(run["status"], "complete")
             self.assertEqual(run["outcome"], "found")
             self.assertEqual(run["found"], 1)
+            self.assertEqual(run["outcome_scope"], "sample-scope")
             self.assertTrue(any(log["message"] == "Processed abcdefghijk" for log in logs))
             self.assertEqual(total, len(logs))
             self.assertTrue(all(row["source"] == "plugin:subtitles" for row in page))

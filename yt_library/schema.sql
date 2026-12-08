@@ -403,6 +403,7 @@ CREATE TABLE IF NOT EXISTS worker_queue (
   priority INTEGER NOT NULL DEFAULT 0,
   manual INTEGER NOT NULL DEFAULT 0,
   plugin_subject_id TEXT NOT NULL DEFAULT '',
+  outcome_scope TEXT NOT NULL DEFAULT '',
   payload_json TEXT NOT NULL DEFAULT '{}',
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
@@ -548,6 +549,7 @@ CREATE TABLE IF NOT EXISTS plugin_worker_runs (
   finished_at TEXT,
   queue_id INTEGER NOT NULL DEFAULT 0,
   subject_id TEXT NOT NULL DEFAULT '',
+  outcome_scope TEXT NOT NULL DEFAULT '',
   outcome TEXT NOT NULL DEFAULT '',
   processed INTEGER NOT NULL DEFAULT 0,
   found INTEGER NOT NULL DEFAULT 0,
