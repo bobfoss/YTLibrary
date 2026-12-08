@@ -326,12 +326,12 @@
     const title = options.titleHtml === undefined
       ? escapeHtml(titleText)
       : String(options.titleHtml || '');
-    if (options.titleHref) {
+    if (title && options.titleHref) {
       const target = options.titleTarget ? ` target="${escapeHtml(options.titleTarget)}"` : '';
       const rel = options.titleTarget === '_blank' ? ' rel="noreferrer"' : '';
       return `<div class="title-row"><a class="${escapeHtml(options.titleClass || 'video-title')}" href="${escapeHtml(options.titleHref)}"${target}${rel}>${title}</a><span class="entity-card-slot entity-card-actions" data-entity-card-slot="actions"></span></div>`;
     }
-    const localTitle = options.localUrl
+    const localTitle = title && options.localUrl
       ? `<a class="playlist-title" href="${escapeHtml(options.localUrl)}">${title}</a>`
       : '';
     const externalTitle = options.externalUrl && options.externalIconHtml
@@ -350,11 +350,12 @@
       ? options.thumbnailUrl : '';
     if (options.thumbnailPath || remoteThumbnail) {
       const thumbnail = thumbnailWithProgress(options.thumbnailPath, options.progressVideo || {}, remoteThumbnail);
-      if (options.thumbnailHref) {
+      const thumbnailHref = options.thumbnailHref ?? options.localUrl;
+      if (thumbnailHref) {
         const link = document.createElement('a');
         link.className = 'thumb-link';
-        link.href = options.thumbnailHref;
-        link.setAttribute('aria-label', options.title || 'Video');
+        link.href = thumbnailHref;
+        link.setAttribute('aria-label', options.title ? `Open video details for ${options.title}` : 'Open video details');
         link.append(thumbnail);
         article.append(link);
       } else article.append(thumbnail);

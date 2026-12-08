@@ -410,6 +410,7 @@
     .search-grid.layout-compact .details { margin-top: 4px; }
     .card { border: 1px solid var(--line); border-radius: 8px; background: var(--panel); overflow: hidden; min-width: 0; }
     .thumb-link { display: block; }
+    .thumb-link:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
     .thumb-wrap { position: relative; display: block; background: linear-gradient(135deg, #24424a, #d98948); }
     .thumb { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; background: linear-gradient(135deg, #24424a, #d98948); }
     .watch-progress { position: absolute; left: 0; right: auto; bottom: 0; height: 4px; background: #ff0033; }
@@ -568,6 +569,7 @@
     .history-day-divider::before,
     .history-day-divider::after { content: ''; height: 1px; background: var(--line); }
     .history-row { display: grid; grid-template-columns: 150px 1fr; gap: 12px; align-items: stretch; }
+    .history-list .card.history-row > .thumb-link { align-self: start; aspect-ratio: auto; }
     .history-row .thumb-wrap,
     .history-row .thumb { height: 84px; min-height: 84px; }
     .history-row .body { padding: 10px 12px; }

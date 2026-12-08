@@ -2038,6 +2038,26 @@ test('shared cards prefer cached thumbnails, use safe remote artwork, and preser
   assert.equal(empty.children[0].children.length, 0);
 });
 
+test('shared video thumbnail opens local details even when the video title is blank', () => {
+  const element = tag => ({tagName: tag, children: [], style: {},
+    append(...children) { this.children.push(...children); },
+    setAttribute(name, value) { this[name] = value; },
+  });
+  const {create} = videoCardHelpers({document: {createElement: element}});
+  const options = {thumbnailPath: 'thumbs/local.jpg', localUrl: '/videos/example123'};
+  const [thumb, body] = create(options).children;
+  assert.equal(thumb.tagName, 'a');
+  assert.equal(thumb.href, options.localUrl);
+  assert.equal(thumb['aria-label'], 'Open video details');
+  assert.equal(thumb.children[0].children[0].src, '/thumbs/local.jpg');
+  assert.doesNotMatch(body.innerHTML, /class="playlist-title"/);
+
+  const matchHref = `${options.localUrl}?match=example`;
+  const [matchThumb] = create({...options, title: 'Example', thumbnailHref: matchHref}).children;
+  assert.equal(matchThumb.href, matchHref);
+  assert.equal(matchThumb['aria-label'], 'Open video details for Example');
+});
+
 test('Search and History share watch terminology without inferring Music from category', () => {
   const context = {latestWatchedAtLabel: () => 'today', escapeHtml: value => value,
     compactWatchCountHtml: (video, terms) => ` 1 ${terms.noun}`};
