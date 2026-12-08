@@ -62,6 +62,7 @@ from .request_pacing import (
     QueueRateLimitStop,
     check_http_rate_limit,
     reports_http_429,
+    queue_rate_limit_stop,
     RequestPacer as RequestPacer,
     configure_request_pacing as configure_request_pacing,
     is_archivarix_request_url as is_archivarix_request_url,
@@ -9000,7 +9001,6 @@ def _admin_runtime_status_from_connection(
         "workerQueueCount": queue_count,
         "cookieAuthStatuses": cookie_auth_statuses(conn),
         "youtubeBlock": external_service_block(conn, "youtube"),
-        "rateLimitBlock": external_service_block(conn, "rate_limit"),
         "archivarixBlock": external_service_block(conn, "archivarix"),
         "proxyBlock": external_service_block(conn, "proxy"),
     }
@@ -9118,7 +9118,10 @@ def record_cookie_auth_status(
 
 
 def record_queue_rate_limit(conn: sqlite3.Connection, exc: QueueRateLimitStop) -> None:
-    hold_worker_queue(conn, "rate_limit", "http_429", str(exc))
+    stop_queue = queue_rate_limit_stop.get()
+    if stop_queue is not None:
+        stop_queue()
+    log_worker_queue_event(conn, "warn", f"{exc} Queue stopped.")
 
 
 def hold_worker_queue(conn: sqlite3.Connection, service: str, reason_code: str, reason: str) -> None:

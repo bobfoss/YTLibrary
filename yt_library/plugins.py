@@ -11,7 +11,7 @@ from collections.abc import (
     Mapping,
 )
 from contextlib import contextmanager, nullcontext
-from contextvars import ContextVar
+from contextvars import ContextVar, copy_context
 from functools import partial
 import http.cookiejar
 import importlib.metadata as importlib_metadata
@@ -2466,8 +2466,9 @@ class PluginTaskWorker:
             self._stop.clear()
             self._run_id = uuid.uuid4().hex
             self._thread = threading.Thread(
-                target=self._run,
+                target=copy_context().run,
                 args=(
+                    self._run,
                     Path(db_path),
                     manager,
                     dict(row),

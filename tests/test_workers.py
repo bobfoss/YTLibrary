@@ -47,7 +47,9 @@ class WorkerQueueTests(unittest.TestCase):
                     ClipWorker()._run("clip-run", db, cookie, row, "")
                 self.assertEqual(core.worker_queue_rows(conn)[0]["queue_id"], row["queue_id"])
                 self.assertEqual(core.cookie_auth_statuses(conn)["youtube"], before)
-                self.assertIn("www.youtube.com returned HTTP 429", core.admin_runtime_status(db)["rateLimitBlock"]["message"])
+                log = conn.execute("SELECT message FROM metadata_worker_log WHERE level='queue warn'").fetchone()
+                self.assertIn("www.youtube.com returned HTTP 429", log["message"])
+                self.assertFalse(core.external_service_block(conn, "rate_limit")["blocked"])
                 opener.open.assert_called_once()
             finally:
                 conn.close()

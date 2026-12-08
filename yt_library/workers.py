@@ -13,6 +13,7 @@ import urllib.parse
 import uuid
 from collections import Counter
 from collections.abc import Callable, Collection
+from contextvars import copy_context
 from pathlib import Path
 from typing import Any
 
@@ -133,7 +134,7 @@ from .core import (
 from .my_activity import MyActivityError, fetch_my_activity_pages
 from .network import ProxyUnavailableError, probe_socks5_proxy, proxy_unavailable_error
 from .plugins import PluginManager, PluginTaskWorker
-from .request_pacing import QueueRateLimitStop, stop_on_http_429
+from .request_pacing import QueueRateLimitStop, queue_rate_limit_stop, stop_on_http_429
 from .worker_runs import WorkerRunRecorder
 from .playlist_dates import collect_playlist_dates
 
@@ -322,8 +323,8 @@ class _ThreadWorkerLifecycle:
             if before_start:
                 before_start()
             self._thread = threading.Thread(
-                target=target,
-                args=args_factory(self._run_id),
+                target=copy_context().run,
+                args=(target, *args_factory(self._run_id)),
                 daemon=True,
             )
             self._thread.start()
@@ -743,7 +744,7 @@ class MetadataWorker(_ThreadWorkerLifecycle):
         except QueueRateLimitStop as exc:
             with conn:
                 record_queue_rate_limit(conn, exc)
-                runs.finish(run_id, status="blocked", message=str(exc))
+                runs.finish(run_id, status="stopped", message=str(exc))
         except ProxyUnavailableError as exc:
             with conn:
                 proxy_message = record_proxy_hold(
@@ -1834,7 +1835,7 @@ class PlaylistScanWorker(_ThreadWorkerLifecycle):
         except QueueRateLimitStop as exc:
             with conn:
                 record_queue_rate_limit(conn, exc)
-                runs.finish(run_id, status="blocked", message=str(exc))
+                runs.finish(run_id, status="stopped", message=str(exc))
         except YouTubeAuthenticationError as exc:
             with conn:
                 record_youtube_access_failure(conn, exc)
@@ -2146,7 +2147,7 @@ class LiveHistoryWorker(_ThreadWorkerLifecycle):
         except QueueRateLimitStop as exc:
             with conn:
                 record_queue_rate_limit(conn, exc)
-                runs.finish(run_id, status="blocked", message=str(exc))
+                runs.finish(run_id, status="stopped", message=str(exc))
         except ProxyUnavailableError as exc:
             with conn:
                 proxy_message = record_proxy_hold(
@@ -2586,7 +2587,7 @@ class PlaceholderRecoveryWorker(_ThreadWorkerLifecycle):
         except QueueRateLimitStop as exc:
             with conn:
                 record_queue_rate_limit(conn, exc)
-                runs.finish(run_id, status="blocked", message=str(exc))
+                runs.finish(run_id, status="stopped", message=str(exc))
         except ProxyUnavailableError as exc:
             with conn:
                 proxy_message = record_proxy_hold(
@@ -2871,10 +2872,9 @@ class WorkerQueueDispatcher(_ThreadWorkerLifecycle):
 
         conn = connect(db_path)
         try:
-            holds = [external_service_block(conn, service) for service in ("youtube", "rate_limit")]
-            for hold in holds:
-                if hold["blocked"] and (not resume_holds or self.is_alive()):
-                    return {"started": False, "blocked": True, "message": hold["message"]}
+            hold = external_service_block(conn, "youtube")
+            if hold["blocked"] and (not resume_holds or self.is_alive()):
+                return {"started": False, "blocked": True, "message": hold["message"]}
             proxy_block = external_service_block(conn, "proxy")
             if proxy_url or proxy_block["blocked"]:
                 proxy_available, proxy_message = probe_socks5_proxy(proxy_url)
@@ -2908,11 +2908,10 @@ class WorkerQueueDispatcher(_ThreadWorkerLifecycle):
                         "blocked": True,
                         "message": proxy_message,
                     }
-            with conn:
-                for hold in holds:
-                    if hold["blocked"]:
-                        clear_external_service_block(conn, hold["service"])
-                        log_worker_queue_event(conn, "info", f"Manual queue start cleared the {hold['service']} hold.")
+            if hold["blocked"]:
+                with conn:
+                    clear_external_service_block(conn, "youtube")
+                    log_worker_queue_event(conn, "info", "Manual queue start cleared the YouTube hold.")
         finally:
             conn.close()
 
@@ -3071,11 +3070,10 @@ class WorkerQueueDispatcher(_ThreadWorkerLifecycle):
             conn.close()
 
     def _wait_for_worker(self, worker: Any) -> None:
-        while worker.is_running():
+        while worker.is_alive():
             if self._stop.wait(0.5):
                 worker.stop()
-            else:
-                continue
+                time.sleep(0.05)
 
     def _next_row(
         self,
@@ -3202,9 +3200,10 @@ class WorkerQueueDispatcher(_ThreadWorkerLifecycle):
             finally:
                 conn.close()
         monitor = connect(db_path)
+        rate_limit_token = queue_rate_limit_stop.set(self._stop.set)
         try:
             while not self._stop.is_set():
-                if monitor.execute("SELECT 1 FROM external_service_blocks WHERE service IN ('youtube', 'rate_limit')").fetchone():
+                if monitor.execute("SELECT 1 FROM external_service_blocks WHERE service='youtube'").fetchone():
                     self._stop.set()
                     break
                 if self._archivarix_retry_requested.is_set():
@@ -3410,6 +3409,8 @@ class WorkerQueueDispatcher(_ThreadWorkerLifecycle):
                         max(0.01, min(0.1, next_dispatch - time.monotonic()))
                     )
                     continue
+                if self._stop.is_set():
+                    break
                 queue_id = int(row.get("queue_id") or 0)
                 launched = False
                 launched_at: float | None = None
@@ -3598,6 +3599,7 @@ class WorkerQueueDispatcher(_ThreadWorkerLifecycle):
                     last_dispatch = launched_at or time.monotonic()
                     next_dispatch = last_dispatch + effective_job_delay
         finally:
+            queue_rate_limit_stop.reset(rate_limit_token)
             monitor.close()
             with self._lock:
                 metadata_workers = [worker for worker, _run_id in self._metadata_workers.values()]

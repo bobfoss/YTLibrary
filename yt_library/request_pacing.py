@@ -22,6 +22,7 @@ class QueueRateLimitStop(BaseException):
 
 
 _stop_on_429 = ContextVar("stop_on_http_429", default=False)
+queue_rate_limit_stop = ContextVar[Callable[[], None] | None]("queue_rate_limit_stop", default=None)
 
 
 @contextmanager

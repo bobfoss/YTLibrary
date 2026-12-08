@@ -64,8 +64,6 @@ const fields = {
   workerQueuePanel: document.getElementById('workerQueuePanel'),
   retryProxy: document.getElementById('retryProxy'),
   proxyBlock: document.getElementById('proxyBlock'),
-  rateLimitBlock: document.getElementById('rateLimitBlock'),
-  rateLimitMessage: document.getElementById('rateLimitMessage'),
   youtubeBlock: document.getElementById('youtubeBlock'),
   youtubeBlockMessage: document.getElementById('youtubeBlockMessage'),
   proxyBlockMessage: document.getElementById('proxyBlockMessage'),
@@ -992,9 +990,6 @@ function renderRuntimeStatus(data) {
   fields.startWorkerQueue.classList.toggle('primary', !queueWorkerActive);
   fields.stopWorkerQueue.classList.toggle('danger', queueWorkerActive);
 
-  const rateLimit = data.rateLimitBlock || {};
-  fields.rateLimitBlock.hidden = !rateLimit.blocked;
-  fields.rateLimitMessage.textContent = rateLimit.message || '';
   const youtubeBlock = data.youtubeBlock || {};
   fields.youtubeBlock.hidden = !youtubeBlock.blocked;
   fields.youtubeBlockMessage.textContent = youtubeBlock.message || '';

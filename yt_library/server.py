@@ -3278,6 +3278,8 @@ def serve(args: argparse.Namespace) -> None:
     conn = connect(db_path)
     try:
         conn.execute("SELECT 1 FROM playlists LIMIT 1")
+        with conn:
+            clear_external_service_block(conn, "rate_limit")
     except sqlite3.OperationalError as exc:
         raise SystemExit(f"Database schema migration failed: {exc}") from exc
     finally:

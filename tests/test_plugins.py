@@ -1005,6 +1005,8 @@ class PluginManagerTests(unittest.TestCase):
     def test_access_failure_stops_dispatch_and_retains_plugin_task(self) -> None:
         class ReplayPlugin(FakePlugin):
             def run_worker(self, worker_id, task, runtime):
+                if retry:
+                    return {"outcome": "found", "found": 1}
                 if source == "plugin_result":
                     return {"failed": 1, "outcome": "transient_failure", "message": message}
                 if source == "plugin_exception":
@@ -1027,6 +1029,7 @@ class PluginManagerTests(unittest.TestCase):
         )
         for source, message, reason in cases:
             with self.subTest(source=source), tempfile.TemporaryDirectory() as temp:
+                retry = False
                 root = Path(temp)
                 config = load_config(root / "config.json")
                 db_path = root / "library.sqlite3"
@@ -1069,12 +1072,29 @@ class PluginManagerTests(unittest.TestCase):
                     self.assertEqual(core.worker_queue_count(conn), 2)
                     run = conn.execute("SELECT status, outcome FROM plugin_worker_runs").fetchone()
                     self.assertEqual(tuple(run), ("interrupted", "cancelled"))
-                    self.assertEqual(core.external_service_block(conn, "rate_limit" if reason == "http_429" else "youtube")["reason_code"], reason)
+                    self.assertFalse(core.external_service_block(conn, "rate_limit")["blocked"])
+                    self.assertEqual(
+                        core.external_service_block(conn, "youtube")["reason_code"],
+                        "" if reason == "http_429" else reason,
+                    )
                     cookie = core.cookie_auth_statuses(conn)["youtube"]
                     self.assertEqual(cookie["status"], "rejected" if reason == "cookies_rejected" else "valid")
                     self.assertEqual(cookie["last_valid_at"], "2026-01-01T00:00:00Z")
                     if reason != "cookies_rejected":
                         self.assertEqual(cookie["checked_at"], cookie["last_valid_at"])
+                    if reason == "http_429":
+                        queued = conn.execute("SELECT queue_id FROM worker_queue WHERE source_key='subtitles'").fetchone()
+                        retry = True
+                        dispatcher = WorkerQueueDispatcher()
+                        self.assertTrue(dispatcher.start(
+                            db_path, cookies, root, config, manager, queue_ids=[queued["queue_id"]],
+                        )["started"])
+                        dispatcher._thread.join(5)
+                        self.assertFalse(dispatcher.is_alive())
+                        self.assertEqual(core.worker_queue_count(conn), 1)
+                        latest = conn.execute("SELECT status, outcome FROM plugin_worker_runs ORDER BY rowid DESC LIMIT 1").fetchone()
+                        self.assertEqual(tuple(latest), ("complete", "found"))
+                        continue
                     self.assertTrue(WorkerQueueDispatcher().start(db_path, cookies, root)["blocked"])
                     with conn:
                         conn.execute("DELETE FROM worker_queue")
