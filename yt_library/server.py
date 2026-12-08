@@ -2743,8 +2743,25 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
                 conn.close()
             self.send_json({"ok": removed, "removed": removed})
             return
-        if parsed.path == "/api/admin/queue/start":
-            dispatcher = self._start_worker_queue(resume_holds=params.get("resume_holds") == ["1"] or params.get("resume_youtube") == ["1"])
+        if parsed.path in {"/api/admin/queue/start", "/api/admin/queue/resume"}:
+            resume_holds = (
+                parsed.path.endswith("/resume")
+                or params.get("resume_holds") == ["1"]
+                or params.get("resume_youtube") == ["1"]
+            )
+            dispatcher = self._start_worker_queue(resume_holds=resume_holds)
+            if (
+                dispatcher.get("blocked")
+                and not resume_holds
+                and params.get("automatic") != ["1"]
+                and (self.headers.get("Origin") or self.headers.get("Sec-Fetch-Site") == "same-origin")
+            ):
+                # Older Admin tabs used the same URL as automatic starts.
+                self.send_json({
+                    "error": f"{dispatcher['message']} Reload Admin before using Start queue.",
+                    "dispatcher": dispatcher,
+                }, status=409)
+                return
             self.send_json({"ok": True, "dispatcher": dispatcher})
             return
         if parsed.path == "/api/admin/archivarix/retry":

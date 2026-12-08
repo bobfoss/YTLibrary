@@ -807,7 +807,9 @@ test('admin runtime polling owns queue controls and recovers on tab return', () 
   assert.match(adminSource, /const statusRequestTimeoutMs = 15000;/);
   assert.match(adminSource, /function renderRuntimeStatus\(data\)/);
   assert.match(adminSource, /'\/api\/admin\/runtime\/status'/);
-  assert.match(adminSource, /fields\.startWorkerQueue\.disabled = queueWorkerActive;/);
+  assert.match(adminSource, /fields\.startWorkerQueue\.disabled = queueWorkerActive \|\| queueStartPending;/);
+  assert.match(adminSource, /fields\.startWorkerQueue\.addEventListener\('click', startQueueNow\)/);
+  assert.match(adminSource, /AdminTransport\.postJson\('\/api\/admin\/queue\/resume'\)/);
   assert.match(adminSource, /fields\.stopWorkerQueue\.disabled = !queueWorkerRunning \|\| queueWorkerStopping;/);
   assert.match(adminSource, /function renderServiceUnavailable\(error\)/);
   assert.match(adminSource, /fields\.serviceStatus\.textContent = 'Unavailable';/);

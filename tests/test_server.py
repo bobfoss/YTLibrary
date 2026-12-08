@@ -2443,6 +2443,30 @@ class AdminServerTests(unittest.TestCase):
             self.assertFalse(response["proxyBlock"]["blocked"])
             self.assertEqual(scheduler.status(handler.config_data)["lastError"], "")
 
+    def test_queue_resume_distinguishes_manual_start_from_automatic_and_stale_admin(self) -> None:
+        cases = (
+            ("/api/admin/queue/resume", True, True, 200),
+            ("/api/admin/queue/start?resume_holds=1", True, True, 200),
+            ("/api/admin/queue/start?automatic=1", True, False, 200),
+            ("/api/admin/queue/start", False, False, 200),
+            ("/api/admin/queue/start", True, False, 409),
+        )
+        blocked = {"started": False, "blocked": True, "message": "YouTube returned HTTP 429."}
+        for url, browser, resume, status in cases:
+            with self.subTest(url=url, browser=browser):
+                handler = object.__new__(server.LibraryHandler)
+                handler.path = url
+                handler.headers = {"Sec-Fetch-Site": "same-origin"} if browser else {}
+                handler._start_worker_queue = Mock(return_value=blocked)
+                handler.send_json = Mock()
+                handler.do_POST()
+                handler._start_worker_queue.assert_called_once_with(resume_holds=resume)
+                args, kwargs = handler.send_json.call_args
+                self.assertEqual(kwargs.get("status", 200), status)
+                self.assertEqual(args[0]["dispatcher"], blocked)
+                if status == 409:
+                    self.assertIn("Reload Admin", args[0]["error"])
+
     def test_successful_queue_start_preserves_non_proxy_scheduler_error(self) -> None:
         scheduler = server.UpdateScheduler()
         scheduler._last_error = "YouTube authentication failed"

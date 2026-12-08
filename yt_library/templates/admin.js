@@ -58,6 +58,7 @@ const fields = {
   archivarixMaxInFlight: document.getElementById('archivarixMaxInFlight'),
   dispatchSettingsStatus: document.getElementById('dispatchSettingsStatus'),
   startWorkerQueue: document.getElementById('startWorkerQueue'),
+  startQueueStatus: document.getElementById('startQueueStatus'),
   stopWorkerQueue: document.getElementById('stopWorkerQueue'),
   workerQueueRows: document.getElementById('workerQueueRows'),
   workerQueuePanel: document.getElementById('workerQueuePanel'),
@@ -161,6 +162,7 @@ let updateScheduleDirty = false;
 let updateScheduleRevision = 0;
 let updateScheduleSaveTimer = null;
 let updateRequestPending = false;
+let queueStartPending = false;
 let advancedSaving = false;
 let advancedDirty = false;
 let advancedRevision = 0;
@@ -982,7 +984,10 @@ function renderRuntimeStatus(data) {
   fields.commonWorkerState.textContent = queueWorkerStopping ? 'stopping' : (queueWorkerRunning ? 'running' : 'idle');
   fields.commonWorkerState.className = `value ${queueWorkerActive ? 'running' : ''}`;
   syncQueueTiming(queueWorkerActive, queueStats);
-  fields.startWorkerQueue.disabled = queueWorkerActive;
+  fields.startWorkerQueue.disabled = queueWorkerActive || queueStartPending;
+  if (queueWorkerRunning && !queueStartPending) {
+    fields.startQueueStatus.hidden = true;
+  }
   fields.stopWorkerQueue.disabled = !queueWorkerRunning || queueWorkerStopping;
   fields.startWorkerQueue.classList.toggle('primary', !queueWorkerActive);
   fields.stopWorkerQueue.classList.toggle('danger', queueWorkerActive);
@@ -1313,15 +1318,35 @@ function loadStatus(options = {}) {
 }
 
 async function post(path, params = {}) {
-  if (path === '/api/admin/queue/start') {
-    fields.startWorkerQueue.classList.remove('primary');
-    fields.startWorkerQueue.disabled = true;
-  }
   const payload = await AdminTransport.postJson(path, params);
   scheduleActionPolls();
   loadStatus({ force: true }).catch(() => {});
   await loadRuntimeStatus({ force: true }).catch(() => {});
   return payload;
+}
+
+async function startQueueNow() {
+  if (queueStartPending) return;
+  queueStartPending = true;
+  fields.startWorkerQueue.disabled = true;
+  const status = fields.startQueueStatus;
+  status.hidden = false;
+  status.textContent = 'Starting queue…';
+  try {
+    const result = (await AdminTransport.postJson('/api/admin/queue/resume')).dispatcher;
+    if (result?.started) {
+      status.hidden = true;
+    } else {
+      status.textContent = result?.message || 'The queue did not confirm that it started.';
+    }
+  } catch (error) {
+    status.textContent = error.message;
+  } finally {
+    queueStartPending = false;
+    scheduleActionPolls();
+    loadStatus({ force: true }).catch(() => {});
+    await loadRuntimeStatus({ force: true }).catch(() => {});
+  }
 }
 
 function sleep(milliseconds) {
@@ -1789,7 +1814,7 @@ document.getElementById('queueProvidedTarget').addEventListener('click', async (
   try {
     await post('/api/admin/queue/add-target', { target });
     fields.providedQueueTarget.value = '';
-    await post('/api/admin/queue/start');
+    await post('/api/admin/queue/start', { automatic: 1 });
   } catch (error) {
     alert(error.message);
   }
@@ -1895,7 +1920,7 @@ document.getElementById('importTakeoutHistory').addEventListener('click', () => 
 });
 document.getElementById('reconcileHistory').addEventListener('click', () => post('/api/admin/history/reconcile').catch(error => alert(error.message)));
 document.getElementById('reconcilePlaylists').addEventListener('click', () => post('/api/admin/playlists/reconcile').catch(error => alert(error.message)));
-document.getElementById('startWorkerQueue').addEventListener('click', () => post('/api/admin/queue/start', { resume_holds: 1 }).catch(error => alert(error.message)));
+fields.startWorkerQueue.addEventListener('click', startQueueNow);
 fields.retryProxy.addEventListener('click', () => post('/api/admin/proxy/retry').catch(error => alert(error.message)));
 document.getElementById('retryArchivarix').addEventListener('click', () => post('/api/admin/archivarix/retry').catch(error => alert(error.message)));
 document.getElementById('rebuildWorkerQueue').addEventListener('click', () => {
