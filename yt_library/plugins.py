@@ -56,6 +56,7 @@ PLUGIN_HOST_FEATURES = frozenset(
         "video_discovery_v1",
         "video_facet_result_cards_v1",
         "unified_search_cards_v1",
+        "grouped_channel_search_v1",
         "standalone_search_cards_v1",
         "browser_collections_v1",
         "plugin_search_filters_v1",
@@ -2200,6 +2201,35 @@ class PluginManager:
         if any(not isinstance(item, Mapping) for item in payload.values()):
             raise TypeError("Plugin search items must be mappings")
         return {key: dict(value) for key, value in payload.items()}
+
+    def channel_search_lines(
+        self, plugin_id: str, video_ids: list[str], query: str, *, filters: Mapping[str, bool] | None = None,
+    ) -> dict[str, list[dict]]:
+        handler = getattr(self._search_instance(plugin_id), "channel_search_lines", None)
+        if not callable(handler):
+            return {}  # Older providers still contribute matching video IDs.
+        lines = handler(video_ids, query, **self._search_filter_kwargs(plugin_id, filters))
+        if not isinstance(lines, Mapping) or set(lines).difference(video_ids):
+            raise ValueError("Channel excerpts must belong to videos on this page")
+        for rows in lines.values():
+            if not isinstance(rows, list) or any(
+                not isinstance(row, Mapping) or not isinstance(row.get("target"), str)
+                or not isinstance(row.get("snippet"), str) for row in rows
+            ):
+                raise ValueError("Channel excerpts require a detail target and marked text")
+        return dict(lines)
+
+    def channel_search_descriptors(
+        self, plugin_id: str, query: str, *, video_ids: frozenset[str], filters: Mapping[str, bool] | None = None,
+    ) -> list[dict]:
+        if not video_ids or not query.strip():
+            return []
+        handler = getattr(self._search_instance(plugin_id), "channel_search_video_ids", None)
+        if not callable(handler):
+            return self.search_result_descriptors(plugin_id, query, video_ids=video_ids, filters=filters)
+        matches = handler(query, video_ids=video_ids, **self._search_filter_kwargs(plugin_id, filters))
+        ids = _normalized_video_ids(matches, "video_ids")
+        return [{"video_id": key, "pluginId": plugin_id} for key in ids.intersection(video_ids)]
 
     def filter_videos(
         self,

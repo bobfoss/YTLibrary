@@ -449,6 +449,11 @@
     .entity-card-slot:empty, .entity-card-plugin-contribution[hidden] { display: none; }
     .search-result-summary-slot { display: grid; gap: 5px; }
     .search-result-summary-slot:empty { display: none; }
+    .channel-match-lines section { margin-top: 6px; }
+    .channel-match-lines .match-line { display: block; overflow-wrap: anywhere; white-space: pre-wrap; }
+    .channel-match-lines a.match-line { color: var(--ink); text-decoration: none; }
+    .channel-match-lines a.match-line:is(:hover, :focus-visible) { text-decoration: underline; }
+    .channel-match-lines .match-line.annotation-tag { display: table; }
     .details { color: var(--muted); font-size: 13px; margin-top: 7px; display: flex; flex-wrap: wrap; gap: 6px; }
     .visibility-label { display: inline-flex; align-items: center; gap: 4px; }
     .visibility-label svg { width: 14px; height: 14px; flex: 0 0 auto; }

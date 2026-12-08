@@ -130,9 +130,10 @@ facts, transient PIDs, or other runtime-only data here.
   timed listens using sorting anchors, without assigning times to date-only rows.
   Saved exact Music listens remain in History after cookie expiry. Feed-only
   observations without exact dates sort last and stay outside the daily heatmap.
-- Nonblank channel searches use mixed-result search scoped to channel-owned
-  videos. Native text produces video cards, while transcript, comment, and
-  replay hits produce provider cards. Core merges them before pagination.
+- Nonblank channel searches return one card per channel-owned video. Core
+  groups native and plugin matches before sorting and pagination, then loads
+  excerpts for the page. Excerpt links open the matching detail panel in
+  context. Compact, grid and detailed cards show one, three and all hits per type.
   Playlist detail search and blank channel browsing retain the scoped video model.
   An empty channel query still represents that channel's video universe,
   including its title, filters, and complete scoped counts.

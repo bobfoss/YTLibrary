@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
 from . import __version__
-from .annotations import save_entity_annotation, tag_suggestions
+from .annotations import attach_video_note_matches, save_entity_annotation, tag_suggestions
 from .plugin_installation import Installer, maintenance_pending
 from .plugin_packages import PackageError
 from .config import (
@@ -290,7 +290,8 @@ def plugin_search_card_query_data(
                 options = plugin_search_filter_kwargs(params, plugin_id)
                 if video_ids is not None:
                     options["video_ids"] = video_ids
-                descriptors.extend(manager.search_result_descriptors(plugin_id, query, **options))
+                lookup = manager.channel_search_descriptors if video_ids is not None else manager.search_result_descriptors
+                descriptors.extend(lookup(plugin_id, query, **options))
             except DisabledSearchPluginError:
                 continue
             except Exception as exc:
@@ -303,9 +304,21 @@ def hydrate_plugin_search_cards(
     params: dict[str, list[str]] | None = None,
 ) -> None:
     grouped: dict[str, list[dict]] = {}
+    channel_videos: dict[str, dict[str, dict]] = {}
     for result in data.get("results", []):
+        for plugin_id in result.get("channelMatches", {}):
+            channel_videos.setdefault(plugin_id, {})[result["item"]["video_id"]] = result["channelMatches"]
         if result.get("kind") == "plugin":
             grouped.setdefault(result["pluginId"], []).append(result)
+    for plugin_id, videos in channel_videos.items():
+        try:
+            lines = manager.channel_search_lines(
+                plugin_id, list(videos), query, **plugin_search_filter_kwargs(params or {}, plugin_id),
+            )
+            for video_id, rows in lines.items():
+                videos[video_id][plugin_id] = rows
+        except Exception as exc:
+            errors.append({"id": plugin_id, "label": plugin_id, "message": str(exc)})
     for plugin_id, results in grouped.items():
         try:
             items = manager.hydrate_search_results(
@@ -1579,11 +1592,25 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
                 conn.close()
             self.send_json(data)
             return
+        if match := re.fullmatch(r"/api/videos/([A-Za-z0-9_-]{11})/match-lines", parsed.path):
+            params = urllib.parse.parse_qs(parsed.query)
+            query = (params.get("q") or [""])[0].strip()
+            provider = (params.get("panel") or [""])[0]
+            try:
+                rows = self.plugin_manager.channel_search_lines(provider, [match[1]], query) if query else {}
+            except (LookupError, RuntimeError, TypeError, ValueError) as exc:
+                self.send_json({"error": str(exc)}, status=400)
+                return
+            self.send_json({"lines": rows.get(match[1], [])})
+            return
         if parsed.path.startswith("/api/videos/"):
             video_id = urllib.parse.unquote(parsed.path[len("/api/videos/") :])
             conn = connect(self.db_path)
             try:
                 data = video_detail_data(conn, video_id)
+                note_query = (urllib.parse.parse_qs(parsed.query).get("match_note") or [""])[0]
+                if data and note_query:
+                    attach_video_note_matches(conn, [data], note_query)
             finally:
                 conn.close()
             if data is None:

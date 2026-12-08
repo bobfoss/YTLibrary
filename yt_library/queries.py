@@ -15,6 +15,7 @@ from .annotations import (
     annotation_presence,
     annotation_search_matches,
     attach_annotations,
+    attach_video_note_matches,
 )
 from .broadcasts import effective_broadcast_status, effective_broadcast_status_sql
 from .history_projection import (
@@ -2588,7 +2589,6 @@ def _omni_video_sql_data(
     native_text_match = " OR ".join(f"({match})" for match in video_matches) or "0"
     if has_video_search_matches:
         video_matches.append(video_search_match_sql)
-    native_result_clause = " AND candidate.native_text_hit = 1" if video_channel_id else ""
     channel_scope_clause = "AND v.channel_id = :video_channel_id" if video_channel_id else ""
     stats_scope_clause = (
         "AND video_id IN (SELECT video_id FROM videos WHERE channel_id = :video_channel_id)"
@@ -2998,7 +2998,7 @@ def _omni_video_sql_data(
     filtered_total = int(
         conn.execute(
             f"SELECT COUNT(*) FROM temp.omni_video_candidates candidate "
-            f"WHERE {native_filter_clause} AND {plugin_match_clause}{native_result_clause}",
+            f"WHERE {native_filter_clause} AND {plugin_match_clause}",
             sql_params,
         ).fetchone()[0]
         or 0
@@ -3023,7 +3023,7 @@ def _omni_video_sql_data(
         f"""
         SELECT *
         FROM temp.omni_video_candidates candidate
-        WHERE {native_filter_clause} AND {plugin_match_clause}{native_result_clause}
+        WHERE {native_filter_clause} AND {plugin_match_clause}
         ORDER BY {order_by}
         LIMIT :candidate_limit
         """,
@@ -3043,7 +3043,8 @@ def _omni_video_sql_data(
             "kind": "video",
             "score": int(row["score"]),
             "matchedDescription": (
-                not title_hit and (video_channel_id or not plugin_search_hit) and not annotation_search_hit
+                not title_hit and not annotation_search_hit
+                and (bool(row["native_text_hit"]) if video_channel_id else not plugin_search_hit)
             ),
             "item": item,
             "_title": row["sort_title"],
@@ -3059,6 +3060,11 @@ def _omni_video_sql_data(
             for plugin_id, video_ids in active_video_search_match_memberships.items()
             if not video_channel_id and item["video_id"] in video_ids
         )
+        if video_channel_id:
+            result["channelMatches"] = {
+                plugin_id: [] for plugin_id, ids in active_video_search_match_memberships.items()
+                if item["video_id"] in ids
+            }
         result["_native_pre_filtered"] = True
         result["_sql_video_candidate"] = True
         results.append(result)
@@ -3150,6 +3156,10 @@ def omni_search_data(
         for row in video_bound_descriptors:
             memberships.setdefault(row["pluginId"], set()).add(row["video_id"])
         video_search_match_memberships = memberships
+    if video_channel_id:
+        # These IDs now participate in the canonical video query, including counts and sort.
+        plugin_result_descriptors = ()
+        video_bound_descriptors = []
     active_result_kinds = (
         set(OMNI_SEARCH_KIND_ORDER)
         if result_kinds is None
@@ -3756,7 +3766,7 @@ def omni_search_data(
             active_video_search_match_memberships=active_video_search_match_memberships,
             sort=sort,
             include_filtered_ids=bool(
-                video_channel_id or video_bound_descriptors or provider_tracks
+                video_bound_descriptors or provider_tracks
                 or (represented_listens and plugin_result_descriptors)
             ),
             video_channel_id=video_channel_id,
@@ -4136,6 +4146,8 @@ def omni_search_data(
             }
     watch_zone = ZoneInfo(display_timezone or "UTC")
     _hydrate_omni_videos(conn, page, history_table=history_table, watch_zone=watch_zone)
+    if video_channel_id and query and "notes" in active_search_fields:
+        attach_video_note_matches(conn, [row["item"] for row in page if row["kind"] == "video"], query)
     _add_omni_video_links(conn, page)
     if plugin_history_events:
         videos = [row["item"] for row in page if row["kind"] == "video"]
@@ -4187,7 +4199,7 @@ def omni_search_data(
         "watchTimelineRange": (
             None if video_channel_id else _search_watch_timeline_range(conn, plugin_history_events or (), watch_zone)
         ),
-        **({"sourceVideoTotal": len(eligible_sql_video_ids)} if video_channel_id else {}),
+        **({"sourceVideoTotal": counts["videos"]} if video_channel_id else {}),
         "total": total,
         "counts": counts,
         "metaCounts": meta_counts,

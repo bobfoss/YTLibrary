@@ -349,7 +349,15 @@
     const remoteThumbnail = typeof options.thumbnailUrl === 'string' && options.thumbnailUrl.startsWith('https://')
       ? options.thumbnailUrl : '';
     if (options.thumbnailPath || remoteThumbnail) {
-      article.append(thumbnailWithProgress(options.thumbnailPath, options.progressVideo || {}, remoteThumbnail));
+      const thumbnail = thumbnailWithProgress(options.thumbnailPath, options.progressVideo || {}, remoteThumbnail);
+      if (options.thumbnailHref) {
+        const link = document.createElement('a');
+        link.className = 'thumb-link';
+        link.href = options.thumbnailHref;
+        link.setAttribute('aria-label', options.title || 'Video');
+        link.append(thumbnail);
+        article.append(link);
+      } else article.append(thumbnail);
     } else if (options.thumbnailPlaceholder) {
       const placeholder = document.createElement('div');
       placeholder.className = 'thumb-wrap';
@@ -367,6 +375,7 @@
       ${options.availabilityHtml
         ? `<div class="video-availability-row">${options.availabilityHtml}${options.typeDecoratorHtml || ''}${options.aiDisclosureDecoratorHtml || ''}${options.autoDubbedDecoratorHtml || ''}${options.compactAvailabilityHtml || ''}<span class="entity-card-slot entity-card-primary-metadata" data-entity-card-slot="primaryMetadata"></span></div>`
         : ''}
+    ` + (options.content ? '' : `
       ${options.movieMetadataHtml || ''}
       ${options.featureMetadataHtml || ''}
       ${options.contentWarningHtml || ''}
@@ -382,10 +391,12 @@
       ${options.sparklineHtml || ''}
       ${options.reactionHtml || ''}
       ${uploaderCategoryHtml(options.uploaderCategory)}
+    `) + `
       <div class="entity-card-decoration-row">
         <div class="entity-card-slot entity-card-secondary-metadata" data-entity-card-slot="secondaryMetadata"></div>
-        ${options.annotationMetaHtml || ''}
+        ${options.content ? '' : options.annotationMetaHtml || ''}
       </div>
+    ` + (options.content ? '' : `
       ${options.annotationNoteHtml || ''}
       <div class="search-result-summary-slot" data-search-result-slot="summaries"></div>
       ${options.descriptionHtml
@@ -393,7 +404,8 @@
         : (options.description ? `<div class="description" data-search-result-native-summary>${escapeHtml(options.description)}</div>` : '')}
       ${detailRowHtml(options.sources)}
       ${options.playlistSourcesHtml || ''}
-    `;
+    `);
+    if (options.content) body.append(options.content);
     article.append(body);
     return article;
   }

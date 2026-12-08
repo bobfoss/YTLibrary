@@ -248,6 +248,20 @@ def annotation_search_matches(
     return matches
 
 
+def attach_video_note_matches(conn: sqlite3.Connection, videos: list[dict], query: str) -> None:
+    by_id = {v["video_id"]: v for v in videos if v.get("note")}
+    expression = _fts_query(query)
+    if not by_id or not expression:
+        return
+    placeholders = ",".join("?" for _ in by_id)
+    for video_id, note in conn.execute(f"""
+        SELECT entity_id, highlight(entity_note_fts, 2, '<mark>', '</mark>')
+        FROM entity_note_fts WHERE entity_note_fts MATCH ? AND entity_kind='video'
+          AND entity_id IN ({placeholders})
+    """, (expression, *by_id)):
+        by_id[video_id]["matchedNote"] = note
+
+
 def annotation_presence(item: Mapping[str, Any]) -> str:
     return "with_note" if str(item.get("note") or "").strip() else "without_note"
 

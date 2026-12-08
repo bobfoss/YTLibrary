@@ -62,27 +62,30 @@ class UnifiedSearchCardTests(unittest.TestCase):
         self.assertEqual(filtered["counts"]["plugins"], {"example": 1})
         self.assertEqual({row["item"]["video_id"] for row in filtered["results"]}, {"ABCDEFGHIJK"})
 
-    def test_channel_search_keeps_plugin_only_matches_separate_and_scoped(self):
+    def test_channel_search_groups_all_sources_before_sort_and_pagination(self):
         self.conn.execute("INSERT INTO channels(channel_id, title) VALUES ('UCtarget', 'Needle channel')")
         self.conn.execute("UPDATE videos SET channel_id='UCtarget', upload_date='2024-01-01'")
         self.conn.execute("UPDATE videos SET title='Transcript only' WHERE video_id='abcdefghijk'")
         core.upsert_video(self.conn, "xXxXxXxXxXx", title="Needle elsewhere", channel_id="UCother")
         self.descriptors.extend([
+            dict(self.descriptors[0], id="third", pluginId="another"),
+            dict(self.descriptors[0], id="fourth"),
             dict(self.descriptors[0], id="elsewhere", video_id="xXxXxXxXxXx"),
             dict(self.descriptors[0], id="independent", standalone=True),
         ])
-        pages = [self.search(video_channel_id="UCtarget", limit=1, offset=offset) for offset in range(3)]
-        self.assertEqual([page["total"] for page in pages], [3, 3, 3])
-        self.assertEqual([page["sourceVideoTotal"] for page in pages], [2, 2, 2])
+        pages = [self.search(video_channel_id="UCtarget", limit=1, offset=offset) for offset in range(2)]
+        self.assertEqual([page["total"] for page in pages], [2, 2])
+        self.assertEqual([page["sourceVideoTotal"] for page in pages], [2, 2])
         self.assertEqual(
             [(row["kind"], row.get("id") or row["item"]["video_id"]) for page in pages for row in page["results"]],
-            [("plugin", "late"), ("plugin", "early"), ("video", "ABCDEFGHIJK")],
+            [("video", "ABCDEFGHIJK"), ("video", "abcdefghijk")],
         )
-        self.assertEqual(pages[0]["counts"]["videos"], 1)
+        self.assertEqual(pages[0]["counts"]["videos"], 2)
+        self.assertEqual(set(pages[1]["results"][0]["channelMatches"]), {"another", "example"})
         only_cards = self.search(video_channel_id="UCtarget", search_fields=set())
         self.assertEqual(only_cards["total"], 2)
         restricted = self.search(video_channel_id="UCtarget", video_id_exclusion_filters=[{"abcdefghijk"}])
-        self.assertEqual(restricted["total"], 2)
+        self.assertEqual(restricted["total"], 1)
         self.assertEqual(restricted["sourceVideoTotal"], 1)
         native_only = omni_search_data(self.conn, "needle", video_channel_id="UCtarget")
         self.assertEqual([row["item"]["video_id"] for row in native_only["results"]], ["ABCDEFGHIJK"])
@@ -109,6 +112,15 @@ class UnifiedSearchCardTests(unittest.TestCase):
         self.assertEqual(pages[0]["counts"]["plugins"], {"example": 4})
         standalone_only = omni_search_data(self.conn, "", result_kinds=set(), plugin_result_descriptors=descriptors)
         self.assertEqual(standalone_only["total"], 4)
+
+    def test_channel_notes_keep_fts_marks_across_separate_lines(self):
+        self.conn.execute("INSERT INTO channels(channel_id) VALUES ('UCtarget')")
+        self.conn.execute("UPDATE videos SET channel_id='UCtarget', note=? WHERE video_id='abcdefghijk'",
+                          ("First singing line\nUnrelated\nA later note",))
+        data = omni_search_data(self.conn, "sing lat", search_fields={"notes"}, video_channel_id="UCtarget")
+        self.assertEqual(data["total"], 1)
+        self.assertEqual(data["results"][0]["item"]["matchedNote"],
+                         "First <mark>singing</mark> line\nUnrelated\nA <mark>later</mark> note")
 
     def test_plugin_only_text_match_enters_the_native_video_filter_pipeline(self):
         payload = self.search(query="a phrase only the plugin indexed", search_fields=set())

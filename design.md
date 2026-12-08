@@ -1008,16 +1008,22 @@ result, and use the host highlighting helpers for marked snippets. There is no
 imperative native-card decoration hook.
 
 Scoped playlist searches preserve `pluginSearchMatches` and reuse native-card
-presentations. Nonblank channel searches instead request mixed results from
+presentations. Nonblank channel searches request video results from
 `/api/search` with `video_channel_id`. Core checks the source video's channel
-and active filters, then merges and paginates matching video and provider
-cards. A video card requires its own title, description, tag, or note match.
-Providers can reuse their unified search methods or implement
-`scoped_search_result_descriptors(query, *, video_ids)` to narrow the lookup
-before reading their catalog. The host passes the same declared filter
-options and hydrates via the existing method. Scoped descriptors may carry
-date-only ISO dates. Browser providers may declare `search.channelResults`
-to opt into channel cards while keeping their existing Home presentation.
+and active filters, then counts, sorts and paginates distinct videos. The
+additive host feature is `grouped_channel_search_v1`. Providers
+may supply `channel_search_video_ids(query, *, video_ids)` to avoid loading
+metadata during matching. Existing scoped descriptors also supply eligible IDs.
+Core calls `channel_search_lines(video_ids, query)` once per provider for matching
+videos on the page, passing the same declared author filters. Each line has
+a plugin-owned stable `target`, a marked `snippet`, and optional `offsetMs` and
+`label`. Compact and grid show one and three lines per type with an overflow
+indicator. Detailed shows all. The video URL carries the query, native fields,
+panel and optional target. After mounting, core calls the selected provider's
+`videoDetail.revealMatch(panel, context, host)` with current matches. Providers
+reveal the normal context and return the element to scroll to. A plugin can
+also supply `search.renderContent(item, host)` for its standalone cards. Core
+batches parent video metadata, renders the shared header and applies decorators.
 
 The second pattern is a separate result type. Use it only when results are not
 best represented as canonical host entities. Omit both `videoFacet` and

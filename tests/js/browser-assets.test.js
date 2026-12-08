@@ -572,7 +572,7 @@ test('channel detail search stays scoped to channel-owned videos', () => {
   assert.match(indexSource, /function browserSearchFieldAppliesToCurrentContext\(plugin\)[\s\S]{0,220}selected\.startsWith\('__channel__:'\)[\s\S]{0,60}'videos'/);
   assert.match(indexSource, /if \(selected\.startsWith\('__channel__:'\)\)[\s\S]{0,220}const nextActive = Boolean\(search\.value\.trim\(\)\)[\s\S]{0,140}activeSearchScope = 'videos'[\s\S]{0,140}if \(nextActive\) applySearchPresetState\(activeSearchScope\)[\s\S]{0,100}updateCurrentUrl\(true\)/);
   assert.match(indexSource, /const searchResults = query \? \(payload.results \|\| \[\]\) : scopedVideoSearchResults/);
-  assert.match(indexSource, /fetchChannelSearch\(channelId, query\);[\s\S]{0,1500}prepareBrowserSearchResultPresentations\([\s\S]{0,950}searchResultCardFor\(result/);
+  assert.match(indexSource, /fetchChannelSearch\(channelId, query\);[\s\S]{0,2400}groupedChannelCard\(result, query/);
 });
 
 test('foreground loads share the app loading status lifecycle', () => {
