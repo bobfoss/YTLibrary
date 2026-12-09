@@ -34,8 +34,12 @@
     }
     * { box-sizing: border-box; }
     body { margin: 0; min-height: 100vh; background: var(--bg); color: var(--ink); }
-    main { width: 100%; margin: 0 auto; padding: 24px; }
-    header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 18px; }
+    main { width: 100%; margin: 0 auto; padding: 0 24px 24px; }
+    .admin-header {
+      position: sticky; top: 0; z-index: 2; background: var(--bg);
+      display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 16px;
+      padding: 24px 0 8px; margin-bottom: 18px; border-bottom: 1px solid var(--line);
+    }
     .header-title { display: flex; align-items: baseline; gap: 12px; }
     h1 { font-size: 28px; margin: 0; }
     h2 { font-size: 20px; margin: 0; }
@@ -59,7 +63,7 @@
     .plugin-enabled-status:empty { display: none; }
     .plugin-enabled-toggle:disabled + .theme-track { cursor: not-allowed; opacity: 0.55; }
     .plugin-process-block + .plugin-process-block { margin-top: 14px; }
-    .workstream { border-top: 1px solid var(--line); padding-top: 18px; }
+    .workstream + .workstream { border-top: 1px solid var(--line); padding-top: 18px; }
     .workstream-header { display: flex; justify-content: space-between; align-items: baseline; gap: 14px; margin-bottom: 12px; }
     .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin-bottom: 12px; }
     .panel { border: 1px solid var(--line); border-radius: 8px; background: var(--panel); padding: 14px; }
@@ -79,12 +83,13 @@
     .update-time-input { width: 110px; }
     .update-minute-select { width: 72px; }
     .update-time-label[hidden], .update-time-label [hidden] { display: none; }
-    .header-settings { display: grid; justify-items: end; gap: 8px; }
-    .header-settings-row { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: end; gap: 8px; }
-    .timezone-settings-row { display: grid; grid-template-columns: 260px auto; justify-items: start; }
+    .header-controls { display: grid; min-width: 0; justify-items: end; gap: 8px; margin-inline-start: auto; }
+    .timezone-settings-row {
+      display: grid; grid-template-columns: 260px auto; justify-content: end; justify-items: start; align-items: end;
+      gap: 8px; margin-bottom: 18px;
+    }
     .timezone-settings-row > button { grid-column: 2; grid-row: 1; align-self: end; }
-    .header-settings label { text-align: left; }
-    .service-controls { display: flex; align-items: center; gap: 8px; min-height: 36px; }
+    .service-controls { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 8px; min-height: 36px; }
     .service-state { display: grid; gap: 2px; }
     .service-state-line { display: flex; align-items: center; gap: 8px; }
     .service-controls strong { font-size: 14px; }
@@ -188,15 +193,14 @@
     .service-block strong { display: block; margin-bottom: 3px; }
     .service-block .message { color: var(--muted); font-size: 13px; }
     @media (max-width: 700px) {
-      main { padding: 16px; }
-      header, .workstream-header { display: block; }
-      .header-settings { justify-items: start; margin-top: 12px; }
+      main { padding: 0 16px 16px; }
+      .admin-header { display: block; padding-top: 16px; }
+      .workstream-header { display: block; }
+      .header-controls { justify-items: start; margin-top: 12px; }
       .header-current-time { justify-self: start; }
-      .service-controls { flex-wrap: wrap; }
-      .header-settings-row { justify-content: flex-start; }
-      .timezone-settings-row { display: flex; }
+      .service-controls { justify-content: flex-start; }
+      .timezone-settings-row { display: flex; flex-wrap: wrap; justify-content: flex-start; }
       .week-start-setting { flex-basis: 100%; }
-      .header-settings label { text-align: left; }
       .proxy-input { width: min(100%, 320px); }
       .wide-input { width: min(100%, 720px); }
       .log-panel { padding: 12px; }
@@ -232,13 +236,13 @@
 </head>
 <body>
   <main>
-    <header>
+    <header class="admin-header">
       <div class="header-title">
         <h1>YT Library Admin</h1>
         <span class="metric" aria-label="YT Library version">v{{YTL_VERSION}}</span>
         <a href="/">Main</a>
       </div>
-      <div class="header-settings">
+      <div class="header-controls">
         <div class="service-controls">
           <div class="service-state advanced-only">
             <div class="service-state-line">
@@ -265,29 +269,30 @@
           </div>
         </div>
         <div id="currentDateTime" class="metric header-current-time"></div>
-        <div class="header-settings-row timezone-settings-row advanced-only">
-          <label>IANA time zone<input id="displayTimezone" class="timezone-input" type="text" placeholder="America/Los_Angeles"></label>
-          <button id="detectTimezone" type="button">Use browser time zone</button>
-          <fieldset class="week-start-setting">
-            <legend>Week start</legend>
-            <div class="week-start-options" role="radiogroup" aria-label="Week start">
-              <label><input id="weekStartSunday" type="radio" name="weekStart" value="sunday" checked>Sunday</label>
-              <label><input id="weekStartMonday" type="radio" name="weekStart" value="monday">Monday</label>
-            </div>
-          </fieldset>
-          <label class="checkbox hide-empty-filters-setting"><input id="hideEmptyFilters" type="checkbox" checked>Hide empty filters</label>
-          <div class="network-settings">
-            <label class="checkbox"><input id="useProxy" type="checkbox" aria-controls="proxyAddress">Use proxy</label>
-            <div id="proxyAddress" class="proxy-address" hidden>
-              <span id="proxyUrlError" class="metric warn" aria-live="polite" hidden></span>
-              <input id="proxyUrl" class="proxy-input" type="text" aria-label="SOCKS5 proxy URL" aria-describedby="proxyUrlError" placeholder="socks5h://127.0.0.1:1080">
-            </div>
-            <label class="checkbox"><input id="youtubeDataApiEnabled" type="checkbox">Use YouTube Data API for playlist dates</label>
-            <span id="settingsStatus" class="metric settings-status" role="status"></span>
-          </div>
-        </div>
       </div>
     </header>
+
+    <div class="timezone-settings-row advanced-only">
+      <label>IANA time zone<input id="displayTimezone" class="timezone-input" type="text" placeholder="America/Los_Angeles"></label>
+      <button id="detectTimezone" type="button">Use browser time zone</button>
+      <fieldset class="week-start-setting">
+        <legend>Week start</legend>
+        <div class="week-start-options" role="radiogroup" aria-label="Week start">
+          <label><input id="weekStartSunday" type="radio" name="weekStart" value="sunday" checked>Sunday</label>
+          <label><input id="weekStartMonday" type="radio" name="weekStart" value="monday">Monday</label>
+        </div>
+      </fieldset>
+      <label class="checkbox hide-empty-filters-setting"><input id="hideEmptyFilters" type="checkbox" checked>Hide empty filters</label>
+      <div class="network-settings">
+        <label class="checkbox"><input id="useProxy" type="checkbox" aria-controls="proxyAddress">Use proxy</label>
+        <div id="proxyAddress" class="proxy-address" hidden>
+          <span id="proxyUrlError" class="metric warn" aria-live="polite" hidden></span>
+          <input id="proxyUrl" class="proxy-input" type="text" aria-label="SOCKS5 proxy URL" aria-describedby="proxyUrlError" placeholder="socks5h://127.0.0.1:1080">
+        </div>
+        <label class="checkbox"><input id="youtubeDataApiEnabled" type="checkbox">Use YouTube Data API for playlist dates</label>
+        <span id="settingsStatus" class="metric settings-status" role="status"></span>
+      </div>
+    </div>
 
     <div id="initializeControls" class="controls initialize-controls">
       <button id="initializeLibrary" type="button">Initialize</button>
