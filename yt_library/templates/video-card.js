@@ -334,8 +334,9 @@
     const localTitle = title && options.localUrl
       ? `<a class="playlist-title" href="${escapeHtml(options.localUrl)}">${title}</a>`
       : '';
+    const externalLabel = escapeHtml(options.externalLabel || 'YouTube');
     const externalTitle = options.externalUrl && options.externalIconHtml
-      ? `<a class="external-link" href="${escapeHtml(options.externalUrl)}" target="_blank" rel="noreferrer" title="Open on YouTube" aria-label="Open ${escapeHtml(titleText)} on YouTube">${options.externalIconHtml}</a>`
+      ? `<a class="external-link" href="${escapeHtml(options.externalUrl)}" target="_blank" rel="noreferrer" title="Open on ${externalLabel}" aria-label="Open ${escapeHtml(titleText)} on ${externalLabel}">${options.externalIconHtml}</a>`
       : '';
     if (localTitle || externalTitle) {
       return `<div class="title-row">${localTitle || `<div class="video-title">${title}</div>`}${externalTitle}<span class="entity-card-slot entity-card-actions" data-entity-card-slot="actions"></span></div>`;
@@ -355,7 +356,8 @@
         const link = document.createElement('a');
         link.className = 'thumb-link';
         link.href = thumbnailHref;
-        link.setAttribute('aria-label', options.title ? `Open video details for ${options.title}` : 'Open video details');
+        const label = options.detailLabel || 'video';
+        link.setAttribute('aria-label', options.title ? `Open ${label} details for ${options.title}` : `Open ${label} details`);
         link.append(thumbnail);
         article.append(link);
       } else article.append(thumbnail);

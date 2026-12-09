@@ -56,6 +56,19 @@ class BrowserCollectionTests(unittest.TestCase):
         self.record.configured["enabled"] = False
         self.assertFalse(handler._handle_page_get("/example"))
 
+    def test_collection_can_claim_only_one_enabled_item_segment(self) -> None:
+        self.plugin.browser_collection["item_details"] = True
+        self.assertTrue(self.manager.statuses()[0]["browserCollection"]["itemDetails"])
+        handler = object.__new__(LibraryHandler)
+        handler.plugin_manager = self.manager
+        handler.render_page = Mock(return_value=b"shell")
+        handler._send_bytes = Mock()
+        self.assertTrue(handler._handle_page_get("/example/-item_123/"))
+        for path in ("/example/a/b", "/example/..", "/example/a%2Fb", "/other/a"):
+            self.assertFalse(handler._handle_page_get(path))
+        self.record.configured["enabled"] = False
+        self.assertFalse(handler._handle_page_get("/example/-item_123"))
+
     def test_renamed_page_serves_only_its_declared_route(self) -> None:
         del self.plugin.browser_collection
         self.plugin.browser_page = {"label": "Example", "path": "/reports"}

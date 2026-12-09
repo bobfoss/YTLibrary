@@ -195,6 +195,9 @@ facts, transient PIDs, or other runtime-only data here.
   exact activity projections and collection sections/headers. Manual history
   refresh is under Admin > Advanced > Plugins > YT Music; the Music page is
   read-only. Its package is not yet published in the release catalog.
+  Collection item details at `/music/<video-id>` reuse the video detail card and
+  show Music listening history. Music cards link there from Search, History,
+  and the collection. The detail title and external icon open YouTube Music.
 - My Activity record identity combines Google's opaque token and timestamp;
   the same token can identify different YouTube/Music occurrences. Exact watch
   event identity remains video ID plus timestamp, with no schema migration.

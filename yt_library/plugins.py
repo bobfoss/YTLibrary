@@ -59,6 +59,7 @@ PLUGIN_HOST_FEATURES = frozenset(
         "grouped_channel_search_v1",
         "standalone_search_cards_v1",
         "browser_collections_v1",
+        "browser_collection_item_details_v1",
         "plugin_search_filters_v1",
         "youtube_account_identity_v1",
         "partial_video_search_v1",
@@ -743,7 +744,7 @@ def _browser_assets(instance: Any) -> list[dict[str, str]]:
     return assets
 
 
-def _browser_collection(plugin_id: str, instance: Any) -> dict[str, str] | None:
+def _browser_collection(plugin_id: str, instance: Any) -> dict[str, Any] | None:
     value = getattr(instance, "browser_collection", None)
     if value is None:
         return None
@@ -752,6 +753,10 @@ def _browser_collection(plugin_id: str, instance: Any) -> dict[str, str] | None:
     if plugin_id in {"search", "videos", "clips", "playlists", "channels", "history", "admin", "api", "plugins"}:
         raise ValueError("Plugin browser collection conflicts with a host route")
     result = {"path": f"/{plugin_id}", "label": str(value["label"]).strip()}
+    if "item_details" in value and type(value["item_details"]) is not bool:
+        raise ValueError("Plugin browser collection item_details must be boolean")
+    if value.get("item_details") is True:
+        result["itemDetails"] = True
     if "section" in value:
         section = str(value["section"]).strip()
         if not section or len(section) > 80:
@@ -1656,11 +1661,16 @@ class PluginManager:
 
     def has_browser_collection(self, path: str) -> bool:
         path = path.rstrip("/")
+        parent, _, item = path.rpartition("/")
         for record in self._records.values():
             if record.configured.get("enabled") is not True or record.state != "loaded" or record.instance is None:
                 continue
-            definition = _browser_collection(record.plugin_id, record.instance) or _browser_page(record.plugin_id, record.instance)
+            collection = _browser_collection(record.plugin_id, record.instance)
+            definition = collection or _browser_page(record.plugin_id, record.instance)
             if definition and definition["path"] == path:
+                return True
+            if (collection and collection.get("itemDetails") and collection["path"] == parent
+                    and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", item)):
                 return True
         return False
 

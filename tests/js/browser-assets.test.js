@@ -539,16 +539,25 @@ test('playlist detail reuses the sidebar video search facets', () => {
   assert.doesNotMatch(indexSource, /function playlistVideoFiltersHtml/);
 });
 
-test('scoped searches surface incomplete results without caching their facet counts', () => {
+test('scoped searches surface incomplete results without caching their facet counts', async () => {
   const indexSource = source('index.js');
   const fetchCollection = indexSource.slice(indexSource.indexOf('async function fetchVideoCollection('),
     indexSource.indexOf('async function fetchChannelPlaylists('));
   assert.match(fetchCollection, /const payload = await fetchViewData\(path\);\s*if \(payload.resultsIncomplete \|\| payload.pluginErrors\?\.length\) return payload;/);
   assert.equal((indexSource.match(/const pluginErrors = \[\.\.\.\(payload.pluginErrors \|\| \[\]\)\];/g) || []).length, 3);
   assert.match(indexSource, /if \(!payload.resultsIncomplete\) scheduleAdjacentPagePrefetch\(pageInfo, page => fetchVideoCollection/);
-  assert.match(indexSource, /throw new Error\(payload.message \|\| payload.error/);
-  const context = {pageSizeNumber: () => 100, remotePageInfo: (total, length, limit) => ({total, length, limit})};
-  vm.runInNewContext(namedFunctionSource(indexSource, 'remotePayloadPageInfo'), context);
+  const context = {
+    pageSizeNumber: () => 100,
+    remotePageInfo: (total, length, limit) => ({total, length, limit}),
+    viewDataCache: new Map(),
+    viewDataCacheLimit: 1,
+    cachedRequest: (cache, path, fetchData) => fetchData(),
+    fetch: async () => ({ok: false, status: 404, json: async () => ({message: 'Item missing'})}),
+  };
+  vm.createContext(context);
+  vm.runInContext(namedFunctionSource(indexSource, 'remotePayloadPageInfo'), context);
+  vm.runInContext(namedFunctionSource(indexSource, 'fetchViewData'), context);
+  await assert.rejects(context.fetchViewData('/api/videos/example'), {message: 'Item missing', status: 404});
   assert.equal(context.remotePayloadPageInfo({total: 1, limit: 100, resultsIncomplete: true}, 1).resultsIncomplete, true);
   assert.equal(context.remotePayloadPageInfo({total: 2, limit: 100}, 2).resultsIncomplete, false);
 });
@@ -2074,17 +2083,32 @@ test('Search and History share watch terminology without inferring Music from ca
 
 test('History labels provider listens and keeps undated feed groups explicit', () => {
   const indexSource = source('index.js');
-  const context = {window: {YTLibraryTime: {format: value => `local:${value}`}}};
+  const context = {
+    window: {YTLibraryTime: {format: value => `local:${value}`}},
+    videoWatchTerms: () => ({action: 'Listened'}),
+    escapeHtml: value => value,
+    compactWatchCountHtml: () => '',
+    historyRowDateKey: () => '',
+    localCollectionItemHref: (provider, id) => provider === 'music' ? `/music/${id}` : '',
+    playlistVideoCardFor: (video, options) => ({
+      classList: {add() {}, toggle() {}},
+      options,
+    }),
+  };
   vm.createContext(context);
   vm.runInContext(namedFunctionSource(indexSource, 'historyWatchedAtLabel'), context);
   assert.equal(context.historyWatchedAtLabel({time_quality: 'exact', watched_at: '2026-11-22T00:00:00Z'}), 'local:2026-11-22T00:00:00Z');
   assert.equal(context.historyWatchedAtLabel({played_label: 'Last week'}), 'Last week');
   const card = namedFunctionSource(indexSource, 'historyRowCardFor');
-  assert.match(card, /resultKind: video.provider_label/);
-  assert.match(card, /escapeHtml\(terms.action\)/);
-  assert.match(card, /metadata_missing && video.provider_url/);
-  assert.match(card, /titleHref: video.metadata_missing/);
-  assert.match(card, /videoWatchTerms\(video\)/);
+  vm.runInContext(card, context);
+  const item = {video_id: 'Easqg4SUl2Q', metadata_missing: true, plugin_id: 'music',
+    provider_url: 'https://music.youtube.com/watch?v=Easqg4SUl2Q', provider_label: 'Music', played_label: 'Last week'};
+  const music = context.historyRowCardFor(item).options;
+  assert.equal(music.resultKind, 'Music');
+  assert.match(music.watchDateHtml, /Listened Last week/);
+  assert.equal(music.titleHref, undefined);
+  const otherProvider = context.historyRowCardFor({...item, plugin_id: 'other'}).options;
+  assert.equal(otherProvider.titleHref, item.provider_url);
   assert.doesNotMatch(card, /createElement\('img'\)/);
   assert.match(indexSource, /appendPluginSearchWarnings\(meta, payload.pluginErrors/);
 });

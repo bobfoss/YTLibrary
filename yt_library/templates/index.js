@@ -309,6 +309,10 @@ function registerBrowserPlugin(plugin) {
   if (plugin.page && (typeof plugin.page.mount !== 'function' || !plugin.page.capability)) {
     throw new TypeError(`Plugin page requires a mount function and capability: ${pluginId}`);
   }
+  const itemDetail = plugin.collection?.itemDetail;
+  if (itemDetail && (typeof itemDetail.fetch !== 'function' || typeof itemDetail.render !== 'function')) {
+    throw new TypeError(`Plugin item details require fetch and render functions: ${pluginId}`);
+  }
   if (plugin.search?.resultPresentation) {
     SearchResultPresentations.validateDefinition(plugin.search.resultPresentation);
   }
@@ -348,6 +352,7 @@ window.YTLibraryBrowserPlugins = Object.freeze({
     unifiedSearchCards: 1,
     groupedChannelSearch: 1,
     browserCollections: 1,
+    browserCollectionItemDetails: 1,
     browserPages: 1,
     browserCollectionSections: 1,
     browserCollectionHeaders: 1,
@@ -383,6 +388,36 @@ function browserCollectionPlugins() {
 
 function activeBrowserCollection() {
   return browserCollectionPlugins().find(plugin => selected === `__collection__:${plugin.id}`) || null;
+}
+
+function localCollectionItemHref(pluginId, itemId) {
+  const definition = browserPluginStatus(pluginId)?.browserCollection;
+  return definition?.itemDetails && /^[A-Za-z0-9_-]{1,128}$/.test(itemId || '')
+    ? `${definition.path}/${itemId}` : '';
+}
+
+async function renderBrowserCollectionItem(pluginId, itemId, generation) {
+  const label = browserPluginStatus(pluginId)?.browserCollection?.label || 'Collection';
+  const detail = browserPlugins.get(pluginId)?.collection?.itemDetail;
+  title.textContent = label;
+  meta.textContent = '';
+  hidePager();
+  try {
+    if (!detail) throw new Error('Item details are unavailable.');
+    const host = browserPluginHost(pluginId);
+    const item = await detail.fetch(itemId, host);
+    if (generation !== renderGeneration) return;
+    const card = detail.render(item, host);
+    if (!(card instanceof HTMLElement)) throw new TypeError('Item details are unavailable.');
+    setDocumentTitle(item.title || label);
+    grid.className = 'grid';
+    grid.replaceChildren(card);
+  } catch (error) {
+    if (generation !== renderGeneration) return;
+    grid.replaceChildren();
+    empty.hidden = false;
+    empty.textContent = error.message;
+  }
 }
 
 function browserPagePlugins() {
@@ -1116,7 +1151,9 @@ async function fetchViewData(path) {
     const response = await fetch(path, { cache: 'no-store' });
     if (!response.ok) {
       const payload = await response.json().catch(() => ({}));
-      throw new Error(payload.message || payload.error || `View fetch failed: ${response.status}`);
+      const error = new Error(payload.message || payload.error || `View fetch failed: ${response.status}`);
+      error.status = response.status;
+      throw error;
     }
     return response.json();
   }, viewDataCacheLimit);
@@ -1386,6 +1423,10 @@ function channelDetailTabFromParams(params) {
 function localViewHref(value, includePagination = false) {
   if (value === '__search__') return searchUrl();
   if (value.startsWith('__page__:')) return browserPluginStatus(value.slice('__page__:'.length))?.browserPage?.path || '/search';
+  if (value.startsWith('__collection_item__:')) {
+    const [, pluginId, itemId] = value.split(':');
+    return localCollectionItemHref(pluginId, itemId) || '/search';
+  }
   const collection = activeBrowserCollection();
   if (collection && value === selected) return browserCollectionUrl(collection, includePagination);
   if (value !== '__history__') {
@@ -2122,6 +2163,11 @@ function selectionFromLocation() {
     searchResultsSort = sorts.includes(requestedSort) ? requestedSort : sorts[0];
     searchSortExplicit = params.has('sort');
     return `__collection__:${collection.id}`;
+  }
+  const itemPath = /^\/([a-z][a-z0-9_-]*)\/([A-Za-z0-9_-]{1,128})$/.exec(pathname);
+  if (itemPath && (data?.plugins || []).some(status => status.enabled && status.id === itemPath[1]
+    && status.browserCollection?.itemDetails)) {
+    return `__collection_item__:${itemPath[1]}:${itemPath[2]}`;
   }
   if (['/', '/search', '/videos', '/clips', '/playlists', '/channels'].includes(pathname)) {
     applySearchLocation(pathname, params);
@@ -4607,7 +4653,7 @@ function toggleSearchFilterTreeNode(nodeId) {
 
 function syncSearchFiltersForSelection() {
   const collection = activeBrowserCollection();
-  const page = selected.startsWith('__page__:');
+  const page = selected.startsWith('__page__:') || selected.startsWith('__collection_item__:');
   search.hidden = page;
   renderCollectionSearchFilters(collection);
   if (page) {
@@ -5083,6 +5129,15 @@ function browserPluginHost(pluginId) {
     supports: capability => browserPluginSupports(pluginId, capability),
     libraryChannels,
     libraryVideos,
+    libraryVideoDetail: async videoId => {
+      if (!/^[A-Za-z0-9_-]{11}$/.test(videoId || '')) throw new TypeError('Invalid video ID');
+      try {
+        return await fetchViewData(`/api/videos/${videoId}`);
+      } catch (error) {
+        if (error.status === 404) return null;
+        throw error;
+      }
+    },
     enqueueWorker: async processId => {
       const processes = browserPluginStatus(pluginId)?.workerProcesses || [];
       if (!processes.some(process => process.id === processId)) throw new Error('Unknown plugin process');
@@ -5128,10 +5183,13 @@ function browserPluginHost(pluginId) {
     },
     ui: {
       formatTime: value => window.YTLibraryTime.format(value),
+      dateKey: value => window.YTLibraryTime.dateKey(value),
       createSearchVideoCard: searchVideoCardFor,
       createVideoCard: videoCardFor,
+      createVideoDetailCard: (video, options) => videoDetailCardFor(video, {}, options),
       escapeHtml,
       localChannelHref,
+      localCollectionItemHref: itemId => localCollectionItemHref(pluginId, itemId),
       localVideoHref,
       offerEarlierRows,
       searchHighlight,
@@ -6173,6 +6231,7 @@ function syncSidebarSelection() {
   if (searchNav) searchNav.href = searchNavigationHref();
   const groupPresets = new Set(['playlist-group', 'channel-group']);
   const activeCategory = activeSidebarCategory();
+  const activeItemCollection = selected.startsWith('__collection_item__:') ? `__collection__:${selected.split(':')[1]}` : '';
   for (const link of groupsEl.querySelectorAll('.group')) {
     const activeGroupKey = activeSearchPreset === 'channel-group'
       ? searchChannelGroupKey
@@ -6195,7 +6254,7 @@ function syncSidebarSelection() {
     );
     link.classList.toggle(
       'active',
-      link.dataset.key === selected || activeGroupPreset || activeNamedPreset || activeScopedCategory,
+      link.dataset.key === selected || link.dataset.key === activeItemCollection || activeGroupPreset || activeNamedPreset || activeScopedCategory,
     );
   }
   searchNav?.classList.toggle(
@@ -6338,15 +6397,18 @@ async function renderBrowserPluginClipPanels(clip) {
   return panels;
 }
 
-function videoDetailCardFor(video, focus = {}) {
+function videoDetailCardFor(video, focus = {}, options = {}) {
   const article = document.createElement('article');
   article.className = 'card video-detail';
   const titleText = displayVideoTitle(video);
-  const watchUrl = youtubeWatchUrl(video, false);
+  const watchUrl = options.externalUrl ?? youtubeWatchUrl(video, false);
+  const externalLabel = escapeHtml(options.externalLabel || 'YouTube');
   const channelName = displayVideoChannel(video);
   const channelUrl = displayVideoChannelLocalUrl(video);
-  const thumbnail = video.metadata_thumbnail_path
-    ? thumbnailWithProgress(video.metadata_thumbnail_path, video)
+  const artwork = String(video.provider_thumbnail_url || '');
+  const remoteArtwork = options.externalUrl && artwork.startsWith('https://') ? artwork : '';
+  const thumbnail = video.metadata_thumbnail_path || remoteArtwork
+    ? thumbnailWithProgress(video.metadata_thumbnail_path, video, remoteArtwork)
     : document.createElement('div');
   const annotation = annotationCardOptions(video);
   const body = document.createElement('div');
@@ -6358,7 +6420,7 @@ function videoDetailCardFor(video, focus = {}) {
         ${channelName ? `<div class="details video-card-channel">${creatorHtml(video.metadata_channel_thumbnail_path, channelName, channelUrl)}</div>` : ''}
         <div class="title-row">
           ${watchUrl ? `<a class="video-title playlist-title" href="${escapeHtml(watchUrl)}" target="_blank" rel="noreferrer">${escapeHtml(titleText)}</a>` : `<div class="video-title">${escapeHtml(titleText)}</div>`}
-          ${watchUrl ? `<a class="external-link" href="${escapeHtml(watchUrl)}" target="_blank" rel="noreferrer" title="Open on YouTube" aria-label="Open ${escapeHtml(titleText)} on YouTube">${externalLinkSvg()}</a>` : ''}
+          ${watchUrl ? `<a class="external-link" href="${escapeHtml(watchUrl)}" target="_blank" rel="noreferrer" title="Open on ${externalLabel}" aria-label="Open ${escapeHtml(titleText)} on ${externalLabel}">${externalLinkSvg()}</a>` : ''}
           <span class="entity-card-slot entity-card-actions" data-entity-card-slot="actions"></span>
         </div>
         <div class="video-availability-row">
@@ -6378,13 +6440,14 @@ function videoDetailCardFor(video, focus = {}) {
         ])}
         ${detailRowHtml([
           displayVideoDuration(video) ? `<span>${escapeHtml(displayVideoDuration(video))}</span>` : '',
+          video.album ? `<span>${escapeHtml(video.album)}</span>` : '',
           displayVideoUploadDate(video) ? `<span>${escapeHtml(displayVideoUploadDate(video))}</span>` : '',
           video.video_id ? `<span>${escapeHtml(video.video_id)}</span>` : '',
           archivarixLinkHtml(video),
         ])}
         ${archivarixStatusHtml(video)}
-        ${latestWatchDateHtml(video)}
-        ${watchedLineHtml(video)}
+        ${latestWatchDateHtml(video) || (video.played_label ? detailRowHtml([escapeHtml(video.played_label)]) : '')}
+        ${watchedLineHtml(video, videoWatchTerms(video))}
         ${watchSparklineHtml(video, true)}
         ${reactionIconsHtml(video)}
         ${uploaderCategoryHtml(video.uploader_category)}
@@ -6394,7 +6457,7 @@ function videoDetailCardFor(video, focus = {}) {
         </div>
         ${annotation.annotationNoteHtml || ''}
         ${playlistSourceLinksHtml(video)}
-        ${video.metadata_description ? `<div class="description">${escapeHtml(video.metadata_description)}</div>` : '<div class="empty">No description captured for this video.</div>'}
+        ${video.metadata_description ? `<div class="description">${escapeHtml(video.metadata_description)}</div>` : (options.externalUrl ? '' : '<div class="empty">No description captured for this video.</div>')}
       </div>
     </div>
   `;
@@ -6757,6 +6820,10 @@ async function renderCurrentView() {
     viewContext.hidden = true;
   }
   syncSidebarSelection();
+  if (selected.startsWith('__collection_item__:')) {
+    const [, pluginId, itemId] = selected.split(':');
+    return renderBrowserCollectionItem(pluginId, itemId, generation);
+  }
   if (selected.startsWith('__clip__:')) {
     const clipId = selected.slice('__clip__:'.length);
     title.textContent = 'Clip';
@@ -7620,6 +7687,9 @@ function videoCardFor(options) {
 
 function playlistVideoCardFor(video, options = {}) {
   const watchUrl = youtubeWatchUrl(video);
+  const providerId = video.plugin_id || video.history_provider?.id;
+  const providerHref = providerId ? localCollectionItemHref(providerId, video.video_id) : '';
+  const providerDetail = providerHref ? browserPlugins.get(providerId)?.collection?.itemDetail : null;
   const channelName = displayVideoChannel(video);
   const channelUrl = displayVideoChannelLocalUrl(video);
   const duration = displayVideoDuration(video);
@@ -7637,8 +7707,10 @@ function playlistVideoCardFor(video, options = {}) {
     titleHtml: options.titleHtml,
     titleHref: options.titleHref,
     titleTarget: options.titleTarget,
-    localUrl: options.localUrl ?? (video.video_id ? localVideoHref(video.video_id) : ''),
+    localUrl: options.localUrl ?? (providerHref || (video.video_id ? localVideoHref(video.video_id) : '')),
     externalUrl: options.externalUrl === undefined ? (video.provider_url || watchUrl) : options.externalUrl,
+    externalLabel: providerDetail?.externalLabel,
+    detailLabel: providerHref ? browserPluginStatus(providerId).browserCollection.label.toLowerCase() : undefined,
     badges: [
       { label: wasRemovedByMeFromPlaylist(video) ? 'Removed' : '' },
       { label: matchTypeLabel(video), title: video.match_note },
@@ -7814,9 +7886,10 @@ function clipCardFor(clip, options = {}) {
 function historyRowCardFor(video, { layout = 'detailed' } = {}) {
   const watched = historyWatchedAtLabel(video);
   const terms = videoWatchTerms(video);
+  const providerHref = video.plugin_id ? localCollectionItemHref(video.plugin_id, video.video_id) : '';
   const article = playlistVideoCardFor(video, {
     resultKind: video.provider_label || '',
-    titleHref: video.metadata_missing && video.provider_url ? video.provider_url : undefined,
+    titleHref: !providerHref && video.metadata_missing && video.provider_url ? video.provider_url : undefined,
     titleTarget: '_blank',
     thumbnailPlaceholder: true,
     watchDateHtml: watched

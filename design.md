@@ -644,6 +644,11 @@ query matching and stable counts independent of filter selection.
 `collection.fetch` also receives a `filters` snapshot in its request object;
 the plugin maps these to its collection API. Native collection filters remain
 hidden, and provider options do not introduce another sort or Meta section.
+`browser_collection_item_details_v1` lets a collection opt into an item route
+with `browser_collection.item_details` and `collection.itemDetail.fetch` and
+`render` callbacks. The host serves `/<collection>/<item-id>`, provides local
+item links, and exposes the shared video detail card and canonical video reader.
+The provider owns item lookup, provider-specific history and outbound URLs.
 `browser_result_filter_groups_v1` extends the same options to standalone home
 Search providers. Their `search.fetch` receives `sort` and a `filters` snapshot
 alongside query/pagination, and may return stable `filterCounts`. Registration

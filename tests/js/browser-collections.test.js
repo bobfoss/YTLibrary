@@ -212,6 +212,23 @@ test('collection deep links restore query, page and sort without applying native
   assert.equal(context.searchResultsSort, 'oldest');
 });
 
+test('enabled collection items have stable local links and resolve independently of the collection list', () => {
+  const {context} = setup();
+  const definition = {path: '/example', label: 'Example', itemDetails: true};
+  context.data.plugins = [{id: 'example', enabled: true, browserCollection: definition}];
+  context.browserPluginStatus = id => context.data.plugins.find(plugin => plugin.id === id);
+  load(context, 'selectionFromLocation', 'localCollectionItemHref', 'localViewHref');
+  const path = context.localCollectionItemHref('example', '-item_123');
+  assert.equal(path, '/example/-item_123');
+  context.window.location.pathname = path;
+  context.selected = context.selectionFromLocation();
+  assert.equal(context.selected, '__collection_item__:example:-item_123');
+  assert.equal(context.localViewHref(context.selected), path);
+  assert.equal(context.activeBrowserCollection(), null);
+  assert.equal(context.localCollectionItemHref('example', '../other'), '');
+  assert.equal(context.localCollectionItemHref('disabled', 'record'), '');
+});
+
 test('blank collection requests only its provider, independent of disabled global search fields', async () => {
   const {plugin, context} = setup();
   context.currentPage = 2;
