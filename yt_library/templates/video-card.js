@@ -329,8 +329,9 @@
     const titleNode = href
       ? `<a class="${escapeHtml(titleClass)}" href="${escapeHtml(href)}"${target}${rel}>${title}</a>`
       : `<span class="video-title">${title}</span>`;
-    const id = options.videoId
-      ? ` <span class="video-id entity-card-id">${escapeHtml(options.videoId)}</span>` : '';
+    const videoId = escapeHtml(options.videoId);
+    const id = videoId
+      ? ` <button type="button" class="video-id entity-card-id" data-copy-video-id="${videoId}" title="Copy video ID" aria-label="Copy video ID ${videoId}">${videoId}</button>` : '';
     const externalLabel = escapeHtml(options.externalLabel || 'YouTube');
     const externalTitle = (!explicitHref || options.showExternalLinkWithTitle) && options.externalUrl && options.externalIconHtml
       ? `<a class="external-link" href="${escapeHtml(options.externalUrl)}" target="_blank" rel="noreferrer" title="Open on ${externalLabel}" aria-label="Open ${escapeHtml(titleText)} on ${externalLabel}">${options.externalIconHtml}</a>`

@@ -2861,8 +2861,12 @@ function videoDurationDetails(video, duration = displayVideoDuration(video)) {
   const published = window.YTLibraryTime.formatDate(video.metadata_upload_date);
   return [
     published ? `<span class="video-published">Published ${escapeHtml(published)}</span>` : '',
-    duration ? `<span class="video-duration">${escapeHtml(duration)}</span>` : '',
+    videoDurationHtml(duration),
   ];
+}
+
+function videoDurationHtml(duration, className = 'video-duration') {
+  return duration ? `<span class="${className}">Duration ${escapeHtml(duration)}</span>` : '';
 }
 
 function cardTimestampLabel(value) {
@@ -6657,6 +6661,38 @@ function clearAnnotationReadCaches() {
 
 let annotationTagSuggestionTimer = null;
 
+async function copyTextToClipboard(text) {
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Try the selection-based path if the Clipboard API is blocked.
+    }
+  }
+  const focused = document.activeElement;
+  const field = document.createElement('textarea');
+  field.className = 'clipboard-copy-field';
+  field.value = text;
+  field.readOnly = true;
+  field.tabIndex = -1;
+  document.body.append(field);
+  try {
+    field.select();
+    return document.execCommand('copy');
+  } catch {
+    return false;
+  } finally {
+    field.remove();
+    focused?.focus({preventScroll: true});
+  }
+}
+
+document.addEventListener('click', event => {
+  const button = event.target.closest?.('button[data-copy-video-id]');
+  if (button) void copyTextToClipboard(button.dataset.copyVideoId);
+});
+
 document.addEventListener('input', event => {
   const input = event.target.closest('.entity-annotation-editor input[name="tags"]');
   if (!(input instanceof HTMLInputElement)) return;
@@ -7702,9 +7738,7 @@ function playlistVideoCardFor(video, options = {}) {
     ...videoDecoratorOptions(video),
     movieMetadataHtml: movieMetadataHtml(video),
     contentWarningHtml: contentWarningHtml(video),
-    compactAvailabilityHtml: duration
-      ? `<span class="compact-video-duration">${escapeHtml(duration)}</span>`
-      : '',
+    compactAvailabilityHtml: videoDurationHtml(duration, 'compact-video-duration'),
     watchedHtml: options.watchedHtml === undefined ? watchedLineHtml(video, terms, watchDate) : options.watchedHtml,
     sparklineHtml: watchSparklineHtml(video),
     reactionHtml: reactionIconsHtml(video),

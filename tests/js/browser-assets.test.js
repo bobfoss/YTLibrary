@@ -706,7 +706,7 @@ test('native card ids are visible only in the detailed layout', () => {
   );
   assert.match(
     videoCardHelpers().titleRowHtml({title: 'Example title', localUrl: '/videos/example123', videoId: 'example123'}),
-    /<a class="playlist-title" href="\/videos\/example123">Example title<\/a> <span class="video-id entity-card-id">example123<\/span>/,
+    /<a class="playlist-title" href="\/videos\/example123">Example title<\/a> <button type="button" class="video-id entity-card-id" data-copy-video-id="example123"[^>]*>example123<\/button>/,
   );
   assert.match(
     indexSource,
@@ -2035,7 +2035,7 @@ test('video-card helpers escape markup and clamp watch progress', () => {
   );
   assert.match(
     source('index.js'),
-    /class="compact-video-duration"/,
+    /videoDurationHtml\(duration, 'compact-video-duration'\)/,
   );
 });
 
@@ -2053,10 +2053,10 @@ test('video metadata shows the published calendar date before the duration', () 
   const cards = videoCardHelpers();
   const clock = timezoneHelpers('America/Los_Angeles');
   const context = {window: {YTLibraryTime: clock}, escapeHtml: cards.escapeHtml};
-  for (const name of ['displayVideoDuration', 'videoDurationDetails']) {
+  for (const name of ['displayVideoDuration', 'videoDurationDetails', 'videoDurationHtml']) {
     vm.runInNewContext(namedFunctionSource(source('index.js'), name), context);
   }
-  const duration = '<span class="video-duration">1:27:02</span>';
+  const duration = '<span class="video-duration">Duration 1:27:02</span>';
   const published = `<span class="video-published">Published ${clock.formatDate('2025-11-11')}</span>`;
   for (const metadata_upload_date of ['2025-11-11', '2025-11-12T00:30:00Z']) {
     assert.deepEqual(Array.from(context.videoDurationDetails({metadata_upload_date, metadata_duration: '1:27:02'})), [published, duration]);
@@ -2070,6 +2070,34 @@ test('video metadata shows the published calendar date before the duration', () 
   })), [published, '']);
   assert.equal(context.displayVideoDuration({broadcast_status: 'live', metadata_duration: '2:15'}), '2:15');
   assert.equal(context.displayVideoDuration({broadcast_status: 'ended', metadata_duration: '0:00'}), '0:00');
+});
+
+test('copying a video ID supports HTTPS and the local HTTP app', async () => {
+  const indexSource = source('index.js');
+  const start = indexSource.indexOf('async function copyTextToClipboard(');
+  const end = indexSource.indexOf("\ndocument.addEventListener('click',", start);
+  const id = 'example123';
+  const copied = [];
+  const context = {navigator: {clipboard: {writeText: text => copied.push(text)}}};
+  const copy = vm.runInNewContext(`${indexSource.slice(start, end)}\ncopyTextToClipboard`, context);
+  assert.equal(await copy(id), true);
+  assert.deepEqual(copied, [id]);
+
+  const actions = [];
+  const field = {select() { actions.push(this.value); }, remove() { actions.push('remove'); }};
+  context.navigator = {};
+  context.document = {
+    activeElement: {focus() { actions.push('focus'); }},
+    createElement(tag) { assert.equal(tag, 'textarea'); return field; },
+    body: {append(element) { assert.equal(element, field); }},
+    execCommand(command) { actions.push(command); return true; },
+  };
+  assert.equal(await copy(id), true);
+  assert.deepEqual(actions, [id, 'copy', 'remove', 'focus']);
+  context.navigator.clipboard = {writeText: async () => { throw new Error('Permission denied'); }};
+  context.document.execCommand = () => false;
+  assert.equal(await copy(id), false);
+  assert.deepEqual(actions.slice(-3), [id, 'remove', 'focus']);
 });
 
 test('shared cards prefer cached thumbnails, use safe remote artwork, and preserve progress', () => {
