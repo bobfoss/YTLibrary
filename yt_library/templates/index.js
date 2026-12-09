@@ -1395,10 +1395,18 @@ function localChannelHref(channelId, includePagination = false) {
   return includePagination ? appendUrlParams(base, paginationParams()) : base;
 }
 
+function removeStandaloneSearchParams(params) {
+  for (const plugin of browserResultSearchPlugins()) {
+    params.delete(plugin.search.hashParam || `plugin-${plugin.id}`);
+    for (const option of plugin.search.filters || []) params.delete(option.hashParam);
+  }
+}
+
 function channelDetailParams() {
   let params;
   if (channelDetailSearchActive) {
     params = new URL(searchUrl(), window.location.origin).searchParams;
+    removeStandaloneSearchParams(params);
     if (!params.has('q')) params.set('q', '');
     for (const key of ['view', 'group', 'sort', 'page', 'removed', 'duplicates']) {
       params.delete(key);
@@ -2197,6 +2205,12 @@ function selectionFromLocation() {
   if (parts.length === 2 && parts[0] === 'channels') {
     const channelId = decodeURIComponent(parts[1]);
     if (channelId) {
+      const paramCount = params.size;
+      removeStandaloneSearchParams(params);
+      if (params.size !== paramCount) {
+        acceptedBrowserUrl = appendUrlParams(window.location.pathname, params);
+        history.replaceState(history.state, '', acceptedBrowserUrl);
+      }
       channelDetailSearchActive = params.has('q');
       applySearchLocation('/videos', params);
       if (!channelDetailSearchActive) applyPaginationParams(params, true);
