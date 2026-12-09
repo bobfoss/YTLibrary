@@ -4350,6 +4350,7 @@ def history_search_data(
                    COALESCE(ch.title,'') AS metadata_channel,
                    COALESCE(ch.aliases, '') AS metadata_channel_aliases,
                    COALESCE(v.duration_text,'') AS metadata_duration,
+                   COALESCE(v.upload_date, '') AS metadata_upload_date,
                    v.uploader_category,
                    v.video_type,
                    {display_broadcast_status_sql()} AS broadcast_status,

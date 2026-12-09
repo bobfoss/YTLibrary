@@ -2062,6 +2062,14 @@ test('video metadata shows the published calendar date before the duration', () 
     assert.deepEqual(Array.from(context.videoDurationDetails({metadata_upload_date, metadata_duration: '1:27:02'})), [published, duration]);
   }
   assert.deepEqual(Array.from(context.videoDurationDetails({metadata_duration: '1:27:02'})), ['', duration]);
+  for (const zero of ['0:00', '00:00', '0:00:00']) {
+    assert.equal(context.displayVideoDuration({broadcast_status: 'live', duration_text: zero}), '');
+  }
+  assert.deepEqual(Array.from(context.videoDurationDetails({
+    metadata_upload_date: '2025-11-11', metadata_duration: '0:00', broadcast_status: 'live',
+  })), [published, '']);
+  assert.equal(context.displayVideoDuration({broadcast_status: 'live', metadata_duration: '2:15'}), '2:15');
+  assert.equal(context.displayVideoDuration({broadcast_status: 'ended', metadata_duration: '0:00'}), '0:00');
 });
 
 test('shared cards prefer cached thumbnails, use safe remote artwork, and preserve progress', () => {

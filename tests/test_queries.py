@@ -215,6 +215,8 @@ class NormalizedReadModelTests(unittest.TestCase):
             self.conn,
             "feature12345",
             title="Feature Video",
+            upload_date="2026-08-02T20:30:00Z",
+            duration_text="3:30",
             max_video_height=4320,
             spatial_format="360",
             stereo_layout="left_right",
@@ -245,6 +247,8 @@ class NormalizedReadModelTests(unittest.TestCase):
         history_item = history_search_data(self.conn, "Feature Video")["watch"][0]
 
         for item in (detail, search_item, history_item):
+            self.assertEqual(item["metadata_upload_date"], "2026-08-02T20:30:00Z")
+            self.assertEqual(item["metadata_duration"], "3:30")
             self.assertEqual(item["max_video_height"], 4320)
             self.assertEqual(item["spatial_format"], "360")
             self.assertEqual(item["stereo_layout"], "left_right")

@@ -2853,7 +2853,8 @@ function displayVideoChannelLocalUrl(video) {
 }
 
 function displayVideoDuration(video) {
-  return video.metadata_duration || video.duration_text || '';
+  const duration = video.metadata_duration || video.duration_text || '';
+  return video.broadcast_status === 'live' && /^(?:0+:)+0+$/.test(String(duration).trim()) ? '' : duration;
 }
 
 function videoDurationDetails(video, duration = displayVideoDuration(video)) {
