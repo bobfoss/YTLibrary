@@ -569,9 +569,8 @@ test('channel detail search stays scoped to channel-owned videos', () => {
   assert.match(indexSource, /function searchContextKind\(\)[\s\S]{0,160}selected\.startsWith\('__channel__:'\)[\s\S]{0,40}'videos'/);
   assert.match(indexSource, /channelDetailSearchActive = params\.has\('q'\)[\s\S]{0,100}applySearchLocation\('\/videos', params\)/);
   assert.match(indexSource, /selected\.startsWith\('__channel__:'\)[\s\S]{0,120}'Search channel'/);
-  assert.match(indexSource, /function channelScopedVideoCollectionOptions\(channelId[\s\S]{0,180}scope: 'channel'[\s\S]{0,100}channelId/);
-  assert.match(indexSource, /function hydrateChannelVideoSearchFilters\(channelId, channelLabel, generation\)[\s\S]{0,240}channelScopedVideoCollectionOptions\(channelId, 1\)[\s\S]{0,100}query: ''[\s\S]{0,80}pageSize: 1/);
-  assert.match(indexSource, /function hydrateChannelVideoSearchFilters[\s\S]{0,650}renderScopedVideoSearchFacets\(payload\)[\s\S]{0,120}setPresetLinkLabel\('videos', channelLabel \|\| channelId\)/);
+  assert.match(indexSource, /function hydrateChannelVideoSearchFilters\(channelId, channelLabel, generation\)[\s\S]{0,100}fetchChannelSearch\(channelId, '', 1, 1\)/);
+  assert.match(indexSource, /function hydrateChannelVideoSearchFilters[\s\S]{0,650}renderChannelVideoSearchFacets\(payload\)[\s\S]{0,120}setPresetLinkLabel\('videos', channelLabel \|\| channelId\)/);
   assert.match(indexSource, /if \(!channelDetailSearchActive\) \{[\s\S]{0,220}hydrateChannelVideoSearchFilters\([\s\S]{0,160}channel\.title \|\| channelReference/);
   assert.match(indexSource, /if \(channelDetailSearchActive\)[\s\S]{0,700}fetchChannelSearch\(channelId, query\)/);
   assert.match(indexSource, /function fetchChannelSearch[\s\S]{0,400}video_channel_id: channelId/);
@@ -580,8 +579,37 @@ test('channel detail search stays scoped to channel-owned videos', () => {
   assert.match(indexSource, /function activeSidebarCategory\(\)[\s\S]{0,180}selected\.startsWith\('__channel__:'\)[\s\S]{0,80}return 'videos'/);
   assert.match(indexSource, /function browserSearchFieldAppliesToCurrentContext\(plugin\)[\s\S]{0,220}selected\.startsWith\('__channel__:'\)[\s\S]{0,60}'videos'/);
   assert.match(indexSource, /if \(selected\.startsWith\('__channel__:'\)\)[\s\S]{0,220}const nextActive = Boolean\(search\.value\.trim\(\)\)[\s\S]{0,140}activeSearchScope = 'videos'[\s\S]{0,140}if \(nextActive\) applySearchPresetState\(activeSearchScope\)[\s\S]{0,100}updateCurrentUrl\(true\)/);
-  assert.match(indexSource, /const searchResults = query \? \(payload.results \|\| \[\]\) : scopedVideoSearchResults/);
   assert.match(indexSource, /fetchChannelSearch\(channelId, query\);[\s\S]{0,2400}groupedChannelCard\(result, query/);
+});
+
+test('video facets open and refresh an empty-query search on the current channel', () => {
+  const calls = [];
+  const context = {
+    URL, URLSearchParams, window: { location: { origin: 'http://library.test' } },
+    selected: '__channel__:@example', channelDetailSearchActive: false,
+    channelDetailTab: 'playlisted-videos', defaultChannelDetailTab: 'history', currentPage: 2,
+    localChannelHref: channel => `/channels/${channel}`,
+    appendUrlParams: (base, params) => `${base}?${params}`,
+    searchUrl: () => '/videos?vr=none',
+    searchKindForFacet: () => 'videos', syncSearchKindFilter() {},
+    syncBrowserPluginSearchFieldVisibility() {}, showSearchMetaProgress() {},
+    setBrowserUrl: (href, replace) => { calls.push([href, replace]); return true; },
+    render: () => calls.push('render'),
+  };
+  const indexSource = source('index.js');
+  vm.createContext(context);
+  for (const name of [
+    'channelDetailParams', 'hrefForCurrentSelection', 'updateCurrentUrl',
+    'activateSearchFromSelection', 'scopedVideoDetailSearchActive', 'refreshSearchAfterFilterChange',
+  ]) vm.runInContext(namedFunctionSource(indexSource, name), context);
+  assert.equal(context.activateSearchFromSelection(), false);
+  context.refreshSearchAfterFilterChange('reactions', false);
+  const href = '/channels/@example?vr=none&q=&tab=playlisted-videos';
+  assert.equal(context.channelDetailSearchActive, true);
+  assert.equal(context.currentPage, 1);
+  assert.deepEqual(calls, [[href, false]]);
+  context.refreshSearchAfterFilterChange('reactions', false);
+  assert.deepEqual(calls.slice(1), [[href, true], 'render']);
 });
 
 test('foreground loads share the app loading status lifecycle', () => {
