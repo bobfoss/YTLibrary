@@ -6,6 +6,7 @@ import argparse
 from datetime import datetime, timezone
 import http.server
 import json
+import logging
 import math
 import os
 import posixpath
@@ -626,6 +627,30 @@ def enqueue_library_update(
     }
 
 
+RECENT_BROADCAST_RETRY_HOOK = "recent_broadcast_retry"
+RECENT_BROADCAST_RETRY_INTERVAL_SECONDS = 300
+
+
+def enqueue_recent_broadcast_retries(
+    db_path: Path, plugin_manager: PluginManager | None,
+) -> list[dict[str, Any]]:
+    """Let opted-in plugins requeue due work without changing dispatcher intent."""
+    if plugin_manager is None or not any(
+        RECENT_BROADCAST_RETRY_HOOK in process["hooks"]
+        for process in plugin_manager.process_definitions().values()
+    ):
+        return []
+    conn = connect(db_path)
+    try:
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            return plugin_manager.enqueue_hook(
+                conn, RECENT_BROADCAST_RETRY_HOOK, refresh_existing=False,
+            )
+    finally:
+        conn.close()
+
+
 class UpdateScheduler:
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -749,6 +774,7 @@ class UpdateScheduler:
         return next_update_at(config_data)
 
     def _run(self) -> None:
+        next_broadcast_retry_check = 0.0
         while not self._stop.is_set():
             with self._lock:
                 config_data = self._config_data
@@ -761,6 +787,13 @@ class UpdateScheduler:
             if maintenance_pending(config_data or {}):
                 self._stop.wait(1)
                 continue
+            tick = time.monotonic()
+            if db_path and tick >= next_broadcast_retry_check:
+                next_broadcast_retry_check = tick + RECENT_BROADCAST_RETRY_INTERVAL_SECONDS
+                try:
+                    enqueue_recent_broadcast_retries(db_path, plugin_manager)
+                except Exception:
+                    logging.getLogger(__name__).exception("Recent broadcast retry planning failed")
             current_utc_date = datetime.now(timezone.utc).date().isoformat()
             if (
                 config_data

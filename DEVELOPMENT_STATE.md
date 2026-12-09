@@ -372,6 +372,10 @@ facts, transient PIDs, or other runtime-only data here.
   occurrences and manual refresh retain full metadata work. Unavailable videos
   cannot remain active in canonical writes or browser/plugin projections; no
   end timestamp is inferred. No Data API status polling was integrated.
+- A separate five-minute local planner gives subscribed workers the opportunity
+  to retry recently ended broadcasts. Plugins own the cooldowns and check
+  their own availability evidence; the host only queues due jobs, preserving
+  existing queue rows and stopped/running intent.
 - Update, Initialize, and Rebuild share the declarative queue planner. Update
   promotes its complete selected batch ahead of older backlog while retaining
   internal ordering. Rebuild replaces only regenerable core plan rows and

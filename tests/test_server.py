@@ -2268,6 +2268,27 @@ class AdminServerTests(unittest.TestCase):
         self.assertTrue(status["lastQueuedAt"].endswith("Z"))
         handler.send_json.assert_called_once_with({"ok": True, **update_result})
 
+    def test_recent_broadcast_poll_runs_with_regular_updates_off(self) -> None:
+        scheduler = server.UpdateScheduler()
+        scheduler._db_path = Path("unused.sqlite3")
+        scheduler._config_data = {"update_frequency": "off", "archivarix_auto_retry": False}
+        scheduler._plugin_manager = Mock()
+        waits = iter((False, False, True))
+
+        def wait(_seconds):
+            if next(waits):
+                scheduler._stop.set()
+
+        with (
+            patch.object(server.time, "monotonic", side_effect=[10, 309, 310]),
+            patch.object(scheduler._wake, "wait", side_effect=wait),
+            patch.object(server, "enqueue_recent_broadcast_retries") as retry,
+            patch.object(server, "enqueue_library_update") as update,
+        ):
+            scheduler._run()
+        self.assertEqual(retry.call_args_list, [call(scheduler._db_path, scheduler._plugin_manager)] * 2)
+        update.assert_not_called()
+
     def test_update_scheduler_records_scheduled_result(self) -> None:
         scheduler = server.UpdateScheduler()
 

@@ -412,6 +412,22 @@ class PluginPlanningContext:
         self.plugin_id = plugin_id
 
     def library_videos(self) -> Iterable[dict[str, Any]]:
+        yield from self._video_rows("", ())
+
+    def recently_ended_videos(self, *, since: datetime, through: datetime) -> Iterable[dict[str, Any]]:
+        """Return known ended livestreams in the requested window, excluding unavailable videos."""
+        yield from self._video_rows(
+            """AND video_type = 'livestream' AND broadcast_status = 'ended'
+            AND substr(broadcast_ended_at, 11, 1) = 'T'
+            AND (substr(broadcast_ended_at, -1) = 'Z' OR substr(broadcast_ended_at, -6, 1) IN ('+', '-'))
+            AND julianday(broadcast_ended_at) BETWEEN julianday(?) AND julianday(?)
+            AND is_playable IS NOT 0
+            AND (availability NOT IN ('unavailable', 'deleted', 'removed', 'needs_auth', 'premium_only', 'private')
+                 OR (availability = 'private' AND is_playable = 1))""",
+            (since.isoformat(), through.isoformat()),
+        )
+
+    def _video_rows(self, where: str, args: tuple[str, ...]) -> Iterable[dict[str, Any]]:
         rows = self._conn.execute(
             f"""
             SELECT video_id, title, COALESCE(channel_id, '') AS channel_id,
@@ -419,9 +435,9 @@ class PluginPlanningContext:
                    video_type, {effective_broadcast_status_sql('')} AS broadcast_status, broadcast_started_at,
                    broadcast_ended_at, broadcast_status_checked_at
             FROM videos
-            WHERE video_id <> ''
+            WHERE video_id <> '' {where}
             ORDER BY video_id
-            """
+            """, args,
         )
         for row in rows:
             yield dict(row)
@@ -447,6 +463,7 @@ class PluginPlanningContext:
 
     def latest_worker_outcomes(
         self, worker_id: str, *, scope: str | None = None, include_unscoped: bool = False,
+        subject_ids: Iterable[str] | None = None,
     ) -> dict[str, dict[str, Any]]:
         normalized_worker_id = str(worker_id or "").strip()
         if not PLUGIN_PROCESS_ID.fullmatch(normalized_worker_id):
@@ -456,8 +473,11 @@ class PluginPlanningContext:
         if scope is not None:
             scope_filter = "AND outcome_scope IN (?, '')" if include_unscoped else "AND outcome_scope = ?"
             args.append(scope)
+        ids = list(dict.fromkeys(subject_ids)) if subject_ids is not None else None
+        batches = [None] if ids is None else [ids[i:i + 500] for i in range(0, len(ids), 500)]
         return {
             str(row["subject_id"]): dict(row)
+            for batch in batches
             for row in self._conn.execute(
                 f"""
                 SELECT subject_id, outcome, status, finished_at, message, outcome_scope
@@ -469,10 +489,11 @@ class PluginPlanningContext:
                          ) AS rank
                   FROM plugin_worker_runs
                   WHERE plugin_id = ? AND worker_id = ? AND subject_id <> '' {scope_filter}
+                  {"" if batch is None else "AND subject_id IN (" + ",".join("?" for _ in batch) + ")"}
                 )
                 WHERE rank = 1
                 """,
-                args,
+                (*args, *(batch or ())),
             )
         }
 
@@ -1779,6 +1800,7 @@ class PluginManager:
         params: Mapping[str, Any] | None = None,
         *,
         manual: bool,
+        refresh_existing: bool = True,
     ) -> dict[str, Any]:
         record = self._records.get(plugin_id)
         if record is None:
@@ -1824,6 +1846,11 @@ class PluginManager:
             subject_key = (
                 f"plugin:{plugin_id}:{worker_id}:{task['task_id']}"
             )
+            if not refresh_existing and conn.execute(
+                "SELECT 1 FROM worker_queue WHERE subject_key = ?", (subject_key,),
+            ).fetchone():
+                already_queued += 1
+                continue
             cursor = conn.execute(
                 """
                 INSERT OR IGNORE INTO worker_queue(
@@ -1850,7 +1877,7 @@ class PluginManager:
             )
             if cursor.rowcount:
                 inserted += 1
-            else:
+            elif refresh_existing:
                 already_queued += 1
                 conn.execute(
                     """
@@ -1877,24 +1904,28 @@ class PluginManager:
                         subject_key,
                     ),
                 )
-        conn.execute(
-            """
-            INSERT INTO plugin_worker_log(
-              run_id, plugin_id, worker_id, created_at, level, subject_id, message
-            )
-            VALUES ('', ?, ?, ?, 'queue info', ?, ?)
-            """,
-            (
-                plugin_id,
-                worker_id,
-                now,
-                log_subject_id,
+            else:
+                already_queued += 1
+        if inserted or refresh_existing:
+            hook_label = f"{planning_params['hook']}: " if not refresh_existing and planning_params.get("hook") else ""
+            conn.execute(
+                """
+                INSERT INTO plugin_worker_log(
+                  run_id, plugin_id, worker_id, created_at, level, subject_id, message
+                )
+                VALUES ('', ?, ?, ?, 'queue info', ?, ?)
+                """,
                 (
-                    f"Queued {inserted} {process['name']} tasks; "
-                    f"{already_queued} already queued"
+                    plugin_id,
+                    worker_id,
+                    now,
+                    log_subject_id,
+                    (
+                        f"{hook_label}Queued {inserted} {process['name']} tasks; "
+                        f"{already_queued} already queued"
+                    ),
                 ),
-            ),
-        )
+            )
         return {
             "pluginId": plugin_id,
             "workerId": worker_id,
@@ -1911,6 +1942,7 @@ class PluginManager:
         params: Mapping[str, Any] | None = None,
         *,
         manual: bool = False,
+        refresh_existing: bool = True,
     ) -> list[dict[str, Any]]:
         normalized_hook = str(hook or "").strip()
         hook_params = dict(params or {})
@@ -1930,6 +1962,7 @@ class PluginManager:
                     worker_id,
                     hook_params,
                     manual=manual,
+                    refresh_existing=refresh_existing,
                 )
             except Exception as exc:
                 conn.execute(f"ROLLBACK TO {savepoint}")

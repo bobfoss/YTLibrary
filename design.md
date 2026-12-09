@@ -1462,6 +1462,13 @@ events are:
 - `library_initialize`: emitted when Admin Initialize plans the first library
   work.
 - `library_update`: emitted for manual and scheduled Update planning.
+- `recent_broadcast_retry`: emitted at startup and roughly every five minutes,
+  independently of Update. Only subscribed workers plan; use
+  `context.recently_ended_videos(since=..., through=...)` for canonical ended,
+  non-unavailable video candidates and `latest_worker_outcomes(subject_ids=...)`
+  to scope outcome reads. The plugin owns its negative results, window, and
+  cooldown; only previously attempted missing items belong in this hook.
+  Periodic plans do not refresh existing queue rows or start a stopped queue.
 - `video_scan`: emitted when Admin resolves an individual video ID or direct
   video URL through the common add-target control, and after a metadata worker
   successfully saves video metadata. Channel targets and failed or unavailable
