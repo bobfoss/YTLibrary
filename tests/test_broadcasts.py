@@ -148,6 +148,57 @@ class BroadcastAvailabilityTests(unittest.TestCase):
             effective_broadcast_status("upcoming", "public", 0), "upcoming"
         )
 
+    def test_archive_lookup_resolves_unavailable_stream_in_read_models(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "test.sqlite3"
+            conn = migrated_connection(path)
+            try:
+                video_id = "stream00001"
+                core.upsert_video(
+                    conn, video_id, title="Unavailable stream", source="metadata",
+                    video_type="livestream", availability="unavailable", is_playable=0,
+                )
+                conn.execute(
+                    "INSERT INTO history_events(event_id,video_id,watch_date,time_precision,source_type) "
+                    "VALUES ('event1',?,'2026-10-01','date_only','youtube')",
+                    (video_id,),
+                )
+                for status in ("thumbnail_only", "thumbnail_missing", "timeout", "rate_limited"):
+                    with self.subTest(unchecked=status):
+                        core.save_video_recovery(conn, video_id, None, status, "")
+                        self.assertIsNone(queries.video_detail_data(conn, video_id)["broadcast_status"])
+                core.save_video_recovery(conn, video_id, None, "not_found", "")
+                core.save_video_recovery(conn, video_id, None, "rate_limited", "Retry later")
+                conn.commit()
+
+                detail = queries.video_detail_data(conn, video_id)
+                self.assertEqual(detail["broadcast_status"], "ended")
+                self.assertEqual(detail["availability"], "unavailable")
+                self.assertIsNone(detail["broadcast_ended_at"])
+                history = queries.history_search_data(conn, "", limit=1)
+                self.assertEqual(history["watch"][0]["broadcast_status"], "ended")
+                planned = list(PluginPlanningContext(conn, "test").library_videos())
+                self.assertIsNone(planned[0]["broadcast_status"])
+                search = queries.omni_search_data(
+                    conn, "", result_kinds={"video"}, video_type_filters={"livestream"},
+                    video_broadcast_status_filters={"ended"},
+                )
+                self.assertEqual(search["broadcastStatusCounts"]["ended"], 1)
+                self.assertEqual(search["broadcastStatusCounts"]["unknown"], 0)
+                self.assertEqual(search["results"][0]["item"]["video_id"], video_id)
+
+                core.upsert_video(
+                    conn, video_id, source="metadata", availability="private", is_playable=0,
+                )
+                self.assertIsNone(queries.video_detail_data(conn, video_id)["broadcast_status"])
+                core.upsert_video(
+                    conn, video_id, source="metadata", availability="public", is_playable=1,
+                    broadcast_status="live",
+                )
+                self.assertEqual(queries.video_detail_data(conn, video_id)["broadcast_status"], "live")
+            finally:
+                conn.close()
+
     def test_unavailable_upsert_clears_live_without_fabricating_end(self):
         with tempfile.TemporaryDirectory() as temp:
             conn = migrated_connection(Path(temp) / "test.sqlite3")

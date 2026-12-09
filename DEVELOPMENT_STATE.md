@@ -73,6 +73,9 @@ facts, transient PIDs, or other runtime-only data here.
   current YouTube state. Takeout is strong historical evidence. Archivarix is
   independent recovery evidence and must not redefine canonical YouTube
   availability.
+- Unavailable livestreams with a completed Archivarix lookup display as
+  **Streamed live**. The shared read model preserves any observed dates and
+  leaves a missing broadcast end time empty.
 - Metadata fetches use direct IDs or URLs. YouTube search is not a metadata
   fallback.
 - Nullable feature fields are intentional three-way observations. Unknown,

@@ -760,6 +760,18 @@ class CoreHelperTests(unittest.TestCase):
         cache_thumbnail.assert_not_called()
         lookup_video.assert_not_called()
 
+    def test_missing_direct_archivarix_thumbnail_is_not_a_lookup_result(self) -> None:
+        with (
+            patch("yt_library.core.cache_archivarix_thumbnail", return_value=""),
+            patch("yt_library.core.archivarix_lookup_video") as lookup,
+        ):
+            result = core.recover_archivarix_video(
+                "abc12345678", Path("unused"), object(), no_api=True,
+            )
+
+        self.assertEqual(result[3], "thumbnail_missing")
+        lookup.assert_not_called()
+
     def test_archivarix_session_status_requires_a_current_session_cookie(self) -> None:
         class Cookie:
             def __init__(self, expires: int | None) -> None:

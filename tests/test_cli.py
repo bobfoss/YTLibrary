@@ -102,6 +102,7 @@ class QueuedCliTests(unittest.TestCase):
                         "error",
                         "temporary failure",
                     )
+                    core.save_video_recovery(conn, "unavailcurr", None, "thumbnail_missing", "")
 
                 automatic = core.placeholder_recovery_candidate_rows(
                     conn,

@@ -17,7 +17,7 @@ from .annotations import (
     attach_annotations,
     attach_video_note_matches,
 )
-from .broadcasts import effective_broadcast_status, effective_broadcast_status_sql
+from .broadcasts import display_broadcast_status_sql, effective_broadcast_status
 from .history_projection import (
     apply_history_metadata, history_video_metadata, prepare_history, prepare_search_history,
 )
@@ -587,7 +587,7 @@ def _video_candidate_query(
                  '' AS first_seen_at, 'unknown' AS added_at_source,
                  v.is_playable, v.availability, v.reaction, v.uploader_category,
                  v.note,
-                 v.video_type, {effective_broadcast_status_sql()} AS broadcast_status, v.ai_disclosure,
+                 v.video_type, {display_broadcast_status_sql()} AS broadcast_status, v.ai_disclosure,
                  COALESCE(hs.watch_progress_percent, 0) AS watch_progress_percent,
                  COALESCE(hs.watch_count, 0) AS watch_count,
                  COALESCE(hs.latest_watch_at, '') AS latest_watch_at,
@@ -619,7 +619,7 @@ def _video_candidate_query(
                  COALESCE(v.uploader_category, '') AS uploader_category,
                  COALESCE(v.note, '') AS note,
                  COALESCE(v.video_type, '') AS video_type,
-                 {effective_broadcast_status_sql()} AS broadcast_status,
+                 {display_broadcast_status_sql()} AS broadcast_status,
                  v.ai_disclosure,
                  COALESCE(hs.watch_progress_percent, 0) AS watch_progress_percent,
                  CASE WHEN pi.video_id IS NULL THEN pi.unavailable_kind ELSE v.availability END AS availability,
@@ -2380,7 +2380,7 @@ def _hydrate_omni_videos(
                v.upload_date AS metadata_upload_date,
                v.uploader_category,
                v.video_type,
-               {effective_broadcast_status_sql()} AS broadcast_status,
+               {display_broadcast_status_sql()} AS broadcast_status,
                v.broadcast_started_at,
                v.broadcast_ended_at,
                v.broadcast_status_checked_at,
@@ -2711,7 +2711,7 @@ def _omni_video_sql_data(
                  COALESCE(v.availability, '') AS availability,
                  COALESCE(v.uploader_category, '') AS uploader_category,
                  COALESCE(v.video_type, '') AS video_type,
-                 {effective_broadcast_status_sql()} AS broadcast_status,
+                 {display_broadcast_status_sql()} AS broadcast_status,
                  v.ai_disclosure,
                  COALESCE(v.note, '') AS note,
                  CASE WHEN {video_title_hit} THEN 1 ELSE 0 END AS title_hit,
@@ -4352,7 +4352,7 @@ def history_search_data(
                    COALESCE(v.duration_text,'') AS metadata_duration,
                    v.uploader_category,
                    v.video_type,
-                   {effective_broadcast_status_sql()} AS broadcast_status,
+                   {display_broadcast_status_sql()} AS broadcast_status,
                    v.broadcast_started_at,
                    v.broadcast_ended_at,
                    v.broadcast_status_checked_at,

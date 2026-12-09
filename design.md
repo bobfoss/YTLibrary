@@ -1800,13 +1800,16 @@ Missed slots remain due after downtime. Manual force-refreshes and metadata
 queued by new watch occurrences bypass this automatic-selection policy.
 
 Confirmed unavailable videos cannot expose `live` or `upcoming` in
-canonical upserts or browser/plugin read projections. Their lifecycle becomes
-unknown, while prior start/end evidence and useful identity remain intact;
-unavailability is not proof of an end timestamp. Successful later available
-observations may restore an active status. Public upcoming premieres remain
-upcoming even when not yet playable. Transient/authentication failures
-without availability evidence preserve the previous state. This policy uses
-direct watch-page metadata checks, not YouTube Data API polling.
+canonical upserts or browser/plugin read projections. A known livestream with
+unavailable, deleted, or removed YouTube status and a completed Archivarix
+lookup is displayed as ended in browser cards and facets. Retained recovery evidence
+still qualifies after a later transient failure. Without a completed lookup,
+the lifecycle stays unknown. The inference never supplies an end timestamp,
+and a later available observation may restore an active status. Plugin workers
+continue to plan from the observed state. Public
+upcoming premieres remain upcoming even when not yet playable. Transient or
+authentication failures without availability evidence preserve the previous
+state. Broadcast polling uses direct watch-page metadata checks.
 
 ## UI Goals
 

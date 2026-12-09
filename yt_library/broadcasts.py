@@ -41,6 +41,22 @@ def effective_broadcast_status_sql(alias: str = "v") -> str:
       )) THEN NULL ELSE {prefix}broadcast_status END"""
 
 
+def display_broadcast_status_sql(alias: str = "v") -> str:
+    return f"""CASE
+      WHEN {alias}.video_type = 'livestream'
+        AND COALESCE({alias}.broadcast_status, '') <> 'ended'
+        AND {alias}.availability IN ('unavailable', 'deleted', 'removed')
+        AND {alias}.is_playable IS NOT 1
+        AND EXISTS (
+          SELECT 1 FROM video_recovery AS recovery
+          WHERE recovery.video_id = {alias}.video_id
+            AND (recovery.search_status IN ('found', 'not_found')
+                 OR recovery.archivarix_status <> ''
+                 OR recovery.media_available IS NOT NULL)
+        ) THEN 'ended'
+      ELSE {effective_broadcast_status_sql(alias)} END"""
+
+
 def _instant(value: str | None) -> datetime | None:
     if not value or len(value) <= 10:
         return None

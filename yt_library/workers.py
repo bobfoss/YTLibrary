@@ -2568,6 +2568,9 @@ class PlaceholderRecoveryWorker(_ThreadWorkerLifecycle):
                 elif status == "thumbnail_only":
                     level = "thumbnail"
                     message = f"thumbnail only: {title}"
+                elif status == "thumbnail_missing":
+                    level = "thumbnail"
+                    message = "No direct thumbnail found"
                 elif status == "not_found":
                     level = "not found"
                     message = "not found"

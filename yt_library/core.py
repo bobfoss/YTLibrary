@@ -6284,7 +6284,7 @@ def placeholder_recovery_candidate_rows(
         f"({availability_category_sql}) = 'unavailable'",
     ]
     if not include_completed:
-        where.append("(r.video_id IS NULL OR r.search_status = 'error')")
+        where.append("(r.video_id IS NULL OR r.search_status IN ('error', 'thumbnail_missing'))")
     params: list[Any] = []
     if playlist_id:
         where.append("pi.playlist_id = ?")
@@ -6618,9 +6618,11 @@ def recover_archivarix_video(
         timeout=thumbnail_timeout,
         stop_event=stop_event,
     )
-    if thumbnail_path and not refresh_metadata:
+    if no_api:
+        status = "thumbnail_only" if thumbnail_path else "thumbnail_missing"
+    elif thumbnail_path and not refresh_metadata:
         status = "thumbnail_only"
-    elif not no_api:
+    else:
         try:
             if delay:
                 if stop_event:
