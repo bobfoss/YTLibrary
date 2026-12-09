@@ -602,6 +602,8 @@ test('foreground loads share the app loading status lifecycle', () => {
     'the active playlist render must clear progress after success or failure',
   );
   assert.doesNotMatch(indexSource, /meta\.textContent = ['`]Loading /);
+  assert.match(indexSource, /stopSearchProgress\(\);\s*empty\.hidden = true;\s*empty\.textContent = '';\s*const preserveHistoryChrome/);
+  assert.match(source('index.html'), /<div id="empty"[^>]*><\/div>/);
   assert.match(
     indexSource,
     /function scheduleAdjacentPagePrefetch[\s\S]{0,900}await withLoadingStatus\(\(\) => Promise\.all/,

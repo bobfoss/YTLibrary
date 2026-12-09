@@ -6731,7 +6731,8 @@ async function renderCurrentView() {
     scopedVideoDetailSearchActive(),
   );
   stopSearchProgress();
-  empty.textContent = 'No playlists match.';
+  empty.hidden = true;
+  empty.textContent = '';
   const preserveHistoryChrome = Boolean(viewContext.querySelector('.history-heatmap')) && (
     selected === '__history__'
     || (selected.startsWith('__channel__:') && channelDetailTab === 'history')
