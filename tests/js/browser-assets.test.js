@@ -405,7 +405,10 @@ test('admin header shows a locally ticking clock calibrated from server time', (
   assert.match(adminHtml, /id="currentDateTime" class="metric header-current-time"/);
   assert.match(adminHtml, /\.admin-header\s*\{[^}]*position: sticky; top: 0;[^}]*border-bottom:/);
   assert.match(adminHtml, /id="currentDateTime"[^>]*><\/div>\s*<\/div>\s*<\/header>\s*<div class="timezone-settings-row advanced-only">/);
-  assert.match(adminHtml, /class="service-state advanced-only"[\s\S]*?id="serviceStatus"[\s\S]*?id="serviceUptime" class="metric service-uptime"/);
+  const header = adminHtml.match(/<header class="admin-header">([\s\S]*?)<\/header>/)[1];
+  assert.match(header, /class="service-state"[\s\S]*?id="serviceStatus"[\s\S]*?id="serviceUptime" class="metric service-uptime"/);
+  assert.match(header, /<button id="restartService" type="button">Restart<\/button>/);
+  assert.doesNotMatch(header, /advanced-only/);
   assert.doesNotMatch(adminHtml, /id="serviceStartedAt"/);
   assert.match(adminSource, /const serverClockSyncIntervalMs = 60 \* 60 \* 1000;/);
   assert.match(adminSource, /function syncServerClock\(serverTime, requestStartedAt,/);
