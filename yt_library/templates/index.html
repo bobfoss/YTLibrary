@@ -324,6 +324,11 @@
     .search-grid.layout-compact .card > .thumb-link .thumb,
     .search-grid.layout-detailed .card > .thumb-wrap .thumb,
     .search-grid.layout-compact .card > .thumb-wrap .thumb { width: 100%; height: 100%; aspect-ratio: auto; object-fit: cover; }
+    .search-grid:is(.layout-detailed, .layout-compact) .card > .thumb-link > .thumb-wrap { height: 100%; }
+    .search-grid.layout-detailed .card .thumb-wrap > .thumb {
+      object-fit: contain;
+      background: var(--panel);
+    }
     .search-grid.layout-detailed .card > .body,
     .search-grid.layout-compact .card > .body { grid-column: 2; grid-row: 1; }
     .search-grid.layout-detailed .card > .body:first-child,
@@ -568,10 +573,7 @@
     .history-day-divider:first-child { margin-top: 0; }
     .history-day-divider::before,
     .history-day-divider::after { content: ''; height: 1px; background: var(--line); }
-    .history-row { display: grid; grid-template-columns: 150px 1fr; gap: 12px; align-items: stretch; }
-    .history-list .card.history-row > .thumb-link { align-self: start; aspect-ratio: auto; }
-    .history-row .thumb-wrap,
-    .history-row .thumb { height: 84px; min-height: 84px; }
+    .history-row { gap: 12px; }
     .history-row .body { padding: 10px 12px; }
     .history-row .description { -webkit-line-clamp: 2; }
     .history-row .details.playlist-sources { margin-top: 5px; }
