@@ -261,13 +261,11 @@ test('video cards and details render server availability separately from Archiva
   );
   assert.doesNotMatch(availabilityValueSource, /recovered_status|\.availability\b|is_playable/);
   assert.match(
-    namedFunctionSource(indexSource, 'videoDetailCardFor'),
-    /videoAvailabilityHtml\(video\)[\s\S]*archivarixStatusHtml\(video\)/,
+    namedFunctionSource(indexSource, 'videoDecoratorOptions'),
+    /availabilityHtml: videoAvailabilityHtml\(video\)/,
   );
-  assert.match(
-    namedFunctionSource(indexSource, 'playlistVideoCardFor'),
-    /archivarixStatusHtml\(video\)[\s\S]*videoAvailabilityHtml\(video\)/,
-  );
+  assert.match(namedFunctionSource(indexSource, 'videoDetailCardFor'), /availabilityRowHtml\(videoDecoratorOptions\(video\)\)[\s\S]*archivarixStatusHtml\(video\)/);
+  assert.match(namedFunctionSource(indexSource, 'playlistVideoCardFor'), /archivarixStatusHtml\(video\)[\s\S]*\.\.\.videoDecoratorOptions\(video\)/);
 });
 
 test('single-video detail uses a bare YouTube watch URL', () => {
@@ -386,7 +384,7 @@ test('only scoped playlist cards opt into the added date line in grid and detail
   assert.doesNotMatch(namedFunctionSource(indexSource, 'videoDetailCardFor'), /playlistAddedDateHtml/);
   assert.doesNotMatch(namedFunctionSource(indexSource, 'searchVideoCardFor'), /showAddedDate: true/);
   assert.doesNotMatch(namedFunctionSource(indexSource, 'historyRowCardFor'), /showAddedDate: true/);
-  assert.match(source('video-card.js'), /\$\{options\.latestWatchDateHtml \|\| ''\}\s*\$\{options\.addedDateHtml \|\| ''\}/);
+  assert.match(source('video-card.js'), /\$\{options\.watchedHtml \|\| ''\}\s*\$\{options\.addedDateHtml \|\| ''\}/);
   assert.match(source('index.html'), /\.search-grid\.layout-compact \.playlist-added-date-line,/);
 });
 
@@ -707,8 +705,8 @@ test('native card ids are visible only in the detailed layout', () => {
     /class="playlist-id entity-card-id">\$\{escapeHtml\(playlist\.playlist_id\)\}/,
   );
   assert.match(
-    indexSource,
-    /class="video-id entity-card-id">\$\{escapeHtml\(video\.video_id\)\}/,
+    videoCardHelpers().titleRowHtml({title: 'Example title', localUrl: '/videos/example123', videoId: 'example123'}),
+    /<a class="playlist-title" href="\/videos\/example123">Example title<\/a> <span class="video-id entity-card-id">example123<\/span>/,
   );
   assert.match(
     indexSource,
@@ -1615,10 +1613,10 @@ test('video cards decorate Shorts, Live, and Movies while filters also decorate 
   );
   assert.match(
     namedFunctionSource(indexSource, 'videoDetailCardFor'),
-    /videoTypeDecoratorHtml\(video\)[\s\S]{0,200}data-entity-card-slot="primaryMetadata"/,
+    /availabilityRowHtml\(videoDecoratorOptions\(video\)\)/,
   );
   assert.match(
-    namedFunctionSource(indexSource, 'playlistVideoCardFor'),
+    namedFunctionSource(indexSource, 'videoDecoratorOptions'),
     /typeDecoratorHtml: videoTypeDecoratorHtml\(video\)/,
   );
   assert.match(
@@ -1660,7 +1658,7 @@ test('video cards render observed feature metadata outside compact layouts', () 
   assert.match(featureSource, /dynamicRange === 'hdr'/);
   assert.match(featureSource, /includes\('creative commons'\)/);
   assert.match(featureSource, /Location:/);
-  assert.match(videoCardSource, /\$\{options\.featureMetadataHtml \|\| ''\}/);
+  assert.match(videoCardSource, /class="video-availability-row"[^`]+\$\{options\.featureMetadataHtml \|\| ''\}/);
   assert.match(indexHtml, /\.search-grid\.layout-compact \.video-feature-metadata,/);
   assert.match(
     indexHtml,
@@ -1703,8 +1701,8 @@ test('AI disclosure is a core video decorator and recursive search facet', () =>
   assert.match(indexHtml, /\.ai-disclosure-decorator, \.auto-dubbed-decorator \{ color: var\(--muted\); \}/);
   assert.match(videoCardSource, /options\.typeDecoratorHtml[\s\S]{0,100}options\.aiDisclosureDecoratorHtml[\s\S]{0,240}data-entity-card-slot="primaryMetadata"/);
   assert.match(
-    namedFunctionSource(indexSource, 'videoDetailCardFor'),
-    /videoTypeDecoratorHtml\(video\)[\s\S]{0,100}aiDisclosureDecoratorHtml\(video\)[\s\S]{0,240}data-entity-card-slot="primaryMetadata"/,
+    namedFunctionSource(indexSource, 'videoDecoratorOptions'),
+    /typeDecoratorHtml: videoTypeDecoratorHtml\(video\)[\s\S]{0,100}aiDisclosureDecoratorHtml\(video\)/,
   );
 });
 
@@ -2013,16 +2011,6 @@ test('video-card helpers escape markup and clamp watch progress', () => {
   assert.equal(helpers.watchProgressPercent({ watch_progress_percent: 0.4 }), 1);
   assert.equal(helpers.watchProgressPercent({ watch_progress_percent: 104 }), 100);
   assert.equal(helpers.watchProgressPercent({ watch_progress_percent: 'bad' }), 0);
-  assert.equal(
-    helpers.compactWatchCountHtml({ watch_count: 1 }),
-    '<span class="compact-watch-count"> · 1 watch</span>',
-  );
-  assert.equal(
-    helpers.compactWatchCountHtml({ watch_count: 3 }),
-    '<span class="compact-watch-count"> · 3 watches</span>',
-  );
-  assert.equal(helpers.compactWatchCountHtml({ watch_count: 0 }), '');
-  assert.match(helpers.compactWatchCountHtml({ watch_count: 2 }, {noun: 'play', plural: 'plays'}), /2 plays/);
   assert.match(helpers.watchedLineHtml({ watch_count: 1 }, {action: 'Played', noun: 'play', plural: 'plays'}), /Played.*1 play/);
   assert.equal(
     helpers.watchedLineHtml({ watch_progress_percent: 25, watch_count: 2 }),
@@ -2032,10 +2020,15 @@ test('video-card helpers escape markup and clamp watch progress', () => {
     helpers.watchedLineHtml({ watch_count: 1 }),
     '<div class="watched-line"><span class="watched-count">Watched · 1 watch</span></div>',
   );
-  assert.match(
-    source('index.js'),
-    /const compactWatchCountHtml = VideoCard\.compactWatchCountHtml;/,
+  assert.equal(
+    helpers.watchedLineHtml({watch_progress_percent: 25, watch_count: 2}, {}, 'Last watched Nov 22'),
+    '<div class="watched-line has-progress"><span class="watched-date">Last watched Nov 22</span><span class="watched-progress"> · 25%</span><span class="watched-count"> · 2 watches</span></div>',
   );
+  assert.equal(
+    helpers.watchedLineHtml({watch_count: 1}, {noun: 'play'}, 'Last listened Nov 22'),
+    '<div class="watched-line"><span class="watched-date">Last listened Nov 22</span><span class="watched-count"> · 1 play</span></div>',
+  );
+  assert.equal(helpers.watchedLineHtml({}, {}, 'Watched Nov 22'), '<div class="watched-line"><span class="watched-date">Watched Nov 22</span></div>');
   assert.match(
     source('video-card.js'),
     /class="video-availability-row"[^`]+compactAvailabilityHtml/,
@@ -2048,12 +2041,27 @@ test('video-card helpers escape markup and clamp watch progress', () => {
 
 
 test('Search cards use the exclusive history provider label and retain explicit overrides', () => {
-  const context = {playlistVideoCardFor: (video, options) => options, latestWatchDateHtml: () => ''};
+  const context = {playlistVideoCardFor: (video, options) => options};
   vm.createContext(context);
   vm.runInContext(namedFunctionSource(source('index.js'), 'searchVideoCardFor'), context);
   assert.equal(context.searchVideoCardFor({history_provider: {label: 'Music'}}).resultKind, 'Music');
   assert.equal(context.searchVideoCardFor({}).resultKind, 'Video');
   assert.equal(context.searchVideoCardFor({history_provider: {label: 'Music'}}, {resultKind: 'Custom'}).resultKind, 'Custom');
+});
+
+test('video metadata shows the published calendar date before the duration', () => {
+  const cards = videoCardHelpers();
+  const clock = timezoneHelpers('America/Los_Angeles');
+  const context = {window: {YTLibraryTime: clock}, escapeHtml: cards.escapeHtml};
+  for (const name of ['displayVideoDuration', 'videoDurationDetails']) {
+    vm.runInNewContext(namedFunctionSource(source('index.js'), name), context);
+  }
+  const duration = '<span class="video-duration">1:27:02</span>';
+  const published = `<span class="video-published">Published ${clock.formatDate('2025-11-11')}</span>`;
+  for (const metadata_upload_date of ['2025-11-11', '2025-11-12T00:30:00Z']) {
+    assert.deepEqual(Array.from(context.videoDurationDetails({metadata_upload_date, metadata_duration: '1:27:02'})), [published, duration]);
+  }
+  assert.deepEqual(Array.from(context.videoDurationDetails({metadata_duration: '1:27:02'})), ['', duration]);
 });
 
 test('shared cards prefer cached thumbnails, use safe remote artwork, and preserve progress', () => {
@@ -2098,13 +2106,12 @@ test('shared video thumbnail opens local details even when the video title is bl
 });
 
 test('Search and History share watch terminology without inferring Music from category', () => {
-  const context = {latestWatchedAtLabel: () => 'today', escapeHtml: value => value,
-    compactWatchCountHtml: (video, terms) => ` 1 ${terms.noun}`};
+  const context = {latestWatchedAtLabel: () => 'today'};
   vm.createContext(context);
   vm.runInContext(namedFunctionSource(source('index.js'), 'videoWatchTerms') + '\n'
-    + namedFunctionSource(source('index.js'), 'latestWatchDateHtml'), context);
-  assert.match(context.latestWatchDateHtml({provider_label: 'Music', provider_action: 'Listened'}), /Last listened today 1 play/);
-  assert.match(context.latestWatchDateHtml({uploader_category: 'Music'}), /Last watched today 1 watch/);
+    + namedFunctionSource(source('index.js'), 'latestWatchDateLabel'), context);
+  assert.equal(context.latestWatchDateLabel({provider_label: 'Music', provider_action: 'Listened'}), 'Last listened today');
+  assert.equal(context.latestWatchDateLabel({uploader_category: 'Music'}), 'Last watched today');
   assert.equal(context.videoWatchTerms({provider_label: 'Other'}).action, 'Played');
   assert.match(namedFunctionSource(source('index.js'), 'playlistVideoCardFor'), /thumbnailUrl: video.provider_thumbnail_url/);
 });
@@ -2115,7 +2122,6 @@ test('History labels provider listens and keeps undated feed groups explicit', (
     window: {YTLibraryTime: {format: value => `local:${value}`}},
     videoWatchTerms: () => ({action: 'Listened'}),
     escapeHtml: value => value,
-    compactWatchCountHtml: () => '',
     historyRowDateKey: () => '',
     localCollectionItemHref: (provider, id) => provider === 'music' ? `/music/${id}` : '',
     playlistVideoCardFor: (video, options) => ({
@@ -2133,7 +2139,7 @@ test('History labels provider listens and keeps undated feed groups explicit', (
     provider_url: 'https://music.youtube.com/watch?v=Easqg4SUl2Q', provider_label: 'Music', played_label: 'Last week'};
   const music = context.historyRowCardFor(item).options;
   assert.equal(music.resultKind, 'Music');
-  assert.match(music.watchDateHtml, /Listened Last week/);
+  assert.equal(music.watchDateLabel, 'Listened Last week');
   assert.equal(music.titleHref, undefined);
   const otherProvider = context.historyRowCardFor({...item, plugin_id: 'other'}).options;
   assert.equal(otherProvider.titleHref, item.provider_url);

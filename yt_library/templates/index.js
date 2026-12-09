@@ -4,7 +4,6 @@ const EntityCardExtensions = window.YTLibraryEntityCardExtensions;
 const SearchResultPresentations = window.YTLibrarySearchResultPresentations;
 const HistoryWorkflow = window.YTLibraryHistoryWorkflow;
 const badgeRowsHtml = VideoCard.badgeRowsHtml;
-const compactWatchCountHtml = VideoCard.compactWatchCountHtml;
 const creatorHtml = VideoCard.creatorHtml;
 const linkTargetAttributes = VideoCard.linkTargetAttributes;
 const detailRowHtml = VideoCard.detailRowHtml;
@@ -2857,15 +2856,12 @@ function displayVideoDuration(video) {
   return video.metadata_duration || video.duration_text || '';
 }
 
-function displayVideoUploadDate(video) {
-  const value = video.metadata_upload_date || '';
-  if (!value) return '';
-  const parsed = new Date(value);
-  if (Number.isNaN(parsed.getTime())) return value;
-  const timeZone = window.YTLibraryTime.timeZone || window.YTLibraryTime.detected();
-  const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone }).format(parsed);
-  const time = new Intl.DateTimeFormat(undefined, { timeStyle: 'short', timeZone }).format(parsed);
-  return `${date} ${time}`;
+function videoDurationDetails(video, duration = displayVideoDuration(video)) {
+  const published = window.YTLibraryTime.formatDate(video.metadata_upload_date);
+  return [
+    published ? `<span class="video-published">Published ${escapeHtml(published)}</span>` : '',
+    duration ? `<span class="video-duration">${escapeHtml(duration)}</span>` : '',
+  ];
 }
 
 function cardTimestampLabel(value) {
@@ -2895,12 +2891,9 @@ function videoWatchTerms(video) {
     : {action: 'Watched', noun: 'watch', plural: 'watches'};
 }
 
-function latestWatchDateHtml(video) {
+function latestWatchDateLabel(video, terms = videoWatchTerms(video)) {
   const watchedAt = latestWatchedAtLabel(video);
-  const terms = videoWatchTerms(video);
-  return watchedAt
-    ? `<div class="details watch-date-line"><span>Last ${escapeHtml(terms.action.toLowerCase())} ${escapeHtml(watchedAt)}${compactWatchCountHtml(video, terms)}</span></div>`
-    : '';
+  return watchedAt ? `Last ${terms.action.toLowerCase()} ${watchedAt}` : '';
 }
 
 function playlistAddedDateHtml(video) {
@@ -5019,7 +5012,17 @@ function videoFeatureMetadataHtml(video) {
   if (locationName) {
     features.push(`<span class="video-location">Location: ${escapeHtml(locationName)}</span>`);
   }
-  return detailRowHtml(features, 'details video-feature-metadata');
+  return features.length ? `<span class="video-feature-metadata">${features.join('')}</span>` : '';
+}
+
+function videoDecoratorOptions(video) {
+  return {
+    availabilityHtml: videoAvailabilityHtml(video),
+    typeDecoratorHtml: videoTypeDecoratorHtml(video),
+    aiDisclosureDecoratorHtml: aiDisclosureDecoratorHtml(video),
+    autoDubbedDecoratorHtml: autoDubbedDecoratorHtml(video),
+    featureMetadataHtml: videoFeatureMetadataHtml(video),
+  };
 }
 
 function contentWarningHtml(video) {
@@ -6379,7 +6382,7 @@ function videoDetailCardFor(video, focus = {}, options = {}) {
   article.className = 'card video-detail';
   const titleText = displayVideoTitle(video);
   const watchUrl = options.externalUrl ?? youtubeWatchUrl(video, false);
-  const externalLabel = escapeHtml(options.externalLabel || 'YouTube');
+  const terms = videoWatchTerms(video);
   const channelName = displayVideoChannel(video);
   const channelUrl = displayVideoChannelLocalUrl(video);
   const artwork = String(video.provider_thumbnail_url || '');
@@ -6395,36 +6398,27 @@ function videoDetailCardFor(video, focus = {}, options = {}) {
       <div class="detail-thumb"></div>
       <div>
         ${channelName ? `<div class="details video-card-channel">${creatorHtml(video.metadata_channel_thumbnail_path, channelName, channelUrl)}</div>` : ''}
-        <div class="title-row">
-          ${watchUrl ? `<a class="video-title playlist-title" href="${escapeHtml(watchUrl)}" target="_blank" rel="noreferrer">${escapeHtml(titleText)}</a>` : `<div class="video-title">${escapeHtml(titleText)}</div>`}
-          ${watchUrl ? `<a class="external-link" href="${escapeHtml(watchUrl)}" target="_blank" rel="noreferrer" title="Open on ${externalLabel}" aria-label="Open ${escapeHtml(titleText)} on ${externalLabel}">${externalLinkSvg()}</a>` : ''}
-          <span class="entity-card-slot entity-card-actions" data-entity-card-slot="actions"></span>
-        </div>
-        <div class="video-availability-row">
-          ${videoAvailabilityHtml(video)}
-          ${videoTypeDecoratorHtml(video)}
-          ${aiDisclosureDecoratorHtml(video)}
-          ${autoDubbedDecoratorHtml(video)}
-          <span class="entity-card-slot entity-card-primary-metadata" data-entity-card-slot="primaryMetadata"></span>
-        </div>
+        ${VideoCard.titleRowHtml({
+          title: titleText, videoId: video.video_id, titleHref: watchUrl,
+          titleClass: 'video-title playlist-title', titleTarget: '_blank',
+          externalUrl: watchUrl, externalLabel: options.externalLabel, externalIconHtml: externalLinkSvg(),
+          showExternalLinkWithTitle: true,
+        })}
+        ${VideoCard.availabilityRowHtml(videoDecoratorOptions(video))}
         ${movieMetadataHtml(video)}
-        ${videoFeatureMetadataHtml(video)}
         ${contentWarningHtml(video)}
         ${badgeRowsHtml([
           { label: video.virtual_video ? 'Not in library' : '' },
           { label: wasRemovedByMeFromPlaylist(video) ? 'Removed' : '' },
           { label: matchTypeLabel(video), title: video.match_note },
         ])}
+        ${detailRowHtml(videoDurationDetails(video), 'details video-duration-details')}
         ${detailRowHtml([
-          displayVideoDuration(video) ? `<span>${escapeHtml(displayVideoDuration(video))}</span>` : '',
           video.album ? `<span>${escapeHtml(video.album)}</span>` : '',
-          displayVideoUploadDate(video) ? `<span>${escapeHtml(displayVideoUploadDate(video))}</span>` : '',
-          video.video_id ? `<span>${escapeHtml(video.video_id)}</span>` : '',
           archivarixLinkHtml(video),
         ])}
         ${archivarixStatusHtml(video)}
-        ${latestWatchDateHtml(video) || (video.played_label ? detailRowHtml([escapeHtml(video.played_label)]) : '')}
-        ${watchedLineHtml(video, videoWatchTerms(video))}
+        ${watchedLineHtml(video, terms, latestWatchDateLabel(video, terms) || video.played_label)}
         ${watchSparklineHtml(video, true)}
         ${reactionIconsHtml(video)}
         ${uploaderCategoryHtml(video.uploader_category)}
@@ -7664,6 +7658,10 @@ function playlistVideoCardFor(video, options = {}) {
   const channelName = displayVideoChannel(video);
   const channelUrl = displayVideoChannelLocalUrl(video);
   const duration = displayVideoDuration(video);
+  const terms = videoWatchTerms(video);
+  const watchDate = options.watchDateLabel ?? (
+    options.watchDateHtml || options.latestWatchDateHtml !== undefined ? '' : latestWatchDateLabel(video, terms)
+  );
   return videoCardFor({
     ...annotationCardOptions(video),
     thumbnailPath: video.metadata_thumbnail_path,
@@ -7675,6 +7673,7 @@ function playlistVideoCardFor(video, options = {}) {
     resultKind: options.resultKind,
     position: options.showPosition ? video.position : '',
     title: displayVideoTitle(video),
+    videoId: video.video_id,
     titleHtml: options.titleHtml,
     titleHref: options.titleHref,
     titleTarget: options.titleTarget,
@@ -7690,13 +7689,8 @@ function playlistVideoCardFor(video, options = {}) {
     details: [
       ...(options.details || []),
     ],
-    durationDetails: [
-      duration ? `<span>${escapeHtml(duration)}</span>` : '',
-    ],
-    identifiers: [
-      video.video_id ? `<span class="video-id entity-card-id">${escapeHtml(video.video_id)}</span>` : '',
-      archivarixLinkHtml(video),
-    ],
+    durationDetails: videoDurationDetails(video, duration),
+    identifiers: [archivarixLinkHtml(video)],
     recoveryHtml: archivarixStatusHtml(video),
     channelHtml: creatorHtml(video.metadata_channel_thumbnail_path, channelName, channelUrl),
     sources: options.sources || [],
@@ -7704,17 +7698,13 @@ function playlistVideoCardFor(video, options = {}) {
     watchDateHtml: options.watchDateHtml || '',
     latestWatchDateHtml: options.latestWatchDateHtml || '',
     addedDateHtml: options.showAddedDate ? playlistAddedDateHtml(video) : '',
-    availabilityHtml: videoAvailabilityHtml(video),
-    typeDecoratorHtml: videoTypeDecoratorHtml(video),
-    aiDisclosureDecoratorHtml: aiDisclosureDecoratorHtml(video),
-    autoDubbedDecoratorHtml: autoDubbedDecoratorHtml(video),
+    ...videoDecoratorOptions(video),
     movieMetadataHtml: movieMetadataHtml(video),
-    featureMetadataHtml: videoFeatureMetadataHtml(video),
     contentWarningHtml: contentWarningHtml(video),
     compactAvailabilityHtml: duration
       ? `<span class="compact-video-duration">${escapeHtml(duration)}</span>`
       : '',
-    watchedHtml: options.watchedHtml === undefined ? watchedLineHtml(video, videoWatchTerms(video)) : options.watchedHtml,
+    watchedHtml: options.watchedHtml === undefined ? watchedLineHtml(video, terms, watchDate) : options.watchedHtml,
     sparklineHtml: watchSparklineHtml(video),
     reactionHtml: reactionIconsHtml(video),
     uploaderCategory: video.uploader_category,
@@ -7727,9 +7717,6 @@ function searchVideoCardFor(video, options = {}) {
   return playlistVideoCardFor(video, {
     ...options,
     resultKind: options.resultKind || video.history_provider?.label || 'Video',
-    latestWatchDateHtml: options.latestWatchDateHtml === undefined
-      ? latestWatchDateHtml(video)
-      : options.latestWatchDateHtml,
     badges: [
       ...(Array.isArray(video.plugin_badges) ? video.plugin_badges : []),
       ...(options.badges || []),
@@ -7863,9 +7850,7 @@ function historyRowCardFor(video, { layout = 'detailed' } = {}) {
     titleHref: !providerHref && video.metadata_missing && video.provider_url ? video.provider_url : undefined,
     titleTarget: '_blank',
     thumbnailPlaceholder: true,
-    watchDateHtml: watched
-      ? `<div class="details watch-date-line"><span>${escapeHtml(terms.action)} ${escapeHtml(watched)}${compactWatchCountHtml(video, terms)}</span></div>`
-      : '',
+    watchDateLabel: watched ? `${terms.action} ${watched}` : '',
   });
   article.classList.add('history-card');
   article.classList.toggle('history-row', layout !== 'grid');

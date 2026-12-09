@@ -132,24 +132,19 @@
     return wrap;
   }
 
-  function watchedLineHtml(video, {action = 'Watched', noun = 'watch', plural = 'watches'} = {}) {
+  function watchedLineHtml(video, {action = 'Watched', noun = 'watch', plural = 'watches'} = {}, dateLabel = '') {
     const progress = watchProgressPercent(video);
     const count = Number((video || {}).watch_count || 0);
     const hasCount = Number.isFinite(count) && count > 0;
-    if (!progress && !hasCount) return '';
+    if (!dateLabel && !progress && !hasCount) return '';
+    const dateHtml = dateLabel ? `<span class="watched-date">${escapeHtml(dateLabel)}</span>` : '';
     const progressHtml = progress
-      ? `<span class="watched-progress">${escapeHtml(action)} ${progress}%</span>`
+      ? `<span class="watched-progress">${dateLabel ? ' · ' : escapeHtml(action) + ' '}${progress}%</span>`
       : '';
     const countHtml = hasCount
-      ? `<span class="watched-count">${progress ? ' · ' : escapeHtml(action) + ' · '}${count} ${escapeHtml(count === 1 ? noun : plural)}</span>`
+      ? `<span class="watched-count">${dateLabel || progress ? ' · ' : escapeHtml(action) + ' · '}${count} ${escapeHtml(count === 1 ? noun : plural)}</span>`
       : '';
-    return `<div class="watched-line${progress ? ' has-progress' : ''}">${progressHtml}${countHtml}</div>`;
-  }
-
-  function compactWatchCountHtml(video, {noun = 'watch', plural = 'watches'} = {}) {
-    const count = Number((video || {}).watch_count || 0);
-    if (!Number.isFinite(count) || count <= 0) return '';
-    return `<span class="compact-watch-count"> · ${count} ${escapeHtml(count === 1 ? noun : plural)}</span>`;
+    return `<div class="watched-line${progress ? ' has-progress' : ''}">${dateHtml}${progressHtml}${countHtml}</div>`;
   }
 
   function watchDates(video) {
@@ -321,27 +316,32 @@
       : '';
   }
 
-  function titleHtml(options) {
+  function titleRowHtml(options) {
     const titleText = String(options.title || '');
     const title = options.titleHtml === undefined
       ? escapeHtml(titleText)
       : String(options.titleHtml || '');
-    if (title && options.titleHref) {
-      const target = options.titleTarget ? ` target="${escapeHtml(options.titleTarget)}"` : '';
-      const rel = options.titleTarget === '_blank' ? ' rel="noreferrer"' : '';
-      return `<div class="title-row"><a class="${escapeHtml(options.titleClass || 'video-title')}" href="${escapeHtml(options.titleHref)}"${target}${rel}>${title}</a><span class="entity-card-slot entity-card-actions" data-entity-card-slot="actions"></span></div>`;
-    }
-    const localTitle = title && options.localUrl
-      ? `<a class="playlist-title" href="${escapeHtml(options.localUrl)}">${title}</a>`
-      : '';
+    const explicitHref = title && options.titleHref;
+    const href = explicitHref || (title && options.localUrl);
+    const titleClass = explicitHref ? options.titleClass || 'video-title' : 'playlist-title';
+    const target = explicitHref && options.titleTarget ? ` target="${escapeHtml(options.titleTarget)}"` : '';
+    const rel = target && options.titleTarget === '_blank' ? ' rel="noreferrer"' : '';
+    const titleNode = href
+      ? `<a class="${escapeHtml(titleClass)}" href="${escapeHtml(href)}"${target}${rel}>${title}</a>`
+      : `<span class="video-title">${title}</span>`;
+    const id = options.videoId
+      ? ` <span class="video-id entity-card-id">${escapeHtml(options.videoId)}</span>` : '';
     const externalLabel = escapeHtml(options.externalLabel || 'YouTube');
-    const externalTitle = options.externalUrl && options.externalIconHtml
+    const externalTitle = (!explicitHref || options.showExternalLinkWithTitle) && options.externalUrl && options.externalIconHtml
       ? `<a class="external-link" href="${escapeHtml(options.externalUrl)}" target="_blank" rel="noreferrer" title="Open on ${externalLabel}" aria-label="Open ${escapeHtml(titleText)} on ${externalLabel}">${options.externalIconHtml}</a>`
       : '';
-    if (localTitle || externalTitle) {
-      return `<div class="title-row">${localTitle || `<div class="video-title">${title}</div>`}${externalTitle}<span class="entity-card-slot entity-card-actions" data-entity-card-slot="actions"></span></div>`;
-    }
-    return `<div class="title-row"><div class="video-title">${title}</div><span class="entity-card-slot entity-card-actions" data-entity-card-slot="actions"></span></div>`;
+    return `<div class="title-row"><div class="video-card-title-group">${titleNode}${id}</div>${externalTitle}<span class="entity-card-slot entity-card-actions" data-entity-card-slot="actions"></span></div>`;
+  }
+
+  function availabilityRowHtml(options) {
+    return options.availabilityHtml
+      ? `<div class="video-availability-row">${options.availabilityHtml}${options.typeDecoratorHtml || ''}${options.aiDisclosureDecoratorHtml || ''}${options.autoDubbedDecoratorHtml || ''}${options.compactAvailabilityHtml || ''}<span class="entity-card-slot entity-card-primary-metadata" data-entity-card-slot="primaryMetadata"></span>${options.featureMetadataHtml || ''}</div>`
+      : options.featureMetadataHtml || '';
   }
 
   function create(options) {
@@ -374,13 +374,10 @@
       ${options.resultKind ? `<div class="result-kind">${escapeHtml(options.resultKind)}</div>` : ''}
       ${options.channelHtml ? `<div class="details video-card-channel">${options.channelHtml}</div>` : ''}
       ${options.position ? `<div class="position">#${escapeHtml(options.position)}</div>` : ''}
-      ${titleHtml(options)}
-      ${options.availabilityHtml
-        ? `<div class="video-availability-row">${options.availabilityHtml}${options.typeDecoratorHtml || ''}${options.aiDisclosureDecoratorHtml || ''}${options.autoDubbedDecoratorHtml || ''}${options.compactAvailabilityHtml || ''}<span class="entity-card-slot entity-card-primary-metadata" data-entity-card-slot="primaryMetadata"></span></div>`
-        : ''}
+      ${titleRowHtml(options)}
+      ${availabilityRowHtml(options)}
     ` + (options.content ? '' : `
       ${options.movieMetadataHtml || ''}
-      ${options.featureMetadataHtml || ''}
       ${options.contentWarningHtml || ''}
       ${badgeRowsHtml(options.badges)}
       ${detailRowHtml(options.details)}
@@ -389,8 +386,8 @@
       ${options.recoveryHtml || ''}
       ${options.watchDateHtml || ''}
       ${options.latestWatchDateHtml || ''}
-      ${options.addedDateHtml || ''}
       ${options.watchedHtml || ''}
+      ${options.addedDateHtml || ''}
       ${options.sparklineHtml || ''}
       ${options.reactionHtml || ''}
       ${uploaderCategoryHtml(options.uploaderCategory)}
@@ -414,8 +411,8 @@
   }
 
   window.YTLibraryVideoCard = {
+    availabilityRowHtml,
     badgeRowsHtml,
-    compactWatchCountHtml,
     create,
     createWatchTimeline,
     creatorHtml,
@@ -429,6 +426,7 @@
     searchHighlight,
     thumbnailWithProgress,
     thumbIconHtml,
+    titleRowHtml,
     uploaderCategoryHtml,
     watchProgressPercent,
     watchSparklineHtml,
