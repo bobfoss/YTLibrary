@@ -304,7 +304,7 @@ facts, transient PIDs, or other runtime-only data here.
 
 - Music collection filters use live, bounded canonical video lookup projections
   for availability category, reactions and playlist membership. The host supports
-  grouped plugin collection options with provider-owned stable occurrence counts.
+  grouped plugin collection options with stable provider-owned counts.
   Collection options mount below the active collection link in its declared
   sidebar section, including Music, rather than above the navigation;
   Music also registers as a home Search result provider, exposing those filters
@@ -321,9 +321,10 @@ facts, transient PIDs, or other runtime-only data here.
   exact listen times and places undated backup entries after dated results.
   For videos with mixed history, Search excludes matched listens from the Video
   card's watch summary and sort using the same occurrence matching as History.
-  Search groups Music listens by video ID before sorting and pagination, using
-  the latest listen and total saved plays. Exclusive Music results can use the
-  canonical card for metadata. History and the Music page keep individual listens.
+  Search and the Music page group listens by video ID before sorting and
+  pagination, using the latest listen and total saved plays. Exclusive Music
+  results in Search can use the canonical card for metadata. History keeps
+  individual listens.
   Disabled result providers also exclude their exclusively classified canonical
   videos before Search counts and pagination, using shared history matching.
   Scoped video views retain their independent native filters.
