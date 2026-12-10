@@ -627,7 +627,7 @@ test('foreground loads share the app loading status lifecycle', () => {
   assert.match(indexSource, /function finishLoadingStatus\(token\)/);
   assert.match(indexSource, /async function withLoadingStatus\(load\)/);
   assert.match(indexSource, /async function render\(\) \{\s*const loadingToken = beginLoadingStatus\(\{ reset: true \}\)/);
-  assert.match(source('index.html'), /\.loading-dots > span \{[^}]*animation: loading-dot-pulse/);
+  assert.match(source('index.html'), /\.loading-dots \{[^}]*animation: loading-dots-grow [\d.]+ms steps\(3, jump-start\)/);
   assert.match(
     indexSource,
     /function hydrateChannelTabCounts[\s\S]{0,900}withLoadingStatus\(\(\) => \([\s\S]{0,160}fetchChannelTabCount/,
