@@ -131,7 +131,9 @@ detail, and channel playlists; compact for History; and detailed for channel
 History. Sort choices and page size are also saved as user preferences rather
 than encoded as permanent layout state in every URL. Native video, clip,
 playlist, and channel IDs are displayed on detailed cards only; grid and
-compact cards favor descriptive metadata.
+compact cards favor descriptive metadata. Detailed cards and entity detail views
+place the canonical ID beside the title as a separate button that copies the ID
+without navigating.
 
 Global History and channel-scoped History use the same browser workflow for
 page and activity loading, occurrence-card rendering, pagination, adjacent-page

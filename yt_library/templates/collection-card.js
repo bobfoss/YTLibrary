@@ -1,5 +1,5 @@
 (function () {
-  const escapeHtml = window.YTLibraryVideoCard.escapeHtml;
+  const { escapeHtml, entityTitleGroupHtml } = window.YTLibraryVideoCard;
 
   function mediaElement(options) {
     if (!options.thumbnailPath && !options.placeholderThumbnail) return null;
@@ -33,7 +33,7 @@
       ${options.resultKind ? `<div class="result-kind">${escapeHtml(options.resultKind)}</div>` : ''}
       ${options.headerHtml || ''}
       <div class="title-row">
-        ${options.titleHtml || ''}
+        ${entityTitleGroupHtml(options.titleHtml || '', options.entityKind, options.entityId)}
         ${options.actionsHtml || ''}
         <span class="entity-card-slot entity-card-actions" data-entity-card-slot="actions"></span>
       </div>

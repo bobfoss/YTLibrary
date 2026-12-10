@@ -422,15 +422,16 @@
     .playlist-title { display: block; color: var(--ink); font-weight: 650; line-height: 1.25; text-decoration: none; overflow-wrap: anywhere; }
     .playlist-title:hover { color: var(--accent); }
     .title-row .playlist-title { flex: 1; min-width: 0; }
-    .video-card-title-group { flex: 1; min-width: 0; }
-    .video-card-title-group > .playlist-title { display: inline; }
-    .video-card-title-group > .video-id {
+    .entity-card-title-group { flex: 1; min-width: 0; }
+    .entity-card-title-group > .playlist-title { display: inline; }
+    .entity-card-id {
       margin-inline-start: 5px; padding: 0; border: 0; background: none;
-      color: var(--muted); font: inherit; font-size: 13px; white-space: nowrap; cursor: pointer;
+      color: var(--muted); font: inherit; font-size: 13px; cursor: pointer;
+      max-inline-size: 100%; overflow-wrap: anywhere; text-align: start;
     }
-    .video-id:hover { text-decoration: underline; }
-    .video-id:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-    .video-card-title-group > .video-title:empty + .video-id { margin-inline-start: 0; }
+    .entity-card-id:hover { text-decoration: underline; }
+    .entity-card-id:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .entity-card-title-group > :empty + .entity-card-id { margin-inline-start: 0; }
     .clipboard-copy-field { position: fixed; top: 0; left: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
     .external-link { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; flex: 0 0 auto; border: 1px solid var(--line); border-radius: 6px; color: var(--accent); text-decoration: none; }
     .external-link:hover { background: var(--accent-soft); }

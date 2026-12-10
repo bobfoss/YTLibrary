@@ -6504,6 +6504,9 @@ function channelDetailCardFor(channel) {
   const status = String(channel.status || '').toLowerCase();
   const subscribedLabel = isSubscribedChannel(channel) ? 'Subscribed' : 'Non-subscribed';
   const titleText = channel.title || channel.channel_id;
+  const titleNode = youtubeUrl
+    ? `<a class="video-title playlist-title" href="${escapeHtml(youtubeUrl)}" target="_blank" rel="noreferrer">${escapeHtml(titleText)}</a>`
+    : `<span class="video-title">${escapeHtml(titleText)}</span>`;
   const avatar = channel.thumbnail_path
     ? `<img class="channel-avatar-large" src="/${escapeHtml(channel.thumbnail_path)}" alt="">`
     : '<div class="channel-avatar-large"></div>';
@@ -6515,7 +6518,7 @@ function channelDetailCardFor(channel) {
       <div>${avatar}</div>
       <div>
         <div class="title-row">
-          ${youtubeUrl ? `<a class="video-title playlist-title" href="${escapeHtml(youtubeUrl)}" target="_blank" rel="noreferrer">${escapeHtml(titleText)}</a>` : `<div class="video-title">${escapeHtml(titleText)}</div>`}
+          ${VideoCard.entityTitleGroupHtml(titleNode, 'channel', channel.channel_id)}
           <div class="channel-external-links">
             ${youtubeUrl ? `<a class="playlist-link" href="${escapeHtml(youtubeUrl)}" target="_blank" rel="noreferrer">YouTube</a><a class="external-link" href="${escapeHtml(youtubeUrl)}" target="_blank" rel="noreferrer" title="Open on YouTube" aria-label="Open ${escapeHtml(titleText)} on YouTube">${externalLinkSvg()}</a>` : ''}
             ${archivarixUrl ? `<a class="playlist-link" href="${escapeHtml(archivarixUrl)}" target="_blank" rel="noreferrer">Archivarix</a><a class="external-link" href="${escapeHtml(archivarixUrl)}" target="_blank" rel="noreferrer" title="Open on Archivarix" aria-label="Open ${escapeHtml(titleText)} on Archivarix">${externalLinkSvg()}</a>` : ''}
@@ -6526,7 +6529,6 @@ function channelDetailCardFor(channel) {
           <span>${subscribedLabel}</span>
           ${channelNotificationHtml(channel)}
           ${status ? `<span class="badge">${escapeHtml(status)}</span>` : ''}
-          ${channel.channel_id ? `<span>${escapeHtml(channel.channel_id)}</span>` : ''}
           ${channel.archivarix_channel_id ? `<span>Archivarix ${escapeHtml(channel.archivarix_channel_id)}</span>` : ''}
           <span class="entity-card-slot entity-card-primary-metadata" data-entity-card-slot="primaryMetadata"></span>
         </div>
@@ -6733,8 +6735,8 @@ async function copyTextToClipboard(text) {
 }
 
 document.addEventListener('click', event => {
-  const button = event.target.closest?.('button[data-copy-video-id]');
-  if (button) void copyTextToClipboard(button.dataset.copyVideoId);
+  const button = event.target.closest?.('button[data-copy-entity-id]');
+  if (button) void copyTextToClipboard(button.dataset.copyEntityId);
 });
 
 document.addEventListener('input', event => {
@@ -7532,7 +7534,7 @@ async function renderCurrentView() {
     title.innerHTML = `
       <span class="playlist-page-heading">
         <span class="title-with-action">
-          <span>${escapeHtml(playlist.title)}</span>
+          ${VideoCard.entityTitleGroupHtml(`<span>${escapeHtml(playlist.title)}</span>`, 'playlist', playlist.playlist_id)}
           ${playlist.url ? `<a class="external-link" href="${escapeHtml(playlist.url)}" target="_blank" rel="noreferrer" title="Open on YouTube" aria-label="Open ${escapeHtml(playlist.title)} on YouTube">${externalLinkSvg()}</a>` : ''}
         </span>
         ${playlistHeadingMeta ? `<span class="details playlist-page-meta">${playlistHeadingMeta}</span>` : ''}
@@ -7612,6 +7614,8 @@ function cardFor(playlist, options = {}) {
     thumbnailHref: localHref,
     placeholderThumbnail: true,
     headerHtml: owner ? `<div class="details video-card-channel">${owner}</div>` : '',
+    entityKind: 'playlist',
+    entityId: playlist.playlist_id,
     titleHtml: `<a class="playlist-title" href="${localHref}">${escapeHtml(playlist.title)}</a>`,
     actionsHtml: `<a class="external-link" href="${escapeHtml(playlist.url)}" target="_blank" rel="noreferrer" title="Open on YouTube" aria-label="Open ${escapeHtml(playlist.title)} on YouTube">${externalLinkSvg()}</a>`,
     bodyHtml: `
@@ -7621,10 +7625,7 @@ function cardFor(playlist, options = {}) {
       ${playlist.unavailable_count ? `<span class="badge">${playlist.unavailable_count} unavailable</span>` : ''}
       ${playlistStatusLabelHtml(playlist)}
     </div>
-    <div class="details">
-      ${playlist.playlist_id ? `<span class="playlist-id entity-card-id">${escapeHtml(playlist.playlist_id)}</span>` : ''}
-      ${playlistCreatedHtml(playlist)}
-    </div>
+    ${detailRowHtml([playlistCreatedHtml(playlist)])}
     `,
     lastUpdatedHtml: `${playlistLastUpdatedHtml(playlist)}${playlistYoutubeLastUpdatedHtml(playlist)}`,
   });
@@ -7909,13 +7910,14 @@ function clipCardFor(clip, options = {}) {
     thumbnailHref: localHref,
     placeholderThumbnail: true,
     headerHtml: people ? `<div class="details video-card-channel">${people}</div>` : '',
+    entityKind: 'clip',
+    entityId: clip.clip_id,
     titleHtml: `<a class="playlist-title" href="${localHref}">${options.titleHtml === undefined ? escapeHtml(titleText) : options.titleHtml}</a>`,
     actionsHtml: `<a class="external-link" href="${escapeHtml(clipUrl)}" target="_blank" rel="noreferrer" title="Open clip on YouTube" aria-label="Open ${escapeHtml(titleText)} on YouTube">${externalLinkSvg()}</a>`,
     bodyHtml: `
       ${badgeRowsHtml(Array.isArray(clip.plugin_badges) ? clip.plugin_badges : [])}
       <div class="details">
         ${clipDurationLabel(clip) ? `<span>${escapeHtml(clipDurationLabel(clip))}</span>` : ''}
-        ${clip.clip_id ? `<span class="clip-id entity-card-id">${escapeHtml(clip.clip_id)}</span>` : ''}
         ${availabilityHtml}
       </div>
       <div class="details">
@@ -8115,14 +8117,15 @@ function channelCardFor(channel, options = {}) {
     className: 'channel-card',
     resultKind: options.resultKind,
     thumbnailPath: channel.thumbnail_path,
-    titleHtml: `<div class="playlist-title">${titleHtml || escapeHtml(titleText)}</div>`,
+    entityKind: 'channel',
+    entityId: channel.channel_id,
+    titleHtml: `<span class="playlist-title">${titleHtml || escapeHtml(titleText)}</span>`,
     actionsHtml: youtubeUrl ? `<a class="external-link" href="${escapeHtml(youtubeUrl)}" target="_blank" rel="noreferrer" title="Open on YouTube" aria-label="Open ${escapeHtml(titleText)} on YouTube">${externalLinkSvg()}</a>` : '',
     bodyHtml: `
     <div class="details">
       <span>${subscribedLabel}</span>
       ${channelNotificationHtml(channel)}
       ${status ? `<span class="badge">${escapeHtml(status)}</span>` : ''}
-      ${channel.channel_id ? `<span class="channel-id entity-card-id">${escapeHtml(channel.channel_id)}</span>` : ''}
       ${channel.archivarix_channel_id ? `<span class="channel-archivarix-id">Archivarix ${escapeHtml(channel.archivarix_channel_id)}</span>` : ''}
     </div>
     ${channelDatesHtml(channel)}

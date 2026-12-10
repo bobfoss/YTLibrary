@@ -316,6 +316,14 @@
       : '';
   }
 
+  function entityTitleGroupHtml(titleHtml, kind, value) {
+    const id = escapeHtml(value);
+    const label = `Copy ${escapeHtml(kind)} ID`;
+    const idButton = id
+      ? ` <button type="button" class="entity-card-id" data-copy-entity-id="${id}" title="${label}" aria-label="${label} ${id}">${id}</button>` : '';
+    return `<span class="entity-card-title-group">${titleHtml}${idButton}</span>`;
+  }
+
   function titleRowHtml(options) {
     const titleText = String(options.title || '');
     const title = options.titleHtml === undefined
@@ -329,14 +337,11 @@
     const titleNode = href
       ? `<a class="${escapeHtml(titleClass)}" href="${escapeHtml(href)}"${target}${rel}>${title}</a>`
       : `<span class="video-title">${title}</span>`;
-    const videoId = escapeHtml(options.videoId);
-    const id = videoId
-      ? ` <button type="button" class="video-id entity-card-id" data-copy-video-id="${videoId}" title="Copy video ID" aria-label="Copy video ID ${videoId}">${videoId}</button>` : '';
     const externalLabel = escapeHtml(options.externalLabel || 'YouTube');
     const externalTitle = (!explicitHref || options.showExternalLinkWithTitle) && options.externalUrl && options.externalIconHtml
       ? `<a class="external-link" href="${escapeHtml(options.externalUrl)}" target="_blank" rel="noreferrer" title="Open on ${externalLabel}" aria-label="Open ${escapeHtml(titleText)} on ${externalLabel}">${options.externalIconHtml}</a>`
       : '';
-    return `<div class="title-row"><div class="video-card-title-group">${titleNode}${id}</div>${externalTitle}<span class="entity-card-slot entity-card-actions" data-entity-card-slot="actions"></span></div>`;
+    return `<div class="title-row">${entityTitleGroupHtml(titleNode, 'video', options.videoId)}${externalTitle}<span class="entity-card-slot entity-card-actions" data-entity-card-slot="actions"></span></div>`;
   }
 
   function availabilityRowHtml(options) {
@@ -418,6 +423,7 @@
     createWatchTimeline,
     creatorHtml,
     detailRowHtml,
+    entityTitleGroupHtml,
     escapeHtml,
     linkTargetAttributes,
     layoutWatchTimelines,

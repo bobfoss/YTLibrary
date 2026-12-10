@@ -740,26 +740,32 @@ test('playlist cards show visibility before counts and pluralize video counts', 
   assert.match(indexSource, /count === 1 \? 'video' : 'videos'/);
 });
 
-test('native card ids are visible only in the detailed layout', () => {
+test('native card IDs share a title-adjacent copy control and detailed-only layout', () => {
   const indexSource = source('index.js');
   const indexHtml = source('index.html');
-
+  const video = videoCardHelpers();
   assert.match(
-    indexSource,
-    /class="playlist-id entity-card-id">\$\{escapeHtml\(playlist\.playlist_id\)\}/,
+    video.titleRowHtml({title: 'Example title', localUrl: '/videos/example123', videoId: 'example123'}),
+    /<a class="playlist-title" href="\/videos\/example123">Example title<\/a> <button type="button" class="entity-card-id" data-copy-entity-id="example123"[^>]*>example123<\/button>/,
   );
-  assert.match(
-    videoCardHelpers().titleRowHtml({title: 'Example title', localUrl: '/videos/example123', videoId: 'example123'}),
-    /<a class="playlist-title" href="\/videos\/example123">Example title<\/a> <button type="button" class="video-id entity-card-id" data-copy-video-id="example123"[^>]*>example123<\/button>/,
-  );
-  assert.match(
-    indexSource,
-    /class="clip-id entity-card-id">\$\{escapeHtml\(clip\.clip_id\)\}/,
-  );
-  assert.match(
-    indexSource,
-    /class="channel-id entity-card-id">\$\{escapeHtml\(channel\.channel_id\)\}/,
-  );
+  const context = {
+    window: { YTLibraryVideoCard: video },
+    document: { createElement: () => ({ children: [], append(child) { this.children.push(child); } }) },
+  };
+  vm.runInNewContext(source('collection-card.js'), context);
+  for (const [kind, functionName] of [['playlist', 'cardFor'], ['channel', 'channelCardFor'], ['clip', 'clipCardFor']]) {
+    const renderer = namedFunctionSource(indexSource, functionName);
+    assert.ok(renderer.includes(`entityKind: '${kind}'`));
+    assert.ok(renderer.includes(`entityId: ${kind}.${kind}_id`));
+    const article = context.window.YTLibraryCollectionCard.create({
+      titleHtml: '<a href="/details">Title</a>', entityKind: kind, entityId: 'example&lt;"',
+    });
+    assert.match(article.children[0].innerHTML,
+      /<a href="\/details">Title<\/a> <button type="button" class="entity-card-id" data-copy-entity-id="example&amp;lt;&quot;"/);
+    assert.ok(article.children[0].innerHTML.includes(`aria-label="Copy ${kind} ID example&amp;lt;&quot;"`));
+  }
+  assert.doesNotMatch(video.entityTitleGroupHtml('<span>Unknown</span>', 'channel', ''), /button/);
+  assert.match(indexSource, /VideoCard\.entityTitleGroupHtml\([^\n]*'playlist', playlist\.playlist_id\)/);
   assert.match(
     indexHtml,
     /\.search-grid:not\(\.layout-detailed\) \.entity-card-id \{ display: none; \}/,
@@ -793,7 +799,7 @@ test('compact channel cards retain only a right-aligned YouTube link', () => {
   );
 
   assert.match(channelCardSource, /className: 'channel-card'/);
-  assert.match(channelCardSource, /class="channel-id entity-card-id">\$\{escapeHtml\(channel\.channel_id\)\}/);
+  assert.match(channelCardSource, /entityId: channel\.channel_id/);
   assert.match(channelCardSource, /class="channel-archivarix-id">Archivarix/);
   assert.match(channelCardSource, /class="playlist-link channel-youtube-link"/);
   assert.match(channelCardSource, /class="playlist-link channel-archivarix-link"/);
@@ -805,6 +811,7 @@ test('channel detail titles link to YouTube with the video title treatment', () 
   const indexSource = source('index.js');
   const context = {
     escapeHtml: videoCardHelpers().escapeHtml,
+    VideoCard: videoCardHelpers(),
     document: {
       createElement() {
         return { children: [], append(child) { this.children.push(child); } };
@@ -823,9 +830,10 @@ test('channel detail titles link to YouTube with the video title treatment', () 
     channel_id: 'UCexample', title: 'Music & <More>', url: 'https://www.youtube.com/@example',
   });
   assert.match(suppliedUrl, /<a class="video-title playlist-title" href="https:\/\/www\.youtube\.com\/@example" target="_blank" rel="noreferrer">Music &amp; &lt;More&gt;<\/a>/);
+  assert.match(suppliedUrl, /<\/a> <button[^>]*data-copy-entity-id="UCexample"[^>]*>UCexample<\/button>/);
   assert.match(htmlFor({ channel_id: 'UC example' }), /class="video-title playlist-title" href="https:\/\/www\.youtube\.com\/channel\/UC%20example"/);
   const noUrl = htmlFor({ title: 'Unresolved channel' });
-  assert.match(noUrl, /<div class="video-title">Unresolved channel<\/div>/);
+  assert.match(noUrl, /<span class="video-title">Unresolved channel<\/span>/);
   assert.doesNotMatch(noUrl, /<a class="video-title/);
   assert.match(namedFunctionSource(indexSource, 'channelCardFor'), /localChannelHref\(channelReference\)/);
 });
@@ -2117,7 +2125,7 @@ test('video metadata shows the published calendar date before the duration', () 
   assert.equal(context.displayVideoDuration({broadcast_status: 'ended', metadata_duration: '0:00'}), '0:00');
 });
 
-test('copying a video ID supports HTTPS and the local HTTP app', async () => {
+test('copying an entity ID supports HTTPS and the local HTTP app', async () => {
   const indexSource = source('index.js');
   const start = indexSource.indexOf('async function copyTextToClipboard(');
   const end = indexSource.indexOf("\ndocument.addEventListener('click',", start);
@@ -2143,6 +2151,19 @@ test('copying a video ID supports HTTPS and the local HTTP app', async () => {
   context.document.execCommand = () => false;
   assert.equal(await copy(id), false);
   assert.deepEqual(actions.slice(-3), [id, 'remove', 'focus']);
+  const listener = indexSource.slice(end, indexSource.indexOf("\ndocument.addEventListener('input',", end));
+  const copyCalls = [];
+  vm.runInNewContext(listener, {
+    document: {addEventListener(type, handle) {
+      assert.equal(type, 'click');
+      handle({target: {closest(selector) {
+        assert.equal(selector, 'button[data-copy-entity-id]');
+        return {dataset: {copyEntityId: 'UCsample'}};
+      }}});
+    }},
+    copyTextToClipboard: value => copyCalls.push(value),
+  });
+  assert.deepEqual(copyCalls, ['UCsample']);
 });
 
 test('shared cards prefer cached thumbnails, use safe remote artwork, and preserve progress', () => {
