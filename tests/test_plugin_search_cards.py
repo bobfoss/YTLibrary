@@ -464,6 +464,40 @@ class PluginSearchBoundaryTests(unittest.TestCase):
             self.assertEqual(handler.send_json.call_args.kwargs, {"status": 503})
             self.assertIn("No results are shown", handler.send_json.call_args.args[0]["message"])
 
+    def test_option_counts_reuse_video_facets_and_ignore_provider_option_selection(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "library.sqlite3"
+            core.migrate_database(path)
+            conn = core.connect(path)
+            with conn:
+                core.upsert_video(conn, "abcdefghijk", title="Needle", source="metadata")
+                core.upsert_video(conn, "ABCDEFGHIJK", title="Needle short", source="metadata", video_type="short")
+            conn.close()
+            self.plugin.search_filter_keys = {"own", "others"}
+            self.plugin.filter_videos.return_value = {
+                "video_ids": ["abcdefghijk", "ABCDEFGHIJK"], "search_match_ids": [],
+            }
+            self.plugin.video_search_option_memberships.return_value = {
+                "own": ["abcdefghijk"], "others": ["abcdefghijk", "ABCDEFGHIJK"],
+            }
+            handler = object.__new__(server.LibraryHandler)
+            handler.db_path, handler.config_data = path, {}
+            handler.plugin_manager = self.manager
+            handler.send_json = Mock()
+            route = urllib.parse.urlparse("/api/search?" + urllib.parse.urlencode({
+                "q": "needle", "video_option_count_plugin": "example", "video_type": "video,unknown",
+                "video_facet_plugin": "example", "video_search_plugin": "example",
+                "plugin_filters_example": '{"own":true,"others":false}', "offset": 10,
+            }))
+            handler._handle_library_get(route)
+            handler.send_json.assert_called_once_with({"filterCounts": {"own": 1, "others": 1}})
+            self.plugin.filter_videos.assert_called_with("needle")
+            self.plugin.video_search_option_memberships.side_effect = RuntimeError("offline")
+            handler._handle_library_get(route)
+            self.assertEqual(handler.send_json.call_args.kwargs, {"status": 503})
+            handler._handle_library_get(urllib.parse.urlparse("/api/search?q=needle&kinds=video"))
+            self.assertEqual(handler.send_json.call_args.args[0]["total"], 2)
+
     def test_disabled_plugin_in_stale_search_requests(self):
         manager = PluginManager({'plugins': {'example': {'enabled': False}}}, entry_points=[])
         params = {key: ['example'] for key in ('video_search_plugin', 'video_facet_plugin',

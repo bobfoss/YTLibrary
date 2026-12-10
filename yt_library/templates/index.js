@@ -116,9 +116,8 @@ function browserSearchFilterGroups(plugin, counts = null) {
     groupName: `search-options-${plugin.id}-${index}`,
     pluginId: plugin.id,
     visibility: Object.fromEntries(definitions.map(option => [option.key, filters[option.key]])),
-    definitions, counts, label, kind: plugin.id,
+    definitions, counts: counts ?? {}, label, kind: plugin.id,
     filterAttribute: 'plugin-search-option', filterValuePrefix: `${plugin.id}:`,
-    showOptionsWithoutCounts: true,
   }));
 }
 
@@ -141,6 +140,43 @@ function browserSearchFilterOptionsHtml(plugin, counts = null) {
 function syncPluginOptionGroups() {
   for (const [groupName, group] of renderedMetaFilterTreeGroups) {
     if (group.pluginId) syncMetaFilterGroup(groupName);
+  }
+}
+
+async function fetchBrowserFilterCounts(provider, query, searchParams) {
+  try {
+    let counts;
+    if (searchParams) {
+      const params = new URLSearchParams(searchParams);
+      params.set('video_option_count_plugin', provider.id);
+      counts = (await fetchViewData(`/api/search?${params}`)).filterCounts;
+    } else {
+      counts = await provider.search.fetchFilterCounts({ query }, browserPluginHost(provider.id));
+    }
+    if (!counts || typeof counts !== 'object' || Array.isArray(counts)) throw new TypeError('Invalid filter counts');
+    return Object.fromEntries(provider.search.filters.map(({ key }) => [
+      key, Number.isSafeInteger(counts[key]) && counts[key] >= 0 ? counts[key] : null,
+    ]));
+  } catch {
+    return Object.fromEntries(provider.search.filters.map(({ key }) => [key, null]));
+  }
+}
+
+function refreshBrowserFilterCounts(collection, query, generation, searchParams) {
+  const providers = collection ? [collection] : browserVideoFilterPlugins();
+  for (const provider of providers) {
+    if (typeof provider.search?.fetchFilterCounts !== 'function' || !provider.search.filters?.length) continue;
+    void fetchBrowserFilterCounts(provider, query, searchParams).then(counts => {
+      if (generation !== renderGeneration || query !== search.value.trim().toLowerCase()) return;
+      if (collection) {
+        renderCollectionSearchFilters(collection, counts);
+      } else {
+        renderSearchMetaFilters({
+          ...renderedSearchFilterPayload,
+          pluginFilterCounts: { ...renderedSearchFilterPayload.pluginFilterCounts, [provider.id]: counts },
+        });
+      }
+    });
   }
 }
 
@@ -4190,11 +4226,10 @@ const noteMetaFilterDefinitions = [
   { key: 'with_note', label: 'notes', decoratorHtml: noteIconHtml() },
   { key: 'without_note', label: 'no notes' },
 ];
-function visibleMetaFilterDefinitions(visibility, counts, definitions, childFacets = {}) {
-  return definitions.filter(({ key, childFacetKey }) => (
+function visibleMetaFilterDefinitions(visibility, counts, definitions) {
+  return definitions.filter(({ key }) => (
     Object.prototype.hasOwnProperty.call(visibility, key)
-    && (childFacets[childFacetKey]?.showOptionsWithoutCounts || !hideEmptyFilters || counts === null || counts === undefined
-      || metaFilterCount(counts, key) !== 0)
+    && (!hideEmptyFilters || counts == null || metaFilterCount(counts, key) !== 0)
   ));
 }
 
@@ -4214,7 +4249,6 @@ function metaFilterChildrenHtml({
     visibility,
     counts,
     definitions,
-    childFacets,
   );
   const branchPath = treePath.length
     ? treePath
@@ -4222,12 +4256,15 @@ function metaFilterChildrenHtml({
   return applicableDefinitions.map(({ key, label, className = '', visibilityIcon = false, decoratorHtml = '', minimumPercent = null, minimumAttribute = '', childFacetKey = '' }) => {
     const rowClass = `meta-filter meta-filter-child${dimmed || disabled ? ' dimmed' : ''}`;
     const treeAttributes = `data-meta-tree-group="${escapeHtml(groupName)}" data-meta-tree-key="${escapeHtml(key)}"`;
+    const countHtml = counts?.[key] === null
+      ? '<span class="meta-filter-count" title="Count unavailable. Use Refresh to retry.">?</span>'
+      : `<span class="meta-filter-count">${filterCountText(metaFilterCount(counts, key))}</span>`;
     const filterHtml = minimumPercent === null ? `
         <label class="${rowClass}">
           <input type="checkbox" data-meta-child-filter="${escapeHtml(groupName)}" ${treeAttributes} data-${escapeHtml(filterAttribute)}="${escapeHtml(`${filterValuePrefix}${key}`)}" ${visibility[key] ? 'checked' : ''} ${disabled ? 'disabled' : ''}>
           ${visibilityIcon
             ? visibilityFilterLabelHtml(key, metaFilterCount(counts, key))
-            : `<span${className || decoratorHtml ? ` class="${[className, decoratorHtml ? 'meta-filter-decorated' : ''].filter(Boolean).join(' ')}"` : ''}>${decoratorHtml}<span>${escapeHtml(label)} <span class="meta-filter-count">${filterCountText(metaFilterCount(counts, key))}</span></span></span>`}
+            : `<span${className || decoratorHtml ? ` class="${[className, decoratorHtml ? 'meta-filter-decorated' : ''].filter(Boolean).join(' ')}"` : ''}>${decoratorHtml}<span>${escapeHtml(label)} ${countHtml}</span></span>`}
         </label>
       ` : `
         <div class="${rowClass}">
@@ -4243,10 +4280,7 @@ function metaFilterChildrenHtml({
         </div>
     `;
     const childFacet = childFacets[childFacetKey];
-    if (
-      !childFacet
-      || (!childFacet.showOptionsWithoutCounts && childFacet.counts == null)
-    ) return filterHtml;
+    if (!childFacet || childFacet.counts == null) return filterHtml;
     const childDimmed = dimmed || (childFacet.inheritSelection !== false && !visibility[key]);
     const childHtml = metaFilterChildrenHtml({
       ...childFacet,
@@ -4314,7 +4348,7 @@ function metaFilterControlsHtml({
 }
 
 function metaFilterCount(counts, key) {
-  if (!counts || !Object.prototype.hasOwnProperty.call(counts, key)) return null;
+  if (counts?.[key] == null) return null;
   return Number(counts[key] || 0);
 }
 
@@ -4381,7 +4415,6 @@ function searchFacetHtml({
   pluginId,
   countsAreExact = true,
   kindEnabled = searchKindEnabled(kind),
-  showOptionsWithoutCounts = false,
 }) {
   registerMetaFilterTreeGroup({
     groupName,
@@ -4390,12 +4423,11 @@ function searchFacetHtml({
     childFacets,
     pluginId,
   });
-  const countsReady = showOptionsWithoutCounts || !countsAreExact || (counts !== null && counts !== undefined);
+  const countsReady = !countsAreExact || counts != null;
   const visibleDefinitions = visibleMetaFilterDefinitions(
     visibility,
     kindEnabled && countsAreExact ? counts : null,
     definitions,
-    childFacets,
   );
   const childDefinitions = countsReady ? visibleDefinitions : [];
   if (!visibleDefinitions.length && !optionsHtml) return '';
@@ -5582,6 +5614,7 @@ async function fetchOmniSearch(query, page = currentPage) {
       },
       pluginErrors: [...(corePayload.pluginErrors || []), ...pluginPayload.errors],
       pluginFilterCounts: {...corePayload.pluginFilterCounts, ...pluginPayload.filterCounts},
+      filterCountSearchParams: requestParams.toString(),
       results: [...pluginPayload.results, ...coreRows],
     };
     if (payload.pluginErrors.length) {
@@ -7390,6 +7423,9 @@ async function renderCurrentView() {
     appendPluginSearchWarnings(meta, pluginErrors);
     if (collection) renderCollectionSearchFilters(collection, payload.filterCounts);
     else renderSearchMetaFilters(payload);
+    if (collection || (searchKindEnabled('videos') && payload.filterCountSearchParams)) {
+      refreshBrowserFilterCounts(collection, query, generation, payload.filterCountSearchParams);
+    }
     const pageInfo = remotePageInfo(total, rows.length, remoteLimit);
     renderPager({ ...pageInfo, resultsIncomplete: Boolean(payload.resultsIncomplete) });
     applyCardLayout('search');

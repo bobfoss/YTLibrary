@@ -642,6 +642,13 @@ With `browser_collection_filter_groups_v1`, options may declare a `group` label.
 Collections may return `filterCounts`, keyed by option key, for occurrence counts
 shown beside the options. Counts remain visible during refresh; the provider owns
 query matching and stable counts independent of filter selection.
+Video providers may also declare browser `search.fetchFilterCounts({query}, host)`
+for collection counts and a Python `video_search_option_memberships(query)`
+method mapping declared option keys to video IDs for Search. The host counts
+those memberships against the same native video facet population, without
+applying the provider's author-option selections. Requests are separate from
+results and responses for old queries or views are discarded. A null count
+means unavailable, not zero; it never makes complete results incomplete.
 `collection.fetch` also receives a `filters` snapshot in its request object;
 the plugin maps these to its collection API. Native collection filters remain
 hidden, and provider options do not introduce another sort or Meta section.

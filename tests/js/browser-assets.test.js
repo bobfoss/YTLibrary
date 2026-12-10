@@ -1208,8 +1208,8 @@ test('zero-count filters use the config-backed shared visibility path', () => {
   const adminHtml = source('admin.html');
 
   assert.match(indexSource, /const hideEmptyFilters = pageConfig\.hideEmptyFilters !== false/);
-  assert.match(indexSource, /function visibleMetaFilterDefinitions\(visibility, counts, definitions, childFacets = \{\}\)/);
-  assert.match(indexSource, /!hideEmptyFilters \|\| counts === null \|\| counts === undefined\s+\|\| metaFilterCount\(counts, key\) !== 0/);
+  assert.match(indexSource, /function visibleMetaFilterDefinitions\(visibility, counts, definitions\)/);
+  assert.match(indexSource, /!hideEmptyFilters \|\| counts == null \|\| metaFilterCount\(counts, key\) !== 0/);
   assert.match(adminHtml, /id="hideEmptyFilters" type="checkbox" checked>Hide empty filters/);
   assert.match(
     adminSource,
@@ -1251,7 +1251,7 @@ test('queue maintenance controls keep rebuild advanced and rely on automatic sta
 test('search filter bootstrap defers leaves until facet counts arrive', () => {
   const indexSource = source('index.js');
 
-  assert.match(indexSource, /const countsReady = showOptionsWithoutCounts \|\| !countsAreExact \|\| \(counts !== null && counts !== undefined\)/);
+  assert.match(indexSource, /const countsReady = !countsAreExact \|\| counts != null/);
   assert.match(indexSource, /\$\{childDefinitions\.length \? metaFilterChildrenHtml\(\{/);
   assert.match(indexSource, /\$\{expanded && \(childDefinitions\.length \|\| optionsHtml\) \? '' : 'hidden'\}/);
   assert.match(indexSource, /const countsPending = metaCounts === null \|\| metaCounts === undefined/);

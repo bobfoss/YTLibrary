@@ -1743,6 +1743,20 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
         if parsed.path == "/api/search":
             params = urllib.parse.parse_qs(parsed.query)
             query = (params.get("q") or [""])[0]
+            count_provider = (params.get("video_option_count_plugin") or [""])[0]
+            option_memberships = {}
+            if count_provider:
+                try:
+                    option_memberships = self.plugin_manager.video_search_option_memberships(count_provider, query)
+                except (LookupError, RuntimeError, TypeError, ValueError) as exc:
+                    self.send_json({"error": "Video option counts unavailable", "message": str(exc)}, status=503)
+                    return
+                # A count snapshot must not narrow matches by this provider's current options.
+                params.pop(f"plugin_filters_{count_provider}", None)
+                for key in ("result_plugin", "standalone_result_plugin", "clip_filter_plugin",
+                            "clip_exclude_filter_plugin", "clip_facet_plugin", "clip_search_plugin"):
+                    params.pop(key, None)
+                params.update(kinds=["video"], limit=["1"], offset=["0"])
             video_channel_id = (params.get("video_channel_id") or [""])[0].strip()
             scoped_video_ids = None
             if video_channel_id:
@@ -1815,6 +1829,10 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
                 video_ids=scoped_video_ids,
             )
             search_cards["errors"].extend(plugin_data["errors"])
+            option_keys = {key: f"{count_provider}:{key}" for key in option_memberships}
+            plugin_data["video_facet_memberships"].update({
+                option_keys[key]: ids for key, ids in option_memberships.items()
+            })
             grouped_match_plugins = None
             if not video_channel_id and query.strip() and query_bool_param(params, "group_video_matches", default=False):
                 video_match_plugins = set(plugin_data["video_search_match_memberships"])
@@ -1934,6 +1952,13 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
                 )
             finally:
                 conn.close()
+            if count_provider:
+                if search_cards["errors"]:
+                    self.send_json({"error": "Video option counts unavailable"}, status=503)
+                    return
+                facet_counts = data["metaCounts"].get("videoPlugins", {})
+                self.send_json({"filterCounts": {key: facet_counts[value]["present"] for key, value in option_keys.items()}})
+                return
             data["pluginFilterCounts"] = search_cards["filter_counts"]
             hydrate_plugin_search_cards(self.plugin_manager, data, query, search_cards["errors"], params)
             self.send_json(data)

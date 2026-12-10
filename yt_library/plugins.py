@@ -2308,6 +2308,17 @@ class PluginManager:
             raise PartialVideoSearchError(search_error, video_ids)
         return video_ids, search_match_ids
 
+    def video_search_option_memberships(self, plugin_id: str, query: str) -> dict[str, frozenset[str]]:
+        instance = self._search_instance(plugin_id)
+        handler = getattr(instance, "video_search_option_memberships", None)
+        if not callable(handler):
+            raise TypeError("Plugin does not provide video search option memberships")
+        payload = handler(query)
+        allowed = getattr(instance, "search_filter_keys", ())
+        if not isinstance(payload, Mapping) or len(payload) > 20 or any(key not in allowed for key in payload):
+            raise ValueError("Invalid video search option memberships")
+        return {key: _normalized_video_ids(ids, "video_ids") for key, ids in payload.items()}
+
     def filter_clips(
         self,
         plugin_id: str,

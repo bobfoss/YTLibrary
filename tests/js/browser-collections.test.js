@@ -367,7 +367,13 @@ test('provider options nest under the present video facet without inheriting its
   assert.match(loading, /data-search-tree-node="facet:plugin-example"/);
   assert.match(loading, /id="search-filter-tree-facet-plugin-example"[^>]*data-search-tree-children\s+hidden/);
   assert.doesNotMatch(loading, /data-search-plugin-facet-filter="video:example:|data-plugin-search-option="example:/);
-  for (const [counts, exact] of [[pluginCounts(2), true], [pluginCounts(0), true], [null, false]]) {
+  const zeroPresence = context.searchMetaFiltersHtml(pluginCounts(0));
+  assert.doesNotMatch(zeroPresence, /data-search-plugin-facet-filter="video:example:present"/);
+  const counted = context.searchMetaFiltersHtml(pluginCounts(2), null, null, null, null, null, null, null,
+    null, true, {example: {first: 2, second: null}});
+  assert.match(counted, /data-plugin-search-option="example:first"[\s\S]*?First <span class="meta-filter-count">2</);
+  assert.match(counted, /data-plugin-search-option="example:second"[\s\S]*?Count unavailable\. Use Refresh to retry\.">\?/);
+  for (const [counts, exact] of [[pluginCounts(2), true], [null, false]]) {
     const html = context.searchMetaFiltersHtml(counts, null, null, null, null, null, null, null, null, exact);
     assert.equal((html.match(/data-plugin-search-option="example:first"/g) || []).length, 1);
     assert.match(html, /data-search-tree-node="facet:plugin-example"/);
@@ -396,6 +402,44 @@ test('provider options nest under the present video facet without inheriting its
     /id="search-filter-tree-facet-plugin-example-present"[^>]*data-search-tree-children\s+hidden/);
   context.browserVideoFilterPlugins = () => [];
   assert.doesNotMatch(context.searchMetaFiltersHtml(), /data-plugin-search-option/);
+});
+
+test('optional provider counts update the shared facets without applying a stale query response', async () => {
+  const {context, plugin} = setupSearch();
+  let resolveCounts;
+  plugin.search.fetchFilterCounts = ({query}) => new Promise(resolve => {
+    assert.equal(query, context.search.value);
+    resolveCounts = resolve;
+  });
+  const renders = [];
+  Object.assign(context, {
+    renderGeneration: 1, renderedSearchFilterPayload: {pluginFilterCounts: {music: {sample: 7}}},
+    browserVideoFilterPlugins: () => [plugin], browserPluginHost: () => ({}),
+    fetchViewData: url => new Promise(resolve => {
+      const params = new URL(url, 'http://example.test').searchParams;
+      assert.equal(params.get('q'), context.search.value);
+      assert.equal(params.get('video_option_count_plugin'), 'example');
+      assert.equal(params.get('video_type'), 'livestream');
+      resolveCounts = counts => resolve({filterCounts: counts});
+    }),
+    renderSearchMetaFilters: payload => renders.push(payload.pluginFilterCounts),
+    renderCollectionSearchFilters: (collection, counts) => renders.push(counts),
+  });
+  load(context, 'fetchBrowserFilterCounts', 'refreshBrowserFilterCounts');
+  context.search.value = 'before';
+  context.refreshBrowserFilterCounts(null, 'before', 1, 'q=before&video_type=livestream');
+  context.search.value = 'after';
+  resolveCounts({first: 2, second: 3});
+  await new Promise(setImmediate);
+  assert.deepEqual(renders, []);
+  context.refreshBrowserFilterCounts(null, 'after', 1, 'q=after&video_type=livestream');
+  resolveCounts({first: 2, second: 3});
+  await new Promise(setImmediate);
+  assert.deepEqual(JSON.parse(JSON.stringify(renders[0])), {music: {sample: 7}, example: {first: 2, second: 3}});
+  plugin.search.fetchFilterCounts = async () => { throw new Error('offline'); };
+  context.refreshBrowserFilterCounts(plugin, 'after', 1);
+  await new Promise(setImmediate);
+  assert.deepEqual({...renders[1]}, {first: null, second: null});
 });
 
 test('search toolbar never duplicates provider options and sidebar changes use the shared handler', () => {
