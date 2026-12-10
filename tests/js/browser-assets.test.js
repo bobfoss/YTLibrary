@@ -627,7 +627,7 @@ test('foreground loads share the app loading status lifecycle', () => {
   assert.match(indexSource, /function finishLoadingStatus\(token\)/);
   assert.match(indexSource, /async function withLoadingStatus\(load\)/);
   assert.match(indexSource, /async function render\(\) \{\s*const loadingToken = beginLoadingStatus\(\{ reset: true \}\)/);
-  assert.match(indexSource, /function loadingMessageAnimation[\s\S]{0,320}loading-dots/);
+  assert.match(source('index.html'), /\.loading-dots > span \{[^}]*animation: loading-dot-pulse/);
   assert.match(
     indexSource,
     /function hydrateChannelTabCounts[\s\S]{0,900}withLoadingStatus\(\(\) => \([\s\S]{0,160}fetchChannelTabCount/,
@@ -656,26 +656,28 @@ test('scroll pagination shows loading before rendering an already available page
   const frames = [];
   const classes = new Set();
   const status = {
-    hidden: true, textContent: '',
+    hidden: true, children: [],
     classList: {toggle: (name, enabled) => enabled ? classes.add(name) : classes.delete(name)},
-    setAttribute() {}, removeAttribute() {}, replaceChildren() { this.textContent = ''; },
+    setAttribute() {}, removeAttribute() {}, replaceChildren(...children) { this.children = children; },
   };
   const context = {
-    loadingStatus: status, loadingStatusEpoch: 0, loadingStatusToken: 0, loadingStatusTimer: null,
+    loadingStatus: status, loadingStatusEpoch: 0, loadingStatusToken: 0,
     activeLoadingStatusTokens: new Set(), pendingPageBoundaryLanding: 'top', renderGeneration: 0,
-    document: {hidden: false}, window: {requestAnimationFrame: callback => frames.push(callback)},
-    loadingMessageAnimation: (node, text) => { node.textContent = text; return 1; }, clearInterval() {},
+    document: {hidden: false, createElement: () => ({setAttribute() {}})},
+    window: {requestAnimationFrame: callback => frames.push(callback)},
     cancelAdjacentPagePrefetch() {}, setDocumentTitle() {}, activeBrowserCollection: () => null,
     selected: '__search__', data: null, title: {textContent: 'Previous page'}, meta: {textContent: ''},
   };
   const indexSource = source('index.js');
   vm.createContext(context);
-  for (const name of ['renderLoadingStatus', 'resetLoadingStatus', 'beginLoadingStatus', 'finishLoadingStatus',
+  for (const name of ['renderLoadingMessage', 'renderLoadingStatus', 'resetLoadingStatus', 'beginLoadingStatus', 'finishLoadingStatus',
     'renderCurrentView', 'render']) vm.runInContext(namedFunctionSource(indexSource, name), context);
 
   const rendering = context.render();
   assert.equal(status.hidden, false);
-  assert.equal(status.textContent, 'Loading');
+  assert.equal(status.children[0].textContent, 'Loading');
+  assert.equal(status.children[1].className, 'loading-dots');
+  assert.equal(status.children[1].innerHTML, '<span>.</span><span>.</span><span>.</span>');
   assert.ok(classes.has('scroll-page-loading'));
   frames.shift()();
   assert.equal(context.title.textContent, 'Previous page');
@@ -684,6 +686,7 @@ test('scroll pagination shows loading before rendering an already available page
   await rendering;
   assert.equal(context.title.textContent, '');
   assert.equal(status.hidden, true);
+  assert.equal(status.children.length, 0);
   assert.equal(classes.has('scroll-page-loading'), false);
 });
 

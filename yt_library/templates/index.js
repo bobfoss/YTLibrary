@@ -990,7 +990,6 @@ let pendingSearchMetaGroups = new Set();
 let searchMetaProgressDots = '';
 let loadingStatusEpoch = 0;
 let loadingStatusToken = 0;
-let loadingStatusTimer = null;
 let activeLoadingStatusTokens = new Set();
 let searchInputTimer = null;
 let renderedSearchFilterContext = null;
@@ -3197,34 +3196,28 @@ function animateProgressDots(update) {
   }, 280);
 }
 
-function loadingMessageAnimation(container, labelText) {
+function renderLoadingMessage(container, labelText) {
   const label = document.createElement('span');
   label.textContent = labelText;
   const dots = document.createElement('span');
   dots.className = 'loading-dots';
   dots.setAttribute('aria-hidden', 'true');
+  dots.innerHTML = '<span>.</span><span>.</span><span>.</span>';
   container.replaceChildren(label, dots);
-  return animateProgressDots(value => {
-    dots.textContent = value;
-  });
 }
 
 function renderLoadingStatus() {
   loadingStatus.classList.toggle('scroll-page-loading', Boolean(activeLoadingStatusTokens.size && pendingPageBoundaryLanding));
   if (!activeLoadingStatusTokens.size) {
-    if (loadingStatusTimer !== null) {
-      clearInterval(loadingStatusTimer);
-      loadingStatusTimer = null;
-    }
     loadingStatus.hidden = true;
     loadingStatus.removeAttribute('aria-busy');
     loadingStatus.replaceChildren();
     return;
   }
-  if (loadingStatusTimer !== null) return;
+  if (!loadingStatus.hidden) return;
   loadingStatus.hidden = false;
   loadingStatus.setAttribute('aria-busy', 'true');
-  loadingStatusTimer = loadingMessageAnimation(loadingStatus, 'Loading');
+  renderLoadingMessage(loadingStatus, 'Loading');
 }
 
 function resetLoadingStatus() {
