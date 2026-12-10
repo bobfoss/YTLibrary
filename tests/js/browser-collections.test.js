@@ -127,6 +127,54 @@ test('home-only search field defaults keep scoped fields enabled and explicit ho
   assert.equal(context.searchUrl(), '/videos');
 });
 
+test('a saved empty video facet cannot disable Videos on the home page', () => {
+  const {plugin, context} = setupSearch();
+  plugin.search.videoFacet = {
+    presentHashParam: 'with-example', absentHashParam: 'without-example',
+    presentDisabledPreferenceKey: 'plugins.example.hide_present',
+    absentDisabledPreferenceKey: 'plugins.example.hide_absent',
+  };
+  const facet = {present: false, absent: false};
+  const preferences = new Set(Object.values(plugin.search.videoFacet).filter(key => key.startsWith('plugins.')));
+  const searchField = {dataset: {searchField: 'example', homeDefaultEnabled: 'false'}, defaultChecked: true};
+  Object.assign(context, {
+    searchFields: [searchField], searchMetaVisibility: {}, defaultSearchMetaVisibility: {},
+    filterPreferenceEnabled: key => preferences.has(key),
+    saveFilterPreference: (key, enabled) => enabled ? preferences.add(key) : preferences.delete(key),
+    browserSearchPlugin: () => null, browserVideoFilterPlugins: () => [plugin],
+    browserVideoFacetDefinition: item => item?.search?.videoFacet,
+    browserVideoFacetState: () => facet, searchKindFacetKeys: () => [], searchOptInKeys: () => [],
+    searchSortOptions: new Set(['newest']), currentBrowserUrl: () => '/search',
+    rememberSearchUrl() {}, updateSearchUrl() {},
+  });
+  load(context, 'defaultBrowserVideoFacetVisibility', 'resetSearchMetaVisibility', 'applySearchPresetState',
+    'browserVideoFacetPresetBaseline', 'applySearchLocation', 'applyMetaFilterParam', 'searchSortAllowed',
+    'searchKindEnabled', 'saveBrowserVideoFacetPreferences');
+
+  context.applySearchLocation('/search', new URLSearchParams());
+  assert.equal(context.searchKindEnabled('videos'), true);
+  assert.deepEqual(facet, {present: true, absent: true});
+  assert.equal(searchField.checked, false);
+  assert.equal(context.searchUrl(), '/search');
+
+  Object.assign(facet, {present: false, absent: false});
+  const explicit = new URL(context.searchUrl(), 'http://example.test').searchParams;
+  assert.equal(explicit.get('with-example'), '0');
+  assert.equal(explicit.get('without-example'), '0');
+  context.applySearchLocation('/search', explicit);
+  assert.equal(context.searchKindEnabled('videos'), false);
+
+  preferences.delete(plugin.search.videoFacet.absentDisabledPreferenceKey);
+  context.applySearchLocation('/search', new URLSearchParams());
+  assert.deepEqual(facet, {present: false, absent: true});
+  facet.absent = false;
+  context.saveBrowserVideoFacetPreferences(plugin);
+  assert.deepEqual([...preferences], [plugin.search.videoFacet.presentDisabledPreferenceKey]);
+  context.applySearchLocation('/search', new URLSearchParams());
+  assert.deepEqual(facet, {present: false, absent: true});
+  assert.equal(context.searchUrl(), '/search');
+});
+
 test('blank Search URLs stay clean for every saved provider filter combination', () => {
   const {plugin, context} = setupSearch();
   for (const first of [true, false]) for (const second of [true, false]) {

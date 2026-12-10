@@ -274,10 +274,10 @@ function browserClipFacetDefinition(plugin) {
 
 function defaultBrowserVideoFacetVisibility(plugin) {
   const definition = browserVideoFacetDefinition(plugin);
-  return {
-    present: !filterPreferenceEnabled(String(definition?.presentDisabledPreferenceKey || '')),
-    absent: !filterPreferenceEnabled(String(definition?.absentDisabledPreferenceKey || '')),
-  };
+  const present = !filterPreferenceEnabled(String(definition?.presentDisabledPreferenceKey || ''));
+  const absent = !filterPreferenceEnabled(String(definition?.absentDisabledPreferenceKey || ''));
+  // Excluding both sides belongs to the current search URL, not the Videos default.
+  return present || absent ? { present, absent } : { present: true, absent: true };
 }
 
 function defaultBrowserClipFacetVisibility(plugin) {
@@ -618,8 +618,9 @@ function browserPluginStateKey(plugin) {
 }
 
 function saveBrowserVideoFacetPreferences(plugin) {
-  const definition = browserVideoFacetDefinition(plugin);
   const state = browserVideoFacetState(plugin);
+  if (!state.present && !state.absent) return;
+  const definition = browserVideoFacetDefinition(plugin);
   if (definition.presentDisabledPreferenceKey) {
     saveFilterPreference(definition.presentDisabledPreferenceKey, !state.present);
   }

@@ -284,6 +284,8 @@ facts, transient PIDs, or other runtime-only data here.
   Video-provider options live under the facet's positive presence checkbox;
   collection pages keep them in a provider-only sidebar group. Presence toggles
   do not reset these independent choices; blank Search URLs still omit the options.
+  A video-provider presence facet can exclude both branches in an explicit
+  search URL, but cannot save that combination as the default for Videos.
   `youtube_account_identity_v1` exposes the active cookie account's channel ID
   through a lazy, host-owned account-page lookup (15-minute memory cache,
   invalidated by cookie content/path or proxy changes, including changes during
