@@ -281,9 +281,9 @@ facts, transient PIDs, or other runtime-only data here.
 - `plugin_search_filters_v1` carries plugin-declared boolean options through
   global matching, hydration, and collection requests, with namespaced URLs and
   saved preferences. YTLC uses it for own/others messages, defaulting to both.
-  Provider options live under their sidebar facet, or in a provider-only sidebar
-  group on collection pages, not in the result toolbar. Presence toggles do not
-  reset these independent choices; blank Search URLs still omit the options.
+  Video-provider options live under the facet's positive presence checkbox;
+  collection pages keep them in a provider-only sidebar group. Presence toggles
+  do not reset these independent choices; blank Search URLs still omit the options.
   `youtube_account_identity_v1` exposes the active cookie account's channel ID
   through a lazy, host-owned account-page lookup (15-minute memory cache,
   invalidated by cookie content/path or proxy changes, including changes during

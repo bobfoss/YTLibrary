@@ -4184,10 +4184,11 @@ const noteMetaFilterDefinitions = [
   { key: 'with_note', label: 'notes', decoratorHtml: noteIconHtml() },
   { key: 'without_note', label: 'no notes' },
 ];
-function visibleMetaFilterDefinitions(visibility, counts, definitions) {
+function visibleMetaFilterDefinitions(visibility, counts, definitions, childOptionsHtml = new Map()) {
   return definitions.filter(({ key }) => (
     Object.prototype.hasOwnProperty.call(visibility, key)
-    && (!hideEmptyFilters || counts === null || counts === undefined || metaFilterCount(counts, key) !== 0)
+    && (childOptionsHtml.get(key) || !hideEmptyFilters || counts === null || counts === undefined
+      || metaFilterCount(counts, key) !== 0)
   ));
 }
 
@@ -4199,6 +4200,7 @@ function metaFilterChildrenHtml({
   definitions,
   filterValuePrefix = '',
   childFacets = {},
+  childOptionsHtml = new Map(),
   treePath = [],
   disabled = false,
   dimmed = false,
@@ -4207,6 +4209,7 @@ function metaFilterChildrenHtml({
     visibility,
     counts,
     definitions,
+    childOptionsHtml,
   );
   const branchPath = treePath.length
     ? treePath
@@ -4234,6 +4237,15 @@ function metaFilterChildrenHtml({
           </span>
         </div>
     `;
+    const nestedOptions = childOptionsHtml.get(key);
+    if (nestedOptions) {
+      return `
+        <div class="meta-filter-nested-option">
+          ${filterHtml}
+          <div class="meta-filter-nested-content">${nestedOptions}</div>
+        </div>
+      `;
+    }
     const childFacet = childFacets[childFacetKey];
     if (
       !childFacet
@@ -4370,6 +4382,7 @@ function searchFacetHtml({
   filterAttribute = 'search-meta-filter',
   filterValuePrefix = `${key}:`,
   childFacets = {},
+  childOptionsHtml = new Map(),
   optionsHtml = '',
   countsAreExact = true,
   kindEnabled = searchKindEnabled(kind),
@@ -4386,7 +4399,11 @@ function searchFacetHtml({
     visibility,
     kindEnabled && countsAreExact ? counts : null,
     definitions,
+    childOptionsHtml,
   );
+  const childDefinitions = countsReady
+    ? visibleDefinitions
+    : visibleDefinitions.filter(({ key }) => childOptionsHtml.get(key));
   if (!visibleDefinitions.length && !optionsHtml) return '';
   const nodeId = searchFilterTreeNodeId('facet', key);
   const expanded = searchFilterTreeExpanded.has(nodeId);
@@ -4401,18 +4418,19 @@ function searchFacetHtml({
         id="${escapeHtml(searchFilterTreeChildrenId(nodeId))}"
         class="search-meta-facet-children"
         data-search-tree-children
-        ${expanded && (countsReady || optionsHtml) ? '' : 'hidden'}
+        ${expanded && (childDefinitions.length || optionsHtml) ? '' : 'hidden'}
       >
         <span class="search-tree-toggle-spacer" aria-hidden="true"></span>
         <div class="search-meta-controls">
-          ${countsReady ? metaFilterChildrenHtml({
+          ${childDefinitions.length ? metaFilterChildrenHtml({
             groupName,
             filterAttribute,
             filterValuePrefix,
             visibility,
             counts: kindEnabled ? counts : null,
-            definitions: visibleDefinitions,
+            definitions: childDefinitions,
             childFacets,
+            childOptionsHtml,
             treePath: [key],
           }) : ''}
           ${optionsHtml}
@@ -4452,7 +4470,7 @@ function searchMetaFiltersHtml(
       ],
       allLabel: plugin.search.label || plugin.id,
       kind: 'videos',
-      optionsHtml: browserSearchFilterOptionsHtml(plugin),
+      childOptionsHtml: new Map([['present', browserSearchFilterOptionsHtml(plugin)]]),
     });
   };
   const pluginClipFacetHtml = plugin => {

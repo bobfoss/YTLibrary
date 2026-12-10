@@ -1205,8 +1205,8 @@ test('zero-count filters use the config-backed shared visibility path', () => {
   const adminHtml = source('admin.html');
 
   assert.match(indexSource, /const hideEmptyFilters = pageConfig\.hideEmptyFilters !== false/);
-  assert.match(indexSource, /function visibleMetaFilterDefinitions\(visibility, counts, definitions\)/);
-  assert.match(indexSource, /!hideEmptyFilters \|\| counts === null \|\| counts === undefined \|\| metaFilterCount\(counts, key\) !== 0/);
+  assert.match(indexSource, /function visibleMetaFilterDefinitions\(visibility, counts, definitions, childOptionsHtml = new Map\(\)\)/);
+  assert.match(indexSource, /childOptionsHtml\.get\(key\) \|\| !hideEmptyFilters \|\| counts === null \|\| counts === undefined\s+\|\| metaFilterCount\(counts, key\) !== 0/);
   assert.match(adminHtml, /id="hideEmptyFilters" type="checkbox" checked>Hide empty filters/);
   assert.match(
     adminSource,
@@ -1249,8 +1249,8 @@ test('search filter bootstrap defers leaves until facet counts arrive', () => {
   const indexSource = source('index.js');
 
   assert.match(indexSource, /const countsReady = showOptionsWithoutCounts \|\| !countsAreExact \|\| \(counts !== null && counts !== undefined\)/);
-  assert.match(indexSource, /\$\{countsReady \? metaFilterChildrenHtml\(\{/);
-  assert.match(indexSource, /\$\{expanded && \(countsReady \|\| optionsHtml\) \? '' : 'hidden'\}/);
+  assert.match(indexSource, /\$\{childDefinitions\.length \? metaFilterChildrenHtml\(\{/);
+  assert.match(indexSource, /\$\{expanded && \(childDefinitions\.length \|\| optionsHtml\) \? '' : 'hidden'\}/);
   assert.match(indexSource, /const countsPending = metaCounts === null \|\| metaCounts === undefined/);
   assert.match(indexSource, /syncMetaFilterGroup\(`search-\$\{key\}`, countsPending\)/);
   assert.match(indexSource, /syncSearchKindFilter\(kind, true, countsPending\)/);
@@ -1549,7 +1549,7 @@ test('search filter tree folds facets and persists disclosure state', () => {
   assert.match(indexSource, /function parentFilterCheckboxHtml[\s\S]*M2\.75 6\.5h7\.5M6\.5 2\.75v7\.5/);
   assert.match(indexSource, /defaultSearchFilterTreeExpanded = \[[\s\S]*'kind:videos'[\s\S]*'kind:playlists'[\s\S]*'kind:channels'/);
   assert.match(indexSource, /data-search-tree-toggle="\$\{escapeHtml\(nodeId\)\}"/);
-  assert.match(indexSource, /class="search-meta-facet-children"[\s\S]*\$\{expanded && \(countsReady \|\| optionsHtml\) \? '' : 'hidden'\}[\s\S]*class="search-tree-toggle-spacer"[\s\S]*class="search-meta-controls"/);
+  assert.match(indexSource, /class="search-meta-facet-children"[\s\S]*\$\{expanded && \(childDefinitions\.length \|\| optionsHtml\) \? '' : 'hidden'\}[\s\S]*class="search-tree-toggle-spacer"[\s\S]*class="search-meta-controls"/);
   assert.match(indexSource, /\/api\/settings\/search-filter-tree/);
 });
 
