@@ -4453,6 +4453,8 @@ function searchMetaFiltersHtml(
 ) {
   renderedMetaFilterTreeGroups.clear();
   const facetHtml = options => searchFacetHtml({...options, countsAreExact});
+  const videoFacetPlugins = browserVideoFilterPlugins();
+  const aiChatPlugin = videoFacetPlugins.find(plugin => plugin.id === 'llm');
   const pluginVideoFacetHtml = plugin => {
     const definition = browserVideoFacetDefinition(plugin);
     const [options, ...otherGroups] = browserSearchFilterGroups(plugin, pluginFilterCounts[plugin.id]);
@@ -4542,8 +4544,9 @@ function searchMetaFiltersHtml(
         facetHtml({ key: 'uploaderCategory', visibility: searchMetaVisibility.uploaderCategory, definitions: uploaderCategoryDefinitions, counts: uploaderCategoryCounts, allLabel: 'Uploader category', kind: 'videos' }),
       ] : []),
       facetHtml({ key: 'aiDisclosure', visibility: searchMetaVisibility.aiDisclosure, definitions: aiDisclosureMetaFilterDefinitions, counts: aiDisclosureCounts, allLabel: 'AI disclosure', kind: 'videos' }),
+      aiChatPlugin ? pluginVideoFacetHtml(aiChatPlugin) : '',
       facetHtml({ key: 'videoNotes', visibility: searchMetaVisibility.videoNotes, definitions: noteMetaFilterDefinitions, counts: metaCounts?.videos, allLabel: 'Notes', kind: 'videos' }),
-      ...browserVideoFilterPlugins().map(pluginVideoFacetHtml),
+      ...videoFacetPlugins.filter(plugin => plugin !== aiChatPlugin).map(pluginVideoFacetHtml),
     ].join('')),
     showClips ? kindHtml('Clips', 'clips', clipCount, [
         facetHtml({
