@@ -281,9 +281,10 @@ facts, transient PIDs, or other runtime-only data here.
 - `plugin_search_filters_v1` carries plugin-declared boolean options through
   global matching, hydration, and collection requests, with namespaced URLs and
   saved preferences. YTLC uses it for own/others messages, defaulting to both.
-  Video-provider options live under the facet's positive presence checkbox;
-  collection pages keep them in a provider-only sidebar group. Presence toggles
-  do not reset these independent choices; blank Search URLs still omit the options.
+  Video-provider options use the shared collapsible filter tree under the facet's
+  positive presence checkbox; collection pages use shared filter rows in their
+  provider sidebar group. Presence toggles do not reset these independent
+  choices; blank Search URLs still omit the options.
   A video-provider presence facet can exclude both branches in an explicit
   search URL, but cannot save that combination as the default for Videos.
   `youtube_account_identity_v1` exposes the active cookie account's channel ID

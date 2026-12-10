@@ -102,9 +102,8 @@ function appendPluginSearchFilterParams(params, plugin, api = false) {
   }
 }
 
-function browserSearchFilterOptionsHtml(plugin, counts = null) {
+function browserSearchFilterGroups(plugin, counts = null) {
   const options = plugin.search?.filters || [];
-  if (!options.length) return '';
   const filters = browserPluginSearchFilters(plugin);
   const groups = new Map();
   for (const option of options) {
@@ -112,26 +111,29 @@ function browserSearchFilterOptionsHtml(plugin, counts = null) {
     if (!groups.has(group)) groups.set(group, []);
     groups.get(group).push(option);
   }
-  return [...groups].map(([group, entries], index) => {
-    if (group) {
-      const groupName = `search-options-${plugin.id}-${index}`;
-      const visibility = Object.fromEntries(entries.map(option => [option.key, filters[option.key]]));
-      const html = searchFacetHtml({
-        key: `options-${plugin.id}-${index}`, groupName, visibility,
-        definitions: entries, counts, allLabel: group, kind: plugin.id,
-        kindEnabled: activeBrowserCollection()?.id === plugin.id || searchKindEnabled(plugin.id),
-        filterAttribute: 'plugin-search-option', filterValuePrefix: `${plugin.id}:`,
-        showOptionsWithoutCounts: true,
-      });
-      renderedMetaFilterTreeGroups.get(groupName).pluginId = plugin.id;
-      return html;
-    }
+  return [...groups].map(([label, definitions], index) => ({
+    key: `options-${plugin.id}-${index}`,
+    groupName: `search-options-${plugin.id}-${index}`,
+    pluginId: plugin.id,
+    visibility: Object.fromEntries(definitions.map(option => [option.key, filters[option.key]])),
+    definitions, counts, label, kind: plugin.id,
+    filterAttribute: 'plugin-search-option', filterValuePrefix: `${plugin.id}:`,
+    showOptionsWithoutCounts: true,
+  }));
+}
+
+function browserSearchFilterOptionsHtml(plugin, counts = null) {
+  return browserSearchFilterGroups(plugin, counts).map(group => {
+    if (group.label) return searchFacetHtml({
+      ...group, allLabel: group.label,
+      kindEnabled: activeBrowserCollection()?.id === plugin.id || searchKindEnabled(plugin.id),
+    });
+    registerMetaFilterTreeGroup(group);
+    const controls = metaFilterControlsHtml({ ...group, showAll: false });
+    if (!controls) return '';
     return `
-    <div class="search-meta-controls" role="group" aria-label="${escapeHtml(group || plugin.search.label + ' options')}">
-      ${entries.map(option => `<label class="meta-filter"><input type="checkbox"
-        data-plugin-search-option="${escapeHtml(plugin.id)}:${escapeHtml(option.key)}"
-        ${filters[option.key] ? 'checked' : ''}> <span>${escapeHtml(option.label)}</span>${counts && Number.isFinite(counts[option.key])
-          ? ` <span class="meta-filter-count">${counts[option.key].toLocaleString()}</span>` : ''}</label>`).join('')}
+    <div class="search-meta-controls" role="group" aria-label="${escapeHtml(plugin.search.label + ' options')}">
+      ${controls}
     </div>`;
   }).join('');
 }
@@ -142,20 +144,25 @@ function syncPluginOptionGroups() {
   }
 }
 
-function setPluginOptionGroup(groupName) {
+function savePluginOptions(groupName, changedKey = null) {
   const group = renderedMetaFilterTreeGroups.get(groupName);
   const plugin = group?.pluginId ? browserSearchPlugin(group.pluginId) : null;
   if (!plugin) return false;
-  setMetaFilterGroup(groupName, !allMetaFilterChildrenChecked(groupName));
   const filters = browserPluginSearchFilters(plugin);
-  Object.assign(filters, group.visibility);
   for (const option of plugin.search.filters) {
-    if (Object.prototype.hasOwnProperty.call(group.visibility, option.key)) {
-      saveFilterPreference(option.disabledPreferenceKey, !filters[option.key]);
-    }
+    if (changedKey !== null && option.key !== changedKey) continue;
+    if (!Object.prototype.hasOwnProperty.call(group.visibility, option.key)) continue;
+    filters[option.key] = group.visibility[option.key];
+    saveFilterPreference(option.disabledPreferenceKey, !filters[option.key]);
   }
   syncMetaFilterGroup(groupName);
   return true;
+}
+
+function setPluginOptionGroup(groupName) {
+  if (!renderedMetaFilterTreeGroups.get(groupName)?.pluginId) return false;
+  setMetaFilterGroup(groupName, !allMetaFilterChildrenChecked(groupName));
+  return savePluginOptions(groupName);
 }
 
 function renderCollectionSearchFilters(collection, counts = null) {
@@ -2381,6 +2388,7 @@ function registerMetaFilterTreeGroup({
   visibility,
   definitions,
   childFacets = {},
+  pluginId,
 }, ancestors = new Set(), parentBranch = null) {
   if (!groupName || !visibility || !Array.isArray(definitions)) return;
   const childGroups = new Map();
@@ -2394,12 +2402,16 @@ function registerMetaFilterTreeGroup({
   ) {
     parents.push(parentBranch);
   }
-  renderedMetaFilterTreeGroups.set(groupName, { visibility, childGroups, parents });
+  renderedMetaFilterTreeGroups.set(groupName, { visibility, childGroups, parents, pluginId });
   if (ancestors.has(groupName)) return;
   const nextAncestors = new Set(ancestors).add(groupName);
   for (const definition of definitions) {
     const childFacet = childFacets[definition.childFacetKey];
     if (!childFacet?.groupName) continue;
+    if (childFacet.inheritSelection === false) {
+      registerMetaFilterTreeGroup(childFacet, nextAncestors);
+      continue;
+    }
     childGroups.set(definition.key, childFacet.groupName);
     registerMetaFilterTreeGroup(childFacet, nextAncestors, {
       groupName,
@@ -4178,10 +4190,10 @@ const noteMetaFilterDefinitions = [
   { key: 'with_note', label: 'notes', decoratorHtml: noteIconHtml() },
   { key: 'without_note', label: 'no notes' },
 ];
-function visibleMetaFilterDefinitions(visibility, counts, definitions, childOptionsHtml = new Map()) {
-  return definitions.filter(({ key }) => (
+function visibleMetaFilterDefinitions(visibility, counts, definitions, childFacets = {}) {
+  return definitions.filter(({ key, childFacetKey }) => (
     Object.prototype.hasOwnProperty.call(visibility, key)
-    && (childOptionsHtml.get(key) || !hideEmptyFilters || counts === null || counts === undefined
+    && (childFacets[childFacetKey]?.showOptionsWithoutCounts || !hideEmptyFilters || counts === null || counts === undefined
       || metaFilterCount(counts, key) !== 0)
   ));
 }
@@ -4194,7 +4206,6 @@ function metaFilterChildrenHtml({
   definitions,
   filterValuePrefix = '',
   childFacets = {},
-  childOptionsHtml = new Map(),
   treePath = [],
   disabled = false,
   dimmed = false,
@@ -4203,7 +4214,7 @@ function metaFilterChildrenHtml({
     visibility,
     counts,
     definitions,
-    childOptionsHtml,
+    childFacets,
   );
   const branchPath = treePath.length
     ? treePath
@@ -4231,22 +4242,12 @@ function metaFilterChildrenHtml({
           </span>
         </div>
     `;
-    const nestedOptions = childOptionsHtml.get(key);
-    if (nestedOptions) {
-      return `
-        <div class="meta-filter-nested-option">
-          ${filterHtml}
-          <div class="meta-filter-nested-content">${nestedOptions}</div>
-        </div>
-      `;
-    }
     const childFacet = childFacets[childFacetKey];
     if (
       !childFacet
-      || childFacet.counts === null
-      || childFacet.counts === undefined
+      || (!childFacet.showOptionsWithoutCounts && childFacet.counts == null)
     ) return filterHtml;
-    const childDimmed = dimmed || !visibility[key];
+    const childDimmed = dimmed || (childFacet.inheritSelection !== false && !visibility[key]);
     const childHtml = metaFilterChildrenHtml({
       ...childFacet,
       childFacets,
@@ -4376,8 +4377,8 @@ function searchFacetHtml({
   filterAttribute = 'search-meta-filter',
   filterValuePrefix = `${key}:`,
   childFacets = {},
-  childOptionsHtml = new Map(),
   optionsHtml = '',
+  pluginId,
   countsAreExact = true,
   kindEnabled = searchKindEnabled(kind),
   showOptionsWithoutCounts = false,
@@ -4387,17 +4388,18 @@ function searchFacetHtml({
     visibility,
     definitions,
     childFacets,
+    pluginId,
   });
   const countsReady = showOptionsWithoutCounts || !countsAreExact || (counts !== null && counts !== undefined);
   const visibleDefinitions = visibleMetaFilterDefinitions(
     visibility,
     kindEnabled && countsAreExact ? counts : null,
     definitions,
-    childOptionsHtml,
+    childFacets,
   );
   const childDefinitions = countsReady
     ? visibleDefinitions
-    : visibleDefinitions.filter(({ key }) => childOptionsHtml.get(key));
+    : visibleDefinitions.filter(({ childFacetKey }) => childFacets[childFacetKey]?.showOptionsWithoutCounts);
   if (!visibleDefinitions.length && !optionsHtml) return '';
   const nodeId = searchFilterTreeNodeId('facet', key);
   const expanded = searchFilterTreeExpanded.has(nodeId);
@@ -4424,7 +4426,6 @@ function searchFacetHtml({
             counts: kindEnabled ? counts : null,
             definitions: childDefinitions,
             childFacets,
-            childOptionsHtml,
             treePath: [key],
           }) : ''}
           ${optionsHtml}
@@ -4451,6 +4452,10 @@ function searchMetaFiltersHtml(
   const facetHtml = options => searchFacetHtml({...options, countsAreExact});
   const pluginVideoFacetHtml = plugin => {
     const definition = browserVideoFacetDefinition(plugin);
+    const [options, ...otherGroups] = browserSearchFilterGroups(plugin, pluginFilterCounts[plugin.id]);
+    const childFacets = options && !options.label && !otherGroups.length
+      ? { options: { ...options, inheritSelection: false } }
+      : {};
     return facetHtml({
       key: `plugin-${plugin.id}`,
       groupName: `search-plugin-${plugin.id}`,
@@ -4460,11 +4465,12 @@ function searchMetaFiltersHtml(
       counts: metaCounts?.videoPlugins?.[plugin.id] || null,
       definitions: [
         { key: 'absent', label: definition.absentLabel || `no ${plugin.search.label || plugin.id}` },
-        { key: 'present', label: definition.presentLabel || plugin.search.label || plugin.id },
+        { key: 'present', label: definition.presentLabel || plugin.search.label || plugin.id, childFacetKey: 'options' },
       ],
       allLabel: plugin.search.label || plugin.id,
       kind: 'videos',
-      childOptionsHtml: new Map([['present', browserSearchFilterOptionsHtml(plugin)]]),
+      childFacets,
+      optionsHtml: childFacets.options ? '' : browserSearchFilterOptionsHtml(plugin, pluginFilterCounts[plugin.id]),
     });
   };
   const pluginClipFacetHtml = plugin => {
@@ -8276,16 +8282,9 @@ function handleMetaChange(event) {
   }
   if (!(target instanceof HTMLInputElement)) return;
   if (target.dataset.pluginSearchOption) {
-    const [pluginId, key] = target.dataset.pluginSearchOption.split(':');
-    const plugin = browserSearchPlugins().find(item => item.id === pluginId);
-    const option = plugin?.search?.filters?.find(item => item.key === key);
-    if (!option) return;
-    browserPluginSearchFilters(plugin)[key] = target.checked;
-    if (target.dataset.metaTreeGroup) {
-      setMetaFilterBranch(target.dataset.metaTreeGroup, key, target.checked);
-      syncMetaFilterGroup(target.dataset.metaTreeGroup);
-    }
-    saveFilterPreference(option.disabledPreferenceKey, !target.checked);
+    const { metaTreeGroup, metaTreeKey } = target.dataset;
+    if (!setMetaFilterBranch(metaTreeGroup, metaTreeKey, target.checked)
+      || !savePluginOptions(metaTreeGroup, metaTreeKey)) return;
     currentPage = 1;
     syncSearchUrlAndRender();
     return;

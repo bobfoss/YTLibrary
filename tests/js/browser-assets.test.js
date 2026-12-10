@@ -1208,8 +1208,8 @@ test('zero-count filters use the config-backed shared visibility path', () => {
   const adminHtml = source('admin.html');
 
   assert.match(indexSource, /const hideEmptyFilters = pageConfig\.hideEmptyFilters !== false/);
-  assert.match(indexSource, /function visibleMetaFilterDefinitions\(visibility, counts, definitions, childOptionsHtml = new Map\(\)\)/);
-  assert.match(indexSource, /childOptionsHtml\.get\(key\) \|\| !hideEmptyFilters \|\| counts === null \|\| counts === undefined\s+\|\| metaFilterCount\(counts, key\) !== 0/);
+  assert.match(indexSource, /function visibleMetaFilterDefinitions\(visibility, counts, definitions, childFacets = \{\}\)/);
+  assert.match(indexSource, /!hideEmptyFilters \|\| counts === null \|\| counts === undefined\s+\|\| metaFilterCount\(counts, key\) !== 0/);
   assert.match(adminHtml, /id="hideEmptyFilters" type="checkbox" checked>Hide empty filters/);
   assert.match(
     adminSource,
@@ -1587,7 +1587,7 @@ test('filter tree recursively renders broadcast status under livestreams', () =>
   assert.match(indexSource, /const childFacet = childFacets\[childFacetKey\]/);
   assert.match(indexSource, /const childHtml = metaFilterChildrenHtml\(\{[\s\S]{0,180}childFacets,[\s\S]{0,120}treePath: \[\.\.\.branchPath, key\]/);
   assert.match(indexSource, /const nodeId = searchFilterTreeNodeId\('facet', \.\.\.branchPath, key\)/);
-  assert.match(indexSource, /const childDimmed = dimmed \|\| !visibility\[key\]/);
+  assert.match(indexSource, /const childDimmed = dimmed \|\| \(childFacet\.inheritSelection !== false && !visibility\[key\]\)/);
   assert.match(indexSource, /disabled,[\s\S]{0,60}dimmed: childDimmed/);
   assert.match(indexSource, /data-meta-tree-group="\$\{escapeHtml\(groupName\)\}" data-meta-tree-key="\$\{escapeHtml\(key\)\}"/);
   assert.match(indexSource, /const videoTypeChildFacets = \{[\s\S]*?broadcastStatus: \{[\s\S]*?groupName: 'search-broadcastStatus'[\s\S]*?counts: broadcastStatusCounts/);

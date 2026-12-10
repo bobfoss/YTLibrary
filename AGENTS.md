@@ -39,6 +39,9 @@ development chat. `TODO.md` is the source for unfinished or deferred work;
 - Prefer shared UI and query helpers. Facet counts must remain stable when a
   filter is toggled, and loading must preserve existing headers, controls,
   pagination, heatmaps, and results instead of briefly blanking them.
+- Reuse the existing filter controls, tree, state, and persistence mechanisms
+  for native and plugin filters. Extend the shared implementation when needed;
+  do not introduce a separate filter path unless explicitly instructed.
 - Unless explicitly directed otherwise, metadata decorators must reuse the
   established shared typography, sizing, and spacing. Vary glyphs and colors
   only where they communicate a distinct meaning.
