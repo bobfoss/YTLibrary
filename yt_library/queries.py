@@ -1856,6 +1856,11 @@ def _date_only_sort_at(value: str, timezone_name: str) -> str:
     return local_end.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
+def _latest_playback_sort_at(watch_at: str, listen_at: str, timezone_name: str) -> str:
+    watch_at = _date_only_sort_at(watch_at, timezone_name)
+    return listen_at if listen_at.removesuffix("Z") > watch_at.removesuffix("Z") else watch_at
+
+
 def _omni_result(
     kind: str,
     score: int,
@@ -1863,20 +1868,21 @@ def _omni_result(
     *,
     matched_description: bool,
     display_timezone: str = "UTC",
+    latest_listen_at: str = "",
 ) -> dict[str, Any]:
     sort_date_fallback = False
     if kind == "video":
         title = item.get("metadata_title") or item.get("title") or ""
         latest_watch_at = item.get("latest_watch_at") or ""
-        latest_watch_sort_at = _date_only_sort_at(latest_watch_at, display_timezone)
+        latest_activity_at = _latest_playback_sort_at(latest_watch_at, latest_listen_at, display_timezone)
         sort_date = (
-            latest_watch_sort_at
+            latest_activity_at
             or item.get("added_at")
             or item.get("metadata_upload_date")
             or item.get("updated_at")
             or ""
         )
-        sort_date_fallback = not bool(latest_watch_at)
+        sort_date_fallback = not bool(latest_activity_at)
         watch_count = int(item.get("watch_count") or 0)
     elif kind == "clip":
         title = item.get("title") or item.get("clip_id") or ""
@@ -2545,6 +2551,7 @@ def _omni_video_sql_data(
     sort: str,
     candidate_limit: int,
     display_timezone: str,
+    latest_listen_dates: Mapping[str, str],
     include_filtered_ids: bool = False,
     video_channel_id: str = "",
 ) -> dict[str, Any]:
@@ -2600,7 +2607,7 @@ def _omni_video_sql_data(
         "COALESCE(NULLIF(metadata_upload_date, ''), updated_at, '')"
         if video_channel_id
         else """COALESCE(
-            NULLIF(omni_date_sort_at(latest_watch_at, :display_timezone), ''),
+            NULLIF(latest_activity_at, ''),
             NULLIF(added_at, ''), NULLIF(metadata_upload_date, ''), updated_at, ''
         )"""
     )
@@ -2624,9 +2631,9 @@ def _omni_video_sql_data(
         }
     )
     conn.create_function(
-        "omni_date_sort_at",
-        2,
-        _date_only_sort_at,
+        "omni_activity_sort_at",
+        3,
+        lambda video_id, watch_at, zone: _latest_playback_sort_at(watch_at, latest_listen_dates.get(video_id, ""), zone),
         deterministic=True,
     )
     conn.create_function(
@@ -2731,7 +2738,8 @@ def _omni_video_sql_data(
                  COALESCE(ps.added_at, '') AS added_at,
                  COALESCE(ps.playlist_count, 0) AS playlist_count,
                  COALESCE(hs.watch_count, 0) AS watch_count,
-                 COALESCE(hs.latest_watch_at, '') AS latest_watch_at,
+                 omni_activity_sort_at(candidate.video_id, COALESCE(hs.latest_watch_at, ''),
+                                       :display_timezone) AS latest_activity_at,
                  COALESCE(hs.latest_youtube_ordinal, 0) AS latest_youtube_ordinal,
                  COALESCE(hs.watch_progress_percent, 0) AS watch_progress_percent
           FROM candidate_videos candidate
@@ -2797,7 +2805,7 @@ def _omni_video_sql_data(
                    AS note_presence_category,
                  watch_count,
                  CASE WHEN :video_channel_id = '' THEN latest_youtube_ordinal ELSE 0 END AS latest_youtube_ordinal,
-                 CASE WHEN :video_channel_id = '' THEN latest_watch_at = ''
+                 CASE WHEN :video_channel_id = '' THEN latest_activity_at = ''
                    ELSE ({sort_date}) = '' END AS sort_date_fallback,
                  {sort_date} AS sort_date,
                  omni_casefold(title) AS sort_title
@@ -3194,6 +3202,21 @@ def omni_search_data(
         if descriptor.get("play_count") and descriptor["video_id"] in exclusive_providers
         and exclusive_providers[descriptor["video_id"]]["id"] == descriptor["pluginId"]
     }
+    # Dated listens must participate in the SQL sort before it limits video candidates.
+    track_activity: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    latest_listen_dates: dict[str, str] = {}
+    if grouped_match_plugins is not None:
+        for descriptor in plugin_result_descriptors:
+            video_id = descriptor["video_id"]
+            if video_id and video_id not in exclusive_providers and (play_count := descriptor.get("play_count")):
+                latest_at = descriptor["newest_at"]
+                track_activity[video_id].append({
+                    "pluginId": descriptor["pluginId"], "latest_at": latest_at, "count": play_count,
+                })
+                if latest_at:
+                    latest_listen_dates[video_id] = max(
+                        latest_listen_dates.get(video_id, ""), latest_at.removesuffix("Z"),
+                    )
     playlist_group_key = playlist_group_key.strip()
     channel_group_key = channel_group_key.strip()
     video_source = video_source if video_source in {"playlist_member", "liked"} else ""
@@ -3781,7 +3804,7 @@ def omni_search_data(
             active_video_search_match_memberships=active_video_search_match_memberships,
             sort=sort,
             include_filtered_ids=bool(
-                video_bound_descriptors or provider_tracks
+                video_bound_descriptors or provider_tracks or track_activity
                 or (grouped_match_plugins and grouped_video_matches)
                 or (represented_listens and plugin_result_descriptors)
             ),
@@ -3789,6 +3812,7 @@ def omni_search_data(
             # Reserve room for canonical candidates replaced by grouped provider cards.
             candidate_limit=offset + limit + len(provider_tracks),
             display_timezone=display_timezone,
+            latest_listen_dates=latest_listen_dates,
         )
         results.extend(video_sql_data["results"])
 
@@ -3832,6 +3856,7 @@ def omni_search_data(
                 item,
                 matched_description=False,
                 display_timezone=display_timezone,
+                latest_listen_at=latest_listen_dates.get(video_id, ""),
             )
             result["pluginSearchMatch"] = bool(query and matching_plugin_ids)
             result["pluginSearchMatches"] = matching_plugin_ids
@@ -4089,9 +4114,6 @@ def omni_search_data(
     eligible_video_ids = eligible_sql_video_ids | {
         result["item"]["video_id"] for result in supplemental_video_results
     }
-    # Standalone track summaries use the same YouTube identity as native videos.
-    # Keep each activity source separate on the selected card.
-    track_activity: dict[str, list[dict[str, Any]]] = defaultdict(list)
     if not video_channel_id:
         for video_id in eligible_video_ids.intersection(grouped_video_matches):
             for plugin_id in grouped_video_matches[video_id]:
@@ -4106,11 +4128,7 @@ def omni_search_data(
         plugin_id = descriptor["pluginId"]
         history_id = descriptor.get("history_event_id")
         play_count = descriptor.get("play_count")
-        if (grouped_match_plugins is not None and play_count and video_id in eligible_video_ids
-                and video_id not in merged_tracks and video_id not in exclusive_providers):
-            track_activity[video_id].append({
-                "pluginId": plugin_id, "latest_at": descriptor["newest_at"], "count": play_count,
-            })
+        if play_count and video_id in eligible_video_ids and video_id in track_activity:
             plugin_counts[plugin_id] = plugin_counts.get(plugin_id, 0) + 1
             continue
         if not play_count and history_id and video_id in eligible_video_ids and represented_listens.get(video_id) == history_id:

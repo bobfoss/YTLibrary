@@ -186,10 +186,35 @@ class HistoryProjectionTests(unittest.TestCase):
         self.assertEqual(item['watch_count'], 2)
         self.assertCountEqual(item['watch_dates'], ['2026-11-29', '2026-11-21'])
         self.assertEqual(item['watch_progress_percent'], 0)
+        grouped = {**options, 'grouped_match_plugins': set(), 'plugin_result_descriptors': [descriptor]}
+        for sort, expected in (
+            ('newest', ['abcdefghijk', 'native00001']),
+            (None, ['abcdefghijk', 'native00001']),
+            ('oldest', ['native00001', 'abcdefghijk']),
+        ):
+            with self.subTest(sort=sort):
+                pages = [omni_search_data(self.conn, '', **{**grouped, 'sort': sort, 'offset': offset})
+                         for offset in range(2)]
+                self.assertEqual([page['total'] for page in pages], [2, 2])
+                self.assertEqual([page['results'][0]['item']['video_id'] for page in pages], expected)
+                merged = pages[expected.index('abcdefghijk')]['results'][0]['item']
+                self.assertEqual(merged['latest_watch_at'], watch_at)
+                self.assertEqual(merged['watch_count'], 2)
+                self.assertEqual(merged['track_activity'], [{'pluginId': 'music', 'latest_at': listen_at, 'count': 1}])
+        for earlier in ('2026-11-29T20:00:00Z', ''):
+            with self.subTest(earlier=earlier):
+                page = omni_search_data(self.conn, '', **{**grouped, 'plugin_result_descriptors': [
+                    dict(descriptor, newest_at=earlier, oldest_at=earlier),
+                ]})
+                self.assertEqual(page['results'][0]['item']['video_id'], 'native00001')
         off = omni_search_data(self.conn, '', offset=1, excluded_history_plugins={'music'}, **options)
         self.assertEqual(off['results'][0]['item']['latest_watch_at'], watch_at)
         target_history = [row for row in self.search()['watch'] if row['video_id'] == 'abcdefghijk']
         self.assertEqual([row['action'] for row in target_history], ['Listened', 'Watched', 'Watched'])
+        self.conn.execute("UPDATE history_events SET watched_at='2026-12-01T00:00:00Z' WHERE event_id='existing'")
+        self.conn.execute("UPDATE history_events SET watched_at='2026-11-30T19:00:00Z' WHERE event_id='other'")
+        page = omni_search_data(self.conn, '', **grouped)
+        self.assertEqual(page['results'][0]['item']['video_id'], 'abcdefghijk')
 
     def test_search_keeps_one_rich_music_card_for_the_same_latest_listen(self):
         self.conn.execute("DELETE FROM history_events WHERE event_id='date-only'")

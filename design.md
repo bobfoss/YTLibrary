@@ -1051,6 +1051,7 @@ and providers without either excerpt hook on their existing paths. For Most
 liked, a grouped video uses the largest like count among its matching results.
 Video and track results representing the same YouTube ID share a card.
 Mixed activity keeps separately formatted watch and listen dates and counts.
+Date sorting uses the later of those dates before pagination.
 Distinct clips retain their clip IDs and detail destinations. Their optional
 source watch metadata explicitly refers to the source video.
 

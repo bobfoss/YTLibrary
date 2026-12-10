@@ -332,7 +332,8 @@ facts, transient PIDs, or other runtime-only data here.
   Music occurrences join the shared server sort before pagination. Newest uses
   exact listen times and places undated backup entries after dated results.
   For videos with mixed history, Search excludes matched listens from the Video
-  card's watch summary and sort using the same occurrence matching as History.
+  card's watch summary using the same occurrence matching as History. Newest
+  and Oldest use the later of the last watch and any grouped last listen.
   Search and the Music page group listens by video ID before sorting and
   pagination, using the latest listen and total saved plays. Exclusive Music
   results in Search can use the canonical card for metadata. History keeps
