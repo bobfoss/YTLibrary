@@ -115,7 +115,8 @@ function browserSearchFilterGroups(plugin, counts = null) {
     key: `options-${plugin.id}-${index}`,
     groupName: `search-options-${plugin.id}-${index}`,
     pluginId: plugin.id,
-    visibility: Object.fromEntries(definitions.map(option => [option.key, filters[option.key]])),
+    visibility: filters,
+    selectionKeys: new Set(definitions.map(option => option.key)),
     definitions, counts: counts ?? {}, label, kind: plugin.id,
     filterAttribute: 'plugin-search-option', filterValuePrefix: `${plugin.id}:`,
   }));
@@ -184,12 +185,10 @@ function savePluginOptions(groupName, changedKey = null) {
   const group = renderedMetaFilterTreeGroups.get(groupName);
   const plugin = group?.pluginId ? browserSearchPlugin(group.pluginId) : null;
   if (!plugin) return false;
-  const filters = browserPluginSearchFilters(plugin);
   for (const option of plugin.search.filters) {
     if (changedKey !== null && option.key !== changedKey) continue;
-    if (!Object.prototype.hasOwnProperty.call(group.visibility, option.key)) continue;
-    filters[option.key] = group.visibility[option.key];
-    saveFilterPreference(option.disabledPreferenceKey, !filters[option.key]);
+    if (!group.selectionKeys.has(option.key)) continue;
+    saveFilterPreference(option.disabledPreferenceKey, !group.visibility[option.key]);
   }
   syncMetaFilterGroup(groupName);
   return true;
@@ -2425,10 +2424,11 @@ function registerMetaFilterTreeGroup({
   definitions,
   childFacets = {},
   pluginId,
+  selectionKeys,
 }, ancestors = new Set(), parentBranch = null) {
   if (!groupName || !visibility || !Array.isArray(definitions)) return;
   const childGroups = new Map();
-  const parents = renderedMetaFilterTreeGroups.get(groupName)?.parents || [];
+  const parents = parentBranch ? renderedMetaFilterTreeGroups.get(groupName)?.parents || [] : [];
   if (
     parentBranch
     && !parents.some(parent => (
@@ -2438,16 +2438,12 @@ function registerMetaFilterTreeGroup({
   ) {
     parents.push(parentBranch);
   }
-  renderedMetaFilterTreeGroups.set(groupName, { visibility, childGroups, parents, pluginId });
+  renderedMetaFilterTreeGroups.set(groupName, { visibility, childGroups, parents, pluginId, selectionKeys });
   if (ancestors.has(groupName)) return;
   const nextAncestors = new Set(ancestors).add(groupName);
   for (const definition of definitions) {
     const childFacet = childFacets[definition.childFacetKey];
     if (!childFacet?.groupName) continue;
-    if (childFacet.inheritSelection === false) {
-      registerMetaFilterTreeGroup(childFacet, nextAncestors);
-      continue;
-    }
     childGroups.set(definition.key, childFacet.groupName);
     registerMetaFilterTreeGroup(childFacet, nextAncestors, {
       groupName,
@@ -2495,7 +2491,8 @@ function metaFilterGroupVisibility(groupName) {
 }
 
 function metaFilterGroupExcludedKeys(groupName) {
-  return new Set();
+  const group = renderedMetaFilterTreeGroups.get(groupName);
+  return new Set(group?.selectionKeys && Object.keys(group.visibility).filter(key => !group.selectionKeys.has(key)));
 }
 
 function setMetaFilterGroupState(groupName, checked, visited = new Set()) {
@@ -2557,6 +2554,7 @@ function enableMetaFilterAncestors(groupName, visited = new Set()) {
 function setMetaFilterBranch(groupName, filterName, checked) {
   const group = metaFilterGroupVisibility(groupName);
   if (!group || !Object.prototype.hasOwnProperty.call(group, filterName)) return false;
+  if (metaFilterGroupExcludedKeys(groupName).has(filterName)) return false;
   group[filterName] = checked;
   setRenderedMetaFilterBranch(groupName, filterName, checked);
   const childGroupName = renderedMetaFilterTreeGroups
@@ -2629,10 +2627,10 @@ function setSearchKindFilter(kind, checked) {
   const plugin = browserSearchPlugin(kind);
   if (plugin) {
     if (browserVideoFacetDefinition(plugin)) {
-      Object.assign(browserVideoFacetState(plugin), { present: checked, absent: checked });
+      setMetaFilterGroup(`search-plugin-${plugin.id}`, checked);
     }
     if (browserClipFacetDefinition(plugin)) {
-      Object.assign(browserClipFacetState(plugin), { present: checked, absent: checked });
+      setMetaFilterGroup(`search-clip-plugin-${plugin.id}`, checked);
     }
     if (!browserVideoFacetDefinition(plugin) && !browserClipFacetDefinition(plugin)) {
       pluginSearchVisibility.set(plugin.id, checked);
@@ -2641,42 +2639,15 @@ function setSearchKindFilter(kind, checked) {
   }
   const facetKeys = searchKindFacetKeys(kind);
   if (!facetKeys.every(key => searchMetaVisibility[key])) return false;
-  for (const facetKey of facetKeys) {
-    for (const key of Object.keys(searchMetaVisibility[facetKey])) {
-      searchMetaVisibility[facetKey][key] = checked;
-    }
-    for (const input of searchFilterRegion.querySelectorAll(`[data-search-meta-filter^="${facetKey}:"]`)) {
-      input.checked = checked;
-    }
-    syncMetaFilterGroup(`search-${facetKey}`);
-  }
+  const groupNames = facetKeys.map(key => `search-${key}`);
   if (kind === 'videos') {
-    for (const videoFilter of browserVideoFilterPlugins()) {
-      Object.assign(
-        browserVideoFacetState(videoFilter),
-        { present: checked, absent: checked },
-      );
-      for (const input of searchFilterRegion.querySelectorAll(
-        `[data-meta-child-filter="search-plugin-${videoFilter.id}"]`
-      )) {
-        input.checked = checked;
-      }
-      syncMetaFilterGroup(`search-plugin-${videoFilter.id}`);
-    }
+    groupNames.push(...browserVideoFilterPlugins().map(({ id }) => `search-plugin-${id}`));
   }
   if (kind === 'clips') {
-    for (const clipFilter of browserClipFilterPlugins()) {
-      Object.assign(
-        browserClipFacetState(clipFilter),
-        { present: checked, absent: checked },
-      );
-      for (const input of searchFilterRegion.querySelectorAll(
-        `[data-meta-child-filter="search-clip-plugin-${clipFilter.id}"]`
-      )) {
-        input.checked = checked;
-      }
-      syncMetaFilterGroup(`search-clip-plugin-${clipFilter.id}`);
-    }
+    groupNames.push(...browserClipFilterPlugins().map(({ id }) => `search-clip-plugin-${id}`));
+  }
+  for (const groupName of groupNames) {
+    if (setMetaFilterGroup(groupName, checked)) syncMetaFilterGroup(groupName);
   }
   return true;
 }
@@ -4281,7 +4252,7 @@ function metaFilterChildrenHtml({
     `;
     const childFacet = childFacets[childFacetKey];
     if (!childFacet || childFacet.counts == null) return filterHtml;
-    const childDimmed = dimmed || (childFacet.inheritSelection !== false && !visibility[key]);
+    const childDimmed = dimmed || !visibility[key];
     const childHtml = metaFilterChildrenHtml({
       ...childFacet,
       childFacets,
@@ -4413,6 +4384,7 @@ function searchFacetHtml({
   childFacets = {},
   optionsHtml = '',
   pluginId,
+  selectionKeys,
   countsAreExact = true,
   kindEnabled = searchKindEnabled(kind),
 }) {
@@ -4422,6 +4394,7 @@ function searchFacetHtml({
     definitions,
     childFacets,
     pluginId,
+    selectionKeys,
   });
   const countsReady = !countsAreExact || counts != null;
   const visibleDefinitions = visibleMetaFilterDefinitions(
@@ -4484,7 +4457,7 @@ function searchMetaFiltersHtml(
     const definition = browserVideoFacetDefinition(plugin);
     const [options, ...otherGroups] = browserSearchFilterGroups(plugin, pluginFilterCounts[plugin.id]);
     const childFacets = options && !options.label && !otherGroups.length
-      ? { options: { ...options, inheritSelection: false } }
+      ? { options }
       : {};
     return facetHtml({
       key: `plugin-${plugin.id}`,
@@ -8385,12 +8358,8 @@ function handleMetaChange(event) {
     const plugin = (clips ? browserClipFilterPlugins() : browserVideoFilterPlugins())
       .find(item => item.id === pluginId);
     if (!plugin) return;
-    const state = clips ? browserClipFacetState(plugin) : browserVideoFacetState(plugin);
-    if (!Object.prototype.hasOwnProperty.call(state, filterName)) return;
     const treeGroupName = `${clips ? 'search-clip-plugin' : 'search-plugin'}-${plugin.id}`;
-    if (!setMetaFilterBranch(treeGroupName, filterName, target.checked)) {
-      state[filterName] = target.checked;
-    }
+    if (!setMetaFilterBranch(treeGroupName, filterName, target.checked)) return;
     if (clips) saveBrowserClipFacetPreferences(plugin);
     else saveBrowserVideoFacetPreferences(plugin);
     const kind = clips ? 'clips' : 'videos';

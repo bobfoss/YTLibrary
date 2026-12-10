@@ -283,8 +283,9 @@ facts, transient PIDs, or other runtime-only data here.
   saved preferences. YTLC uses it for own/others messages, defaulting to both.
   Video-provider options use the shared collapsible filter tree under the facet's
   positive presence checkbox; collection pages use shared filter rows in their
-  provider sidebar group. Presence toggles do not reset these independent
-  choices; blank Search URLs still omit the options.
+  provider sidebar group. Presence toggles cascade to child choices in the
+  active search. Direct option edits update preferences; blank Search URLs still
+  omit the options.
   YTLC counts distinct videos with matching Own and Others messages independently
   across current captures. Optional counts load separately from local results;
   unavailable account identity leaves the counts unknown, not zero.

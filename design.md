@@ -632,8 +632,11 @@ namespaced `disabledPreferenceKey` (`plugins.<id>.*`). They default checked,
 render inside their plugin's sidebar facet, and persist in preferences and URLs.
 Collection pages mount only their provider's options directly below its navigation
 link inside the declared sidebar section (or Meta by default);
-native filters remain hidden. Option choices stay separate from presence-facet
-parent toggles. Nested options follow their parent facet's count-loading state;
+native filters remain hidden. Nested options use the host's shared tree:
+a presence-branch toggle also changes its child
+selections in that search. Direct option edits update saved preferences;
+navigating away from a search does not save its cascaded selections.
+Nested options follow their parent facet's count-loading state;
 they remain available when search reports that counts are unavailable.
 Generated Search URLs omit these text-matching options when the query is blank;
 saved preferences still restore them, and existing explicit URL options still
