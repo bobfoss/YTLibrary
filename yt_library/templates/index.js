@@ -7987,7 +7987,11 @@ function groupedVideoCard(result, query, fields, layout, {showVideoMetadata = fa
     description: groups.some(group => group.key === 'descriptions') ? '' : undefined,
     hideNotePreview: groups.some(group => group.key === 'notes'),
   });
-  if (showVideoMetadata && groups.length) card.querySelector('[data-search-result-slot="summaries"]').after(content);
+  if (showVideoMetadata && groups.length) {
+    const anchor = card.querySelector('[data-search-result-native-summary]')
+      || card.querySelector('[data-search-result-slot="summaries"]');
+    anchor.after(content);
+  }
   return card;
 }
 
