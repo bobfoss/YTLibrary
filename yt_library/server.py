@@ -391,20 +391,23 @@ def video_plugin_query_data(
     errors: list[dict[str, str]] = []
     for plugin_id in facet_plugin_ids:
         try:
-            video_ids, search_match_ids = plugin_manager.filter_videos(
-                plugin_id,
-                query if plugin_id in search_plugin_ids else "",
-                **plugin_search_filter_kwargs(params, plugin_id),
-            )
+            options = plugin_search_filter_kwargs(params, plugin_id)
+            try:
+                video_ids, search_match_ids = plugin_manager.filter_videos(
+                    plugin_id, query if plugin_id in search_plugin_ids else "", **options,
+                )
+            except PartialVideoSearchError as exc:
+                if not isolate_errors:
+                    raise
+                video_ids, search_match_ids = exc.video_ids, frozenset()
+                errors.append({"id": plugin_id, "label": plugin_id, "message": str(exc)})
+            selected_video_ids = video_ids
+            if plugin_id in included_plugin_ids and options:
+                selected_video_ids = plugin_manager.restrict_video_filter(plugin_id, video_ids, **options)
         except DisabledSearchPluginError:
             if plugin_id in included_plugin_ids or plugin_id in excluded_plugin_ids:
                 raise
             continue
-        except PartialVideoSearchError as exc:
-            if not isolate_errors:
-                raise
-            video_ids, search_match_ids = exc.video_ids, frozenset()
-            errors.append({"id": plugin_id, "label": plugin_id, "message": str(exc)})
         except Exception as exc:
             if not isolate_errors:
                 raise
@@ -417,7 +420,7 @@ def video_plugin_query_data(
             continue
         video_facet_memberships[plugin_id] = video_ids
         if plugin_id in included_plugin_ids:
-            video_id_filters.append(video_ids)
+            video_id_filters.append(selected_video_ids)
         if plugin_id in search_plugin_ids:
             video_search_match_ids.update(search_match_ids)
             video_search_match_memberships[plugin_id] = search_match_ids
@@ -427,7 +430,7 @@ def video_plugin_query_data(
             continue
         projection_ids: frozenset[str] = frozenset()
         if plugin_id in included_plugin_ids:
-            projection_ids = search_match_ids if query.strip() else video_ids
+            projection_ids = search_match_ids & selected_video_ids if query.strip() else selected_video_ids
         if plugin_id in search_plugin_ids and query.strip():
             projection_ids = projection_ids.union(search_match_ids)
         if projection_ids:
@@ -1747,7 +1750,8 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             option_memberships = {}
             if count_provider:
                 try:
-                    option_memberships = self.plugin_manager.video_search_option_memberships(count_provider, query)
+                    # Search determines the candidate videos; these buckets describe their presence, not their text.
+                    option_memberships = self.plugin_manager.video_search_option_memberships(count_provider, "")
                 except (LookupError, RuntimeError, TypeError, ValueError) as exc:
                     self.send_json({"error": "Video option counts unavailable", "message": str(exc)}, status=503)
                     return

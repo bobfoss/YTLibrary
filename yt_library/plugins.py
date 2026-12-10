@@ -2308,6 +2308,20 @@ class PluginManager:
             raise PartialVideoSearchError(search_error, video_ids)
         return video_ids, search_match_ids
 
+    def restrict_video_filter(
+        self, plugin_id: str, video_ids: frozenset[str], *, filters: Mapping[str, bool] | None = None,
+    ) -> frozenset[str]:
+        """Apply provider options only to an explicit positive video filter."""
+        handler = getattr(self._search_instance(plugin_id), "restrict_video_filter", None)
+        if not callable(handler) or filters is None:
+            return video_ids
+        selected = _normalized_video_ids(
+            handler(video_ids, **self._search_filter_kwargs(plugin_id, filters)), "video_ids",
+        )
+        if not selected.issubset(video_ids):
+            raise ValueError("A restricted video filter cannot add videos to the presence facet")
+        return selected
+
     def video_search_option_memberships(self, plugin_id: str, query: str) -> dict[str, frozenset[str]]:
         instance = self._search_instance(plugin_id)
         handler = getattr(instance, "video_search_option_memberships", None)

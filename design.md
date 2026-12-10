@@ -647,11 +647,17 @@ shown beside the options. Counts remain visible during refresh; the provider own
 query matching and stable counts independent of filter selection.
 Video providers may also declare browser `search.fetchFilterCounts({query}, host)`
 for collection counts and a Python `video_search_option_memberships(query)`
-method mapping declared option keys to video IDs for Search. The host counts
-those memberships against the same native video facet population, without
-applying the provider's author-option selections. Requests are separate from
+method mapping declared option keys to video IDs. For video facets, the host
+counts those memberships with an empty provider query against the native search
+candidate population, without applying the provider's selected options.
+Requests are separate from
 results and responses for old queries or views are discarded. A null count
 means unavailable, not zero; it never makes complete results incomplete.
+Option-aware providers may implement `restrict_video_filter(video_ids, *, filters)`
+to narrow an explicit positive video facet selection (including blank queries).
+The host validates the returned subset and applies it to every video match,
+including native matches. The unrestricted presence memberships and negative
+facet are unchanged. A failure to apply the explicit restriction fails closed.
 `collection.fetch` also receives a `filters` snapshot in its request object;
 the plugin maps these to its collection API. Native collection filters remain
 hidden, and provider options do not introduce another sort or Meta section.

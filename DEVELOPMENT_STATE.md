@@ -286,8 +286,10 @@ facts, transient PIDs, or other runtime-only data here.
   provider sidebar group. Presence toggles cascade to child choices in the
   active search. Direct option edits update preferences; blank Search URLs still
   omit the options.
-  YTLC counts distinct videos with matching Own and Others messages independently
-  across current captures. Optional counts load separately from local results;
+  With only the positive Live chats presence branch selected, author options
+  restrict video eligibility even when the query matches native metadata or is
+  blank. Own and Others membership counts overlap and use the current captures.
+  Optional counts load separately from local results;
   unavailable account identity leaves the counts unknown, not zero.
   A video-provider presence facet can exclude both branches in an explicit
   search URL, but cannot save that combination as the default for Videos.

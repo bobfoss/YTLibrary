@@ -491,12 +491,62 @@ class PluginSearchBoundaryTests(unittest.TestCase):
             }))
             handler._handle_library_get(route)
             handler.send_json.assert_called_once_with({"filterCounts": {"own": 1, "others": 1}})
+            self.plugin.video_search_option_memberships.assert_called_once_with("")
             self.plugin.filter_videos.assert_called_with("needle")
             self.plugin.video_search_option_memberships.side_effect = RuntimeError("offline")
             handler._handle_library_get(route)
             self.assertEqual(handler.send_json.call_args.kwargs, {"status": 503})
             handler._handle_library_get(urllib.parse.urlparse("/api/search?q=needle&kinds=video"))
             self.assertEqual(handler.send_json.call_args.args[0]["total"], 2)
+
+    def test_positive_video_option_filter_narrows_native_browse_and_title_matches(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "library.sqlite3"
+            core.migrate_database(path)
+            with core.connect(path) as conn:
+                core.upsert_video(conn, "abcdefghijk", title="Needle own", source="metadata")
+                core.upsert_video(conn, "ABCDEFGHIJK", title="Needle other", source="metadata")
+            conn.close()
+            self.plugin.search_filter_keys = {"own", "others"}
+            self.plugin.filter_videos.return_value = {"video_ids": ["abcdefghijk", "ABCDEFGHIJK"]}
+            self.plugin.restrict_video_filter.return_value = ["abcdefghijk"]
+            handler = object.__new__(server.LibraryHandler)
+            handler.db_path, handler.config_data = path, {}
+            handler.plugin_manager = self.manager
+            handler.send_json = Mock()
+            base = {"kinds": "video", "video_facet_plugin": "example", "video_search_plugin": "__none__",
+                    "plugin_filters_example": '{"own":true,"others":false}'}
+
+            def search(**changes):
+                query = urllib.parse.urlencode(base | changes)
+                handler._handle_library_get(urllib.parse.urlparse(f"/api/search?{query}"))
+                return handler.send_json.call_args.args[0]
+
+            for query in ("", "needle"):
+                with self.subTest(query=query):
+                    data = search(q=query, video_filter_plugin="example")
+                    self.assertEqual([row["item"]["video_id"] for row in data["results"]], ["abcdefghijk"])
+                    self.assertEqual(data["metaCounts"]["videoPlugins"]["example"], {"present": 2, "absent": 0})
+            self.plugin.restrict_video_filter.assert_called_with(
+                frozenset({"abcdefghijk", "ABCDEFGHIJK"}), filters={"own": True, "others": False},
+            )
+
+            self.plugin.restrict_video_filter.side_effect = RuntimeError("Verification unavailable")
+            error = search(video_filter_plugin="example")
+            self.assertEqual(handler.send_json.call_args.kwargs, {"status": 503})
+            self.assertIn("Verification unavailable", error["message"])
+            self.plugin.restrict_video_filter.reset_mock()
+            self.assertEqual(search(q="needle")["total"], 2)
+            self.assertEqual(search(video_exclude_filter_plugin="example")["total"], 0)
+            self.plugin.restrict_video_filter.assert_not_called()
+            self.plugin.restrict_video_filter = None
+            self.assertEqual(search(video_filter_plugin="example")["total"], 2)
+
+    def test_provider_option_restriction_cannot_add_video_ids(self):
+        self.plugin.search_filter_keys = {"own"}
+        self.plugin.restrict_video_filter.return_value = ["ABCDEFGHIJK"]
+        with self.assertRaisesRegex(ValueError, "cannot add videos"):
+            self.manager.restrict_video_filter("example", frozenset({"abcdefghijk"}), filters={"own": True})
 
     def test_disabled_plugin_in_stale_search_requests(self):
         manager = PluginManager({'plugins': {'example': {'enabled': False}}}, entry_points=[])
