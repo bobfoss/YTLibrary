@@ -4397,9 +4397,7 @@ function searchFacetHtml({
     definitions,
     childFacets,
   );
-  const childDefinitions = countsReady
-    ? visibleDefinitions
-    : visibleDefinitions.filter(({ childFacetKey }) => childFacets[childFacetKey]?.showOptionsWithoutCounts);
+  const childDefinitions = countsReady ? visibleDefinitions : [];
   if (!visibleDefinitions.length && !optionsHtml) return '';
   const nodeId = searchFilterTreeNodeId('facet', key);
   const expanded = searchFilterTreeExpanded.has(nodeId);

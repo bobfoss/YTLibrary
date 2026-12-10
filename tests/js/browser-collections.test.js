@@ -363,7 +363,11 @@ test('provider options nest under the present video facet without inheriting its
     'metaFilterGroupVisibility', 'metaFilterGroupExcludedKeys', 'setMetaFilterGroupState', 'setMetaFilterGroup',
     'setRenderedMetaFilterBranch', 'setRenderedMetaFilterGroup', 'enableMetaFilterAncestors', 'setMetaFilterBranch');
   const pluginCounts = present => ({videoPlugins: {example: {present, absent: 3}}});
-  for (const [counts, exact] of [[null, true], [pluginCounts(2), true], [pluginCounts(0), true], [null, false]]) {
+  const loading = context.searchMetaFiltersHtml();
+  assert.match(loading, /data-search-tree-node="facet:plugin-example"/);
+  assert.match(loading, /id="search-filter-tree-facet-plugin-example"[^>]*data-search-tree-children\s+hidden/);
+  assert.doesNotMatch(loading, /data-search-plugin-facet-filter="video:example:|data-plugin-search-option="example:/);
+  for (const [counts, exact] of [[pluginCounts(2), true], [pluginCounts(0), true], [null, false]]) {
     const html = context.searchMetaFiltersHtml(counts, null, null, null, null, null, null, null, null, exact);
     assert.equal((html.match(/data-plugin-search-option="example:first"/g) || []).length, 1);
     assert.match(html, /data-search-tree-node="facet:plugin-example"/);

@@ -633,7 +633,8 @@ render inside their plugin's sidebar facet, and persist in preferences and URLs.
 Collection pages mount only their provider's options directly below its navigation
 link inside the declared sidebar section (or Meta by default);
 native filters remain hidden. Option choices stay separate from presence-facet
-parent toggles and remain available while counts load or search is unavailable.
+parent toggles. Nested options follow their parent facet's count-loading state;
+they remain available when search reports that counts are unavailable.
 Generated Search URLs omit these text-matching options when the query is blank;
 saved preferences still restore them, and existing explicit URL options still
 override preferences. Nonblank searches and collection URLs retain the options.
