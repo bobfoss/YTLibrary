@@ -593,8 +593,7 @@ test('video facets open and refresh an empty-query search on the current channel
     channelDetailTab: 'playlisted-videos', defaultChannelDetailTab: 'history', currentPage: 2,
     localChannelHref: channel => `/channels/${channel}`,
     appendUrlParams: (base, params) => `${base}?${params}`,
-    browserResultSearchPlugins: () => [{id: 'music', search: {filters: [{hashParam: 'music-reaction_liked'}]}}],
-    searchUrl: () => '/videos?vr=none&plugin-music=0&music-reaction_liked=0&plugin-chat-present=1',
+    searchUrl: () => '/videos?vr=none&plugin-chat-present=1',
     searchKindForFacet: () => 'videos', syncSearchKindFilter() {},
     syncBrowserPluginSearchFieldVisibility() {}, showSearchMetaProgress() {},
     setBrowserUrl: (href, replace) => { calls.push([href, replace]); return true; },
@@ -603,7 +602,7 @@ test('video facets open and refresh an empty-query search on the current channel
   const indexSource = source('index.js');
   vm.createContext(context);
   for (const name of [
-    'removeStandaloneSearchParams', 'channelDetailParams', 'hrefForCurrentSelection', 'updateCurrentUrl',
+    'channelDetailParams', 'hrefForCurrentSelection', 'updateCurrentUrl',
     'activateSearchFromSelection', 'scopedVideoDetailSearchActive', 'refreshSearchAfterFilterChange',
   ]) vm.runInContext(namedFunctionSource(indexSource, name), context);
   assert.equal(context.activateSearchFromSelection(), false);
@@ -614,31 +613,6 @@ test('video facets open and refresh an empty-query search on the current channel
   assert.deepEqual(calls, [[href, false]]);
   context.refreshSearchAfterFilterChange('reactions', false);
   assert.deepEqual(calls.slice(1), [[href, true], 'render']);
-});
-
-test('older channel links discard standalone result parameters and keep their scoped search', () => {
-  const applied = [];
-  const replaced = [];
-  const context = {
-    URLSearchParams, data: null, channelDetailSearchActive: false, channelDetailTab: 'history', acceptedBrowserUrl: '',
-    window: {location: {pathname: '/channels/@example', search: '?plugin-music=0&q=&page=2'}},
-    history: {state: {ytLibraryHistoryIndex: 3}, replaceState: (...args) => replaced.push(args)},
-    browserCollectionPlugins: () => [],
-    browserResultSearchPlugins: () => [{id: 'music', search: {}}],
-    applyPaginationParams() {},
-    applySearchLocation: (path, params) => applied.push([path, params.toString()]),
-    channelDetailTabFromParams: () => 'history',
-  };
-  const indexSource = source('index.js');
-  vm.createContext(context);
-  for (const name of ['selectionFromLocation', 'removeStandaloneSearchParams', 'appendUrlParams', 'channelSelection']) {
-    vm.runInContext(namedFunctionSource(indexSource, name), context);
-  }
-  assert.equal(context.selectionFromLocation(), '__channel__:@example');
-  assert.equal(context.channelDetailSearchActive, true);
-  assert.deepEqual(applied, [['/videos', 'q=&page=2']]);
-  assert.deepEqual(replaced, [[context.history.state, '', '/channels/@example?q=&page=2']]);
-  assert.equal(context.acceptedBrowserUrl, '/channels/@example?q=&page=2');
 });
 
 test('foreground loads share the app loading status lifecycle', () => {
@@ -1851,12 +1825,11 @@ test('channel URLs default to History and preserve explicit tabs, dates, and pag
     selected: '__channel__:example', currentPage: 1, historyNavigationDate: '',
     activeBrowserCollection: () => null,
     browserChannelVideoTab: key => key === 'plugin-example',
-    browserResultSearchPlugins: () => [],
     searchUrl: () => '/search?q=example&view=videos',
   };
   const state = indexSource.slice(indexSource.indexOf('const defaultChannelDetailTab'), indexSource.indexOf('let channelDetailSearchActive'));
   vm.runInNewContext(state + '\nlet channelDetailSearchActive = false;', context);
-  for (const name of ['historyDateParam', 'historyDateNavigationIsActive', 'paginationParams', 'channelDetailTabFromParams', 'removeStandaloneSearchParams', 'channelDetailParams', 'activeCardLayoutContext']) {
+  for (const name of ['historyDateParam', 'historyDateNavigationIsActive', 'paginationParams', 'channelDetailTabFromParams', 'channelDetailParams', 'activeCardLayoutContext']) {
     vm.runInNewContext(namedFunctionSource(indexSource, name), context);
   }
   const select = query => {

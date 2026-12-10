@@ -51,7 +51,8 @@ function setupSearch() {
     browserVideoFacetDefinition: () => null, browserClipFacetDefinition: () => null,
     searchKindEnabled: () => false, preferredSearchResultsSort: () => 'newest',
   });
-  load(context, 'appendUrlParams', 'searchFieldDefaultChecked', 'searchUrl');
+  load(context, 'appendUrlParams', 'searchFieldDefaultChecked', 'browserResultSearchPlugins',
+    'removeStandaloneSearchParams', 'searchUrl');
   return {plugin, context};
 }
 
@@ -622,4 +623,31 @@ test('default-on result providers preserve an explicit off choice across Search 
   assert.equal(context.searchUrl(), '/search');
   context.setSearchKindFilter(plugin.id, true);
   assert.equal(context.searchUrl(), '/search?plugin-example=1');
+});
+
+test('scoped links omit standalone result options and retain their query and page on reload', () => {
+  const {plugin, context} = setupSearch();
+  Object.assign(plugin.search, {defaultEnabled: true, serverCollectionResults: true});
+  const replaced = [];
+  Object.assign(context, {
+    pluginSearchVisibility: new Map(), searchMetaVisibility: {}, searchFields: [], searchOptInKeys: () => [],
+    channelDetailSearchActive: false, channelDetailTab: 'history', acceptedBrowserUrl: '',
+    searchSortOptions: new Set(['newest']), searchPresetDefinition: key => key === 'videos' ? {kind: 'videos'} : null,
+    applySearchPresetState: preset => { context.activeSearchPreset = preset; },
+    channelDetailTabFromParams: () => 'history',
+    history: {state: {ytLibraryHistoryIndex: 3}, replaceState: (...args) => replaced.push(args)},
+  });
+  load(context, 'selectionFromLocation', 'applySearchLocation', 'applyMetaFilterParam', 'searchSortAllowed', 'channelSelection');
+
+  context.window.location = {pathname: '/videos', search: '?plugin-example=0&example-first=0&q=needle&page=2'};
+  assert.equal(context.selectionFromLocation(), '__search__');
+  assert.deepEqual(replaced.pop(), [context.history.state, '', '/videos?q=needle&page=2']);
+  assert.equal(context.searchUrl(), '/videos?q=needle&page=2');
+  assert.equal(context.browserPluginSearchFilters(plugin).first, true);
+
+  context.window.location = {pathname: '/channels/@example', search: '?plugin-example=0&q=&page=2'};
+  assert.equal(context.selectionFromLocation(), '__channel__:@example');
+  assert.equal(context.channelDetailSearchActive, true);
+  assert.deepEqual(replaced.pop(), [context.history.state, '', '/channels/@example?q=&page=2']);
+  assert.equal(context.acceptedBrowserUrl, '/channels/@example?q=&page=2');
 });
