@@ -5424,10 +5424,12 @@ async function fetchOmniSearch(query, page = currentPage) {
   }
   const searchFieldsValue = searchFieldParamValue() || '__none__';
   const kindsValue = selectedSearchResultKinds().join(',') || '__none__';
+  const includeStandaloneResults = !activeSearchScope && !activeSearchPreset;
   const metaCountsKey = JSON.stringify([
     query,
     searchFieldsValue,
     kindsValue,
+    includeStandaloneResults,
     searchPlaylistGroupKey,
     searchChannelGroupKey,
     partialCompletionMinimumPercent,
@@ -5469,15 +5471,13 @@ async function fetchOmniSearch(query, page = currentPage) {
     .filter(Boolean)
     .join(',');
   for (const plugin of browserServerSearchPlugins(query)) coreParams.append('result_plugin', plugin.id);
-  if (!activeSearchScope && !activeSearchPreset) {
-    for (const plugin of browserResultSearchPlugins()) {
-      if (!searchKindEnabled(plugin.id)) {
-        coreParams.append('exclude_history_plugin', plugin.id);
-      } else if (plugin.search?.serverCollectionResults
-        && (query || plugin.search.fetchEmptyQuery)
-        && (!query || !browserSearchFieldDefinition(plugin) || browserPluginSearchFieldEnabled(plugin))) {
-        coreParams.append('standalone_result_plugin', plugin.id);
-      }
+  for (const plugin of browserResultSearchPlugins()) {
+    if (!includeStandaloneResults || !searchKindEnabled(plugin.id)) {
+      coreParams.append('exclude_history_plugin', plugin.id);
+    } else if (plugin.search?.serverCollectionResults
+      && (query || plugin.search.fetchEmptyQuery)
+      && (!query || !browserSearchFieldDefinition(plugin) || browserPluginSearchFieldEnabled(plugin))) {
+      coreParams.append('standalone_result_plugin', plugin.id);
     }
   }
   for (const plugin of browserSearchPlugins()) appendPluginSearchFilterParams(coreParams, plugin, true);
@@ -5486,6 +5486,7 @@ async function fetchOmniSearch(query, page = currentPage) {
     query,
     searchFieldsValue,
     kindsValue,
+    includeStandaloneResults,
     searchPlaylistGroupKey,
     searchChannelGroupKey,
     metaFilterParamValue(searchMetaVisibility.videoType),

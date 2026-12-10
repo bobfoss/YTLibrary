@@ -61,11 +61,14 @@ test('partial search is explicit and is not cached as a complete result or facet
   assert.equal(calls, 2);
 });
 
-test('provider exclusion reaches canonical search and invalidates cached results', async () => {
+test('provider exclusion reaches canonical search with Music off and in Videos', async () => {
   const requests = [];
   const context = setup(async url => {
-    requests.push(new URL(url, 'http://localhost').searchParams);
-    return {ok: true, json: async () => ({total: 0, results: [], pluginFilterCounts: {example: {unknown: 5}}})};
+    const params = new URL(url, 'http://localhost').searchParams;
+    requests.push(params);
+    const count = params.has('exclude_history_plugin') ? 0 : 1;
+    return {ok: true, json: async () => ({total: count, results: [], metaCounts: {videos: {total: count}},
+      pluginFilterCounts: {example: {unknown: 5}}})};
   });
   context.browserResultSearchPlugins = () => [{id: 'example', search: {serverCollectionResults: true, fetchEmptyQuery: true}}];
   context.appendPluginSearchFilterParams = () => {};
@@ -75,14 +78,21 @@ test('provider exclusion reaches canonical search and invalidates cached results
   assert.equal(requests[0].has('exclude_history_plugin'), false);
   assert.equal(requests[0].get('standalone_result_plugin'), 'example');
   assert.equal(payload.pluginFilterCounts.example.unknown, 5);
-  context.searchKindEnabled = () => false;
-  await context.fetchOmniSearch('');
+  assert.equal(payload.metaCounts.videos.total, 1);
+  context.activeSearchScope = 'videos';
+  const videos = await context.fetchOmniSearch('');
   assert.equal(requests[1].get('exclude_history_plugin'), 'example');
   assert.equal(requests[1].has('standalone_result_plugin'), false);
-  context.activeSearchScope = 'videos';
-  context.omniSearchCache.clear();
+  assert.equal(videos.metaCounts.videos.total, 0);
   await context.fetchOmniSearch('needle');
-  assert.equal(requests[2].has('exclude_history_plugin'), false);
+  assert.equal(requests[2].get('exclude_history_plugin'), 'example');
+  assert.equal(requests[2].has('standalone_result_plugin'), false);
+  context.activeSearchScope = '';
+  context.searchKindEnabled = () => false;
+  context.browserPluginStateKey = () => 'example:disabled';
+  await context.fetchOmniSearch('');
+  assert.equal(requests[3].get('exclude_history_plugin'), 'example');
+  assert.equal(requests[3].has('standalone_result_plugin'), false);
 });
 
 test('restrictive search failures show the server explanation and are retryable', async () => {

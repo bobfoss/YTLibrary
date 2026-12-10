@@ -325,9 +325,9 @@ facts, transient PIDs, or other runtime-only data here.
   pagination, using the latest listen and total saved plays. Exclusive Music
   results in Search can use the canonical card for metadata. History keeps
   individual listens.
-  Disabled result providers also exclude their exclusively classified canonical
-  videos before Search counts and pagination, using shared history matching.
-  Scoped video views retain their independent native filters.
+  Disabled result providers exclude their exclusively classified canonical videos
+  before Search counts and pagination, using shared history matching. Scoped
+  Videos searches use that same exclusion and retain their native video filters.
   Search and History share canonical-first provider title/channel/duration
   fallbacks, artwork selection and playback terminology. The shared video-card
   builder owns cached/HTTPS thumbnail rendering and empty placeholders; Music
