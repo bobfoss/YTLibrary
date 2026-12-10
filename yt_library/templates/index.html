@@ -633,6 +633,18 @@
     }
     @media (max-width: 760px) {
       body { overflow: auto; }
+      .loading-status.scroll-page-loading {
+        position: fixed;
+        inset-inline-end: 14px;
+        inset-block-end: 14px;
+        z-index: 8;
+        min-width: 0;
+        padding: 6px 10px;
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        background: var(--panel);
+        pointer-events: none;
+      }
       .app { grid-template-columns: 1fr; height: auto; min-height: 100vh; }
       aside { width: auto; min-width: 0; max-width: none; position: static; height: auto; border-right: 0; border-bottom: 1px solid var(--line); }
       main { padding: 18px 14px; }

@@ -3210,6 +3210,7 @@ function loadingMessageAnimation(container, labelText) {
 }
 
 function renderLoadingStatus() {
+  loadingStatus.classList.toggle('scroll-page-loading', Boolean(activeLoadingStatusTokens.size && pendingPageBoundaryLanding));
   if (!activeLoadingStatusTokens.size) {
     if (loadingStatusTimer !== null) {
       clearInterval(loadingStatusTimer);
@@ -6783,8 +6784,13 @@ document.addEventListener('submit', async event => {
 
 async function renderCurrentView() {
   const generation = ++renderGeneration;
-  const collection = activeBrowserCollection();
   cancelAdjacentPagePrefetch();
+  if (pendingPageBoundaryLanding && !document.hidden) {
+    // Let the status paint before a prefetched page can replace the results.
+    await new Promise(resolve => window.requestAnimationFrame(() => window.requestAnimationFrame(resolve)));
+    if (generation !== renderGeneration) return;
+  }
+  const collection = activeBrowserCollection();
   setDocumentTitle();
   if (selected !== '__search__' && !collection && !selected.startsWith('__playlist__:')) {
     searchResultsRendered = false;

@@ -23,10 +23,11 @@ function source(name) {
 }
 
 function namedFunctionSource(script, name) {
-  const start = script.indexOf(`function ${name}(`);
+  const start = script.search(new RegExp(`^(?:async )?function ${name}\\(`, 'm'));
   assert.notEqual(start, -1, `${name} must exist`);
-  const next = script.indexOf('\nfunction ', start + 1);
-  return script.slice(start, next === -1 ? script.length : next);
+  const end = script.indexOf('\n}', start);
+  assert.notEqual(end, -1, `${name} must end at top level`);
+  return script.slice(start, end + 2);
 }
 
 function timezoneHelpers(displayTimezone) {
@@ -649,6 +650,41 @@ test('foreground loads share the app loading status lifecycle', () => {
     /function scheduleAdjacentPagePrefetch[\s\S]{0,900}await withLoadingStatus\(\(\) => Promise\.all/,
     'background page warming must share the visible loading status',
   );
+});
+
+test('scroll pagination shows loading before rendering an already available page', async () => {
+  const frames = [];
+  const classes = new Set();
+  const status = {
+    hidden: true, textContent: '',
+    classList: {toggle: (name, enabled) => enabled ? classes.add(name) : classes.delete(name)},
+    setAttribute() {}, removeAttribute() {}, replaceChildren() { this.textContent = ''; },
+  };
+  const context = {
+    loadingStatus: status, loadingStatusEpoch: 0, loadingStatusToken: 0, loadingStatusTimer: null,
+    activeLoadingStatusTokens: new Set(), pendingPageBoundaryLanding: 'top', renderGeneration: 0,
+    document: {hidden: false}, window: {requestAnimationFrame: callback => frames.push(callback)},
+    loadingMessageAnimation: (node, text) => { node.textContent = text; return 1; }, clearInterval() {},
+    cancelAdjacentPagePrefetch() {}, setDocumentTitle() {}, activeBrowserCollection: () => null,
+    selected: '__search__', data: null, title: {textContent: 'Previous page'}, meta: {textContent: ''},
+  };
+  const indexSource = source('index.js');
+  vm.createContext(context);
+  for (const name of ['renderLoadingStatus', 'resetLoadingStatus', 'beginLoadingStatus', 'finishLoadingStatus',
+    'renderCurrentView', 'render']) vm.runInContext(namedFunctionSource(indexSource, name), context);
+
+  const rendering = context.render();
+  assert.equal(status.hidden, false);
+  assert.equal(status.textContent, 'Loading');
+  assert.ok(classes.has('scroll-page-loading'));
+  frames.shift()();
+  assert.equal(context.title.textContent, 'Previous page');
+  assert.equal(status.hidden, false);
+  frames.shift()();
+  await rendering;
+  assert.equal(context.title.textContent, '');
+  assert.equal(status.hidden, true);
+  assert.equal(classes.has('scroll-page-loading'), false);
 });
 
 test('internal channel links prefer aliases while channel queries use canonical ids', () => {
