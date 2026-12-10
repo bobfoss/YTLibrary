@@ -98,7 +98,7 @@
 
   function creatorHtml(path, name, url) {
     if (!name) return '';
-    const avatar = path ? `<img class="channel-avatar" src="/${escapeHtml(path)}" alt="">` : '';
+    const avatar = path ? `<img class="channel-avatar" src="/${escapeHtml(String(path).replace(/^\/+/, ''))}" alt="">` : '';
     const content = `${avatar}<span class="creator-name">${escapeHtml(name)}</span>`;
     const attributes = linkTargetAttributes(url);
     return url
@@ -324,6 +324,10 @@
     return `<span class="entity-card-title-group">${titleHtml}${idButton}</span>`;
   }
 
+  function entityTitleRowHtml(titleHtml, kind, id, actionsHtml = '') {
+    return `<div class="title-row">${entityTitleGroupHtml(titleHtml, kind, id)}${actionsHtml}<span class="entity-card-slot entity-card-actions" data-entity-card-slot="actions"></span></div>`;
+  }
+
   function titleRowHtml(options) {
     const titleText = String(options.title || '');
     const title = options.titleHtml === undefined
@@ -341,18 +345,57 @@
     const externalTitle = (!explicitHref || options.showExternalLinkWithTitle) && options.externalUrl && options.externalIconHtml
       ? `<a class="external-link" href="${escapeHtml(options.externalUrl)}" target="_blank" rel="noreferrer" title="Open on ${externalLabel}" aria-label="Open ${escapeHtml(titleText)} on ${externalLabel}">${options.externalIconHtml}</a>`
       : '';
-    return `<div class="title-row">${entityTitleGroupHtml(titleNode, 'video', options.videoId)}${externalTitle}<span class="entity-card-slot entity-card-actions" data-entity-card-slot="actions"></span></div>`;
+    return entityTitleRowHtml(titleNode, 'video', options.videoId, externalTitle);
   }
 
   function availabilityRowHtml(options) {
-    return options.availabilityHtml
-      ? `<div class="video-availability-row">${options.availabilityHtml}${options.typeDecoratorHtml || ''}${options.aiDisclosureDecoratorHtml || ''}${options.autoDubbedDecoratorHtml || ''}${options.compactAvailabilityHtml || ''}<span class="entity-card-slot entity-card-primary-metadata" data-entity-card-slot="primaryMetadata"></span>${options.featureMetadataHtml || ''}</div>`
-      : options.featureMetadataHtml || '';
+    return [options.availabilityHtml, options.typeDecoratorHtml, options.aiDisclosureDecoratorHtml,
+      options.autoDubbedDecoratorHtml].filter(Boolean).join('');
   }
 
-  function create(options) {
+  function createBase(options) {
     const article = document.createElement('article');
     article.className = ['card', options.className || ''].filter(Boolean).join(' ');
+    const body = document.createElement('div');
+    body.className = 'body';
+    let text = body;
+    if (options.detail) {
+      const layout = document.createElement('div');
+      layout.className = 'detail-layout';
+      const media = document.createElement('div');
+      media.className = 'detail-thumb';
+      if (options.media) media.append(options.media);
+      text = document.createElement('div');
+      layout.append(media, text);
+      body.append(layout);
+    } else if (options.media) article.append(options.media);
+    text.innerHTML = `
+      ${options.resultKind ? `<div class="result-kind">${escapeHtml(options.resultKind)}</div>` : ''}
+      ${options.headerHtml || ''}
+      ${options.titleRow}
+      <div class="${options.decoratorClass || 'details'}">
+        ${options.decoratorHtml || ''}
+        <span class="entity-card-slot entity-card-primary-metadata" data-entity-card-slot="primaryMetadata"></span>
+        ${options.primaryTailHtml || ''}
+      </div>
+      ${options.metadataHtml || ''}
+      <div class="entity-card-decoration-row">
+        <div class="entity-card-slot entity-card-secondary-metadata" data-entity-card-slot="secondaryMetadata"></div>
+        ${options.annotationMetaHtml || ''}
+      </div>
+      ${options.annotationNoteHtml || ''}
+      <div class="search-result-summary-slot" data-search-result-slot="summaries"></div>
+      ${options.descriptionHtml || ''}
+      ${options.searchMatches ? '<div data-card-search-matches></div>' : ''}
+      ${options.tailHtml || ''}
+    `;
+    if (options.searchMatches) text.querySelector('[data-card-search-matches]').append(options.searchMatches);
+    if (options.content) text.append(options.content);
+    article.append(body);
+    return article;
+  }
+
+  function mediaElement(options) {
     const remoteThumbnail = typeof options.thumbnailUrl === 'string' && options.thumbnailUrl.startsWith('https://')
       ? options.thumbnailUrl : '';
     if (options.thumbnailPath || remoteThumbnail) {
@@ -365,61 +408,68 @@
         const label = options.detailLabel || 'video';
         link.setAttribute('aria-label', options.title ? `Open ${label} details for ${options.title}` : `Open ${label} details`);
         link.append(thumbnail);
-        article.append(link);
-      } else article.append(thumbnail);
+        return link;
+      }
+      return thumbnail;
     } else if (options.thumbnailPlaceholder) {
       const placeholder = document.createElement('div');
       placeholder.className = 'thumb-wrap';
-      article.append(placeholder);
-    } else if (options.noThumbnailClass) {
-      article.classList.add(options.noThumbnailClass);
+      return placeholder;
     }
-    const body = document.createElement('div');
-    body.className = 'body';
-    body.innerHTML = `
-      ${options.resultKind ? `<div class="result-kind">${escapeHtml(options.resultKind)}</div>` : ''}
-      ${options.channelHtml ? `<div class="details video-card-channel">${options.channelHtml}</div>` : ''}
-      ${options.position ? `<div class="position">#${escapeHtml(options.position)}</div>` : ''}
-      ${titleRowHtml(options)}
-      ${availabilityRowHtml(options)}
-    ` + (options.content ? '' : `
-      ${options.movieMetadataHtml || ''}
-      ${options.contentWarningHtml || ''}
-      ${badgeRowsHtml(options.badges)}
-      ${detailRowHtml(options.details)}
-      ${detailRowHtml(options.durationDetails, 'details video-duration-details')}
+    return null;
+  }
+
+  function playableRowsHtml(options) {
+    return `${detailRowHtml(options.durationDetails, 'details video-duration-details')}
       ${detailRowHtml(options.identifiers, 'details video-identifiers')}
       ${options.recoveryHtml || ''}
       ${options.watchDateHtml || ''}
       ${options.latestWatchDateHtml || ''}
-      ${options.watchedHtml || ''}
+      ${options.watchedHtml || ''}`;
+  }
+
+  function create(options) {
+    const media = mediaElement(options);
+    const className = [options.className, !media && options.noThumbnailClass].filter(Boolean).join(' ');
+    return createBase({
+      ...options,
+      className,
+      media,
+      titleRow: titleRowHtml(options),
+      headerHtml: `
+      ${options.channelHtml ? `<div class="details video-card-channel">${options.channelHtml}</div>` : ''}
+      ${options.position ? `<div class="position">#${escapeHtml(options.position)}</div>` : ''}
+      `,
+      decoratorClass: 'video-availability-row',
+      decoratorHtml: availabilityRowHtml(options),
+      primaryTailHtml: options.featureMetadataHtml,
+      metadataHtml: `
+      ${options.movieMetadataHtml || ''}
+      ${options.contentWarningHtml || ''}
+      ${badgeRowsHtml(options.badges)}
+      ${detailRowHtml(options.details)}
+      ${playableRowsHtml(options)}
       ${options.addedDateHtml || ''}
+      ${options.content ? '' : `
       ${options.sparklineHtml || ''}
       ${options.reactionHtml || ''}
       ${uploaderCategoryHtml(options.uploaderCategory)}
-    `) + `
-      <div class="entity-card-decoration-row">
-        <div class="entity-card-slot entity-card-secondary-metadata" data-entity-card-slot="secondaryMetadata"></div>
-        ${options.content ? '' : options.annotationMetaHtml || ''}
-      </div>
-    ` + (options.content ? '' : `
-      ${options.annotationNoteHtml || ''}
-      <div class="search-result-summary-slot" data-search-result-slot="summaries"></div>
-      ${options.descriptionHtml
+      `}`,
+      annotationMetaHtml: options.content ? '' : options.annotationMetaHtml,
+      annotationNoteHtml: options.content ? '' : options.annotationNoteHtml,
+      descriptionHtml: options.descriptionHtml
         ? `<div class="description" data-search-result-native-summary>${options.descriptionHtml}</div>`
-        : (options.description ? `<div class="description" data-search-result-native-summary>${escapeHtml(options.description)}</div>` : '')}
-      ${detailRowHtml(options.sources)}
-      ${options.playlistSourcesHtml || ''}
-    `);
-    if (options.content) body.append(options.content);
-    article.append(body);
-    return article;
+        : (options.description ? `<div class="description" data-search-result-native-summary>${escapeHtml(options.description)}</div>` : options.emptyDescriptionHtml),
+      tailHtml: options.content ? '' : `${detailRowHtml(options.sources)}${options.playlistSourcesHtml || ''}`,
+    });
   }
 
   window.YTLibraryVideoCard = {
     availabilityRowHtml,
     badgeRowsHtml,
     create,
+    createBase,
+    entityTitleRowHtml,
     createWatchTimeline,
     creatorHtml,
     detailRowHtml,
@@ -428,6 +478,7 @@
     linkTargetAttributes,
     layoutWatchTimelines,
     membersOnlyIconHtml,
+    playableRowsHtml,
     reactionLabel,
     reactionIconsHtml,
     searchHighlight,

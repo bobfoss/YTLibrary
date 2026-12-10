@@ -1,5 +1,5 @@
 (function () {
-  const { escapeHtml, entityTitleGroupHtml } = window.YTLibraryVideoCard;
+  const { createBase, entityTitleRowHtml, playableRowsHtml } = window.YTLibraryVideoCard;
 
   function mediaElement(options) {
     if (!options.thumbnailPath && !options.placeholderThumbnail) return null;
@@ -23,33 +23,12 @@
   }
 
   function create(options) {
-    const article = document.createElement('article');
-    article.className = ['card', options.className || ''].filter(Boolean).join(' ');
-    const media = mediaElement(options);
-    if (media) article.append(media);
-    const body = document.createElement('div');
-    body.className = 'body';
-    body.innerHTML = `
-      ${options.resultKind ? `<div class="result-kind">${escapeHtml(options.resultKind)}</div>` : ''}
-      ${options.headerHtml || ''}
-      <div class="title-row">
-        ${entityTitleGroupHtml(options.titleHtml || '', options.entityKind, options.entityId)}
-        ${options.actionsHtml || ''}
-        <span class="entity-card-slot entity-card-actions" data-entity-card-slot="actions"></span>
-      </div>
-      ${options.bodyHtml || ''}
-      <span class="entity-card-slot entity-card-primary-metadata" data-entity-card-slot="primaryMetadata"></span>
-      ${options.lastUpdatedHtml || ''}
-      <div class="entity-card-decoration-row">
-        <div class="entity-card-slot entity-card-secondary-metadata" data-entity-card-slot="secondaryMetadata"></div>
-        ${options.annotationMetaHtml || ''}
-      </div>
-      ${options.annotationNoteHtml || ''}
-      <div class="search-result-summary-slot" data-search-result-slot="summaries"></div>
-      ${options.tailHtml || ''}
-    `;
-    article.append(body);
-    return article;
+    return createBase({
+      ...options,
+      media: options.media || mediaElement(options),
+      titleRow: entityTitleRowHtml(options.titleHtml || '', options.entityKind, options.entityId, options.actionsHtml),
+      metadataHtml: `${options.playable ? playableRowsHtml(options.playable) : ''}${options.bodyHtml || ''}${options.lastUpdatedHtml || ''}`,
+    });
   }
 
   window.YTLibraryCollectionCard = { create };

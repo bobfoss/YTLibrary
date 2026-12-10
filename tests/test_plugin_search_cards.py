@@ -8,8 +8,24 @@ import urllib.parse
 from unittest.mock import Mock
 
 from yt_library import core, server
+from yt_library.history_projection import normalize_events
 from yt_library.plugins import PartialVideoSearchError, PluginManager
 from yt_library.queries import omni_search_data
+
+
+class PlayableMatchProvider:
+    def __init__(self, target: str, video_ids: tuple[str, ...]):
+        self.target = target
+        self.video_ids = video_ids
+        self.requests = []
+
+    def search_result_descriptors(self, query):
+        return [{"id": video_id, "video_id": video_id} for video_id in self.video_ids]
+
+    def playable_search_lines(self, video_ids, query):
+        self.requests.append(video_ids)
+        return {video_id: [{"target": self.target, "snippet": "<mark>Needle</mark>"}]
+                for video_id in video_ids}
 
 
 class UnifiedSearchCardTests(unittest.TestCase):
@@ -153,6 +169,58 @@ class UnifiedSearchCardTests(unittest.TestCase):
         self.assertEqual(data["results"][0]["item"]["matchedNote"],
                          "First <mark>singing</mark> line\nUnrelated\nA <mark>later</mark> note")
 
+    def test_playable_provider_contract_groups_tracks_and_videos_but_preserves_clip_identity(self):
+        shared, only_track = "abcdefghijk", "outside0001"
+        self.conn.execute(
+            "INSERT INTO clips(clip_id,title,source_video_id) VALUES ('clip-one','Needle Clip',?)", (shared,),
+        )
+        first = PlayableMatchProvider("first-hit", (shared, only_track))
+        second = PlayableMatchProvider("second-hit", (shared, only_track))
+        manager = object.__new__(PluginManager)
+        listen_dates = ["2025-01-01T01:00:00Z", "2025-01-02T01:00:00Z"]
+        track_descriptors = [{"id": video_id, "video_id": video_id, "title": "Needle track",
+                              "play_count": 2, "newest_at": listen_dates[-1]}
+                             for video_id in (shared, only_track)]
+        tracks = SimpleNamespace(
+            standalone_search_result_descriptors=lambda query: {"descriptors": track_descriptors},
+            hydrate_search_results=lambda ids, query: {id_: {"video_id": id_} for id_ in ids},
+        )
+        manager._records = {
+            key: SimpleNamespace(instance=provider, state="loaded")
+            for key, provider in [("first", first), ("second", second), ("tracks", tracks)]
+        }
+        params = {"result_plugin": ["first", "second"], "standalone_result_plugin": ["tracks"]}
+        descriptors = server.plugin_search_card_query_data(manager, params, "Needle")["descriptors"]
+        events = normalize_events("tracks", [
+            {"id": f"{video_id}-{index}", "video_id": video_id, "watched_at": when,
+             "label": "Music", "action": "Listened"}
+            for video_id in (shared, only_track) for index, when in enumerate(listen_dates)
+        ])
+        pages = [omni_search_data(
+            self.conn, "Needle", result_kinds={"video", "clip"}, sort="newest", limit=1, offset=offset,
+            plugin_result_descriptors=descriptors, grouped_match_plugins={"first", "second"},
+            plugin_history_events=events,
+        ) for offset in range(4)]
+        self.assertEqual([page["total"] for page in pages], [4] * 4)
+        rows = [page["results"][0] for page in pages]
+        self.assertCountEqual([row["kind"] for row in rows], ["video", "video", "plugin", "clip"])
+        video = next(row for row in rows if row["kind"] == "video" and row["item"]["video_id"] == shared)
+        self.assertEqual(video["item"]["watch_count"], 1)
+        self.assertEqual(video["item"]["latest_watch_at"], "2024-01-01T00:00:00Z")
+        self.assertEqual(video["item"]["track_activity"],
+                         [{"pluginId": "tracks", "latest_at": listen_dates[-1], "count": 2}])
+        self.assertEqual(next(row for row in rows if row["kind"] == "clip")["item"]["clip_id"], "clip-one")
+        for page in pages:
+            errors = []
+            server.hydrate_plugin_search_cards(manager, page, "Needle", errors, params)
+            self.assertEqual(errors, [])
+        track = next(row for row in rows if row["kind"] == "plugin")
+        for row in (video, track):
+            self.assertEqual({key: lines[0]["target"] for key, lines in row["channelMatches"].items()},
+                             {"first": "first-hit", "second": "second-hit"})
+        for provider in (first, second):
+            self.assertCountEqual(provider.requests, [[shared], [only_track]])
+
     def test_plugin_only_text_match_enters_the_native_video_filter_pipeline(self):
         payload = self.search(query="a phrase only the plugin indexed", search_fields=set())
         self.assertEqual(payload["total"], 4)
@@ -231,6 +299,7 @@ class PluginSearchBoundaryTests(unittest.TestCase):
                          {"descriptors": [], "errors": [], "filter_counts": {}})
 
     def test_grouped_hydration_uses_page_video_ids_and_existing_author_filters(self):
+        self.plugin.playable_search_lines = None
         self.plugin.channel_search_lines = None
         self.assertFalse(self.manager.supports_grouped_search_matches("example"))
         self.plugin.search_filter_keys = {"own", "others"}

@@ -1035,18 +1035,28 @@ Scoped playlist searches preserve `pluginSearchMatches` and reuse native-card
 presentations. Nonblank channel searches request video results from
 `/api/search` with `video_channel_id`. Core checks the source video's channel
 and active filters, then counts, sorts and paginates distinct videos. The
-additive host feature is `grouped_channel_search_v1`. Providers
+compatible host features are `grouped_channel_search_v1` and
+`playable_search_matches_v1`. Providers
 may supply `channel_search_video_ids(query, *, video_ids)` to avoid loading
 metadata during matching. Existing scoped descriptors also supply eligible IDs.
-Core calls `channel_search_lines(video_ids, query)` once per provider for matching
-videos on the page, passing the same declared author filters. Each line has
+Core calls `playable_search_lines(video_ids, query)` once per provider for
+matching playables on the page, passing the same declared author filters.
+Providers match by YouTube ID through their existing descriptors or scoped match
+IDs. Core still accepts the legacy `channel_search_lines` hook and exposes its
+results under the existing `channelMatches` response key. Each line has
 a plugin-owned stable `target`, a marked `snippet`, and optional `offsetMs` and
 `label`. Omni-search requests the same grouping with `group_video_matches=1`.
 It reuses global descriptors and video match sets, keeping independent entities
-and providers without `channel_search_lines` on their existing paths. For Most
+and providers without either excerpt hook on their existing paths. For Most
 liked, a grouped video uses the largest like count among its matching results.
-Compact and grid show one and three lines per type with an overflow
-indicator. Detailed shows all. The video URL carries the query, native fields,
+Video and track results representing the same YouTube ID share a card.
+Mixed activity keeps separately formatted watch and listen dates and counts.
+Distinct clips retain their clip IDs and detail destinations. Their optional
+source watch metadata explicitly refers to the source video.
+
+The base card positions consolidated matches after the description. Compact and
+grid show one and three lines per type with an overflow indicator. Detailed
+shows all. The video URL carries the query, native fields,
 panel and optional target. After mounting, core calls the selected provider's
 `videoDetail.revealMatch(panel, context, host)` with current matches. Providers
 reveal the normal context and return the element to scroll to. A plugin can

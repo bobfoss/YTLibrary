@@ -653,44 +653,31 @@ test('all native render entry points call the shared entity-card batch', () => {
     /const layoutContext = 'channel-playlisted-videos'[\s\S]{0,900}decorateEntityCardBatch\(/,
   );
   assert.match(indexSource, /entityCardEntry\('channel', channel, channelCard\)/);
-  assert.match(indexSource, /data-entity-card-slot="actions"/);
-  assert.match(indexSource, /data-entity-card-slot="primaryMetadata"/);
-  assert.match(indexSource, /data-entity-card-slot="secondaryMetadata"/);
 });
 
 test('shared card builders keep host slots in the same structural order for every layout', () => {
-  assert.match(
-    videoCardSource,
-    /title-row[\s\S]*data-entity-card-slot="actions"/,
-  );
-  assert.ok(
-    videoCardSource.indexOf('options.compactAvailabilityHtml')
-      < videoCardSource.indexOf('data-entity-card-slot="primaryMetadata"'),
-  );
-  assert.ok(
-    videoCardSource.indexOf('uploaderCategoryHtml(options.uploaderCategory)')
-      < videoCardSource.indexOf('data-entity-card-slot="secondaryMetadata"'),
-  );
-  assert.ok(
-    videoCardSource.indexOf('data-entity-card-slot="secondaryMetadata"')
-      < videoCardSource.indexOf('options.descriptionHtml'),
-  );
-  assert.ok(
-    collectionCardSource.indexOf('options.actionsHtml')
-      < collectionCardSource.indexOf('data-entity-card-slot="actions"'),
-  );
-  assert.ok(
-    collectionCardSource.indexOf('options.bodyHtml')
-      < collectionCardSource.indexOf('data-entity-card-slot="primaryMetadata"'),
-  );
-  assert.ok(
-    collectionCardSource.indexOf('data-entity-card-slot="primaryMetadata"')
-      < collectionCardSource.indexOf('data-entity-card-slot="secondaryMetadata"'),
-  );
-  assert.ok(
-    collectionCardSource.indexOf('data-entity-card-slot="secondaryMetadata"')
-      < collectionCardSource.indexOf('options.tailHtml'),
-  );
+  const makeNode = () => ({
+    children: [],
+    append(...nodes) { this.children.push(...nodes); },
+    querySelector(selector) {
+      assert.equal(selector, '[data-card-search-matches]');
+      return this.matches ??= makeNode();
+    },
+  });
+  const context = {window: {}, document: {createElement: makeNode}};
+  vm.runInNewContext(videoCardSource, context);
+  vm.runInNewContext(collectionCardSource, context);
+  const match = makeNode();
+  for (const builder of [context.window.YTLibraryVideoCard, context.window.YTLibraryCollectionCard]) {
+    const card = builder.create({descriptionHtml: 'A description', searchMatches: match});
+    const body = card.children[0];
+    const markers = ['data-entity-card-slot="actions"', 'data-entity-card-slot="primaryMetadata"',
+      'data-entity-card-slot="secondaryMetadata"', 'A description', 'data-card-search-matches'];
+    const positions = markers.map(marker => body.innerHTML.indexOf(marker));
+    assert.ok(positions.every((position, index) => position > (positions[index - 1] ?? -1)));
+    assert.equal(body.matches.children[0], match);
+    assert.doesNotMatch(builder.create({}).children[0].innerHTML, /data-card-search-matches/);
+  }
   assert.match(indexHtml, /\.search-grid\.layout-compact/);
   assert.match(indexHtml, /\.entity-card-slot:empty/);
 });

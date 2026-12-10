@@ -313,7 +313,7 @@ def hydrate_plugin_search_cards(
             grouped.setdefault(result["pluginId"], []).append(result)
     for plugin_id, videos in matched_videos.items():
         try:
-            lines = manager.channel_search_lines(
+            lines = manager.playable_search_lines(
                 plugin_id, list(videos), query, **plugin_search_filter_kwargs(params or {}, plugin_id),
             )
             for video_id, rows in lines.items():
@@ -1633,7 +1633,8 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             query = (params.get("q") or [""])[0].strip()
             provider = (params.get("panel") or [""])[0]
             try:
-                rows = self.plugin_manager.channel_search_lines(provider, [match[1]], query) if query else {}
+                filters = plugin_search_filter_kwargs(params, provider)
+                rows = self.plugin_manager.playable_search_lines(provider, [match[1]], query, **filters) if query else {}
             except (LookupError, RuntimeError, TypeError, ValueError) as exc:
                 self.send_json({"error": str(exc)}, status=400)
                 return
@@ -1838,7 +1839,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
                 option_keys[key]: ids for key, ids in option_memberships.items()
             })
             grouped_match_plugins = None
-            if not video_channel_id and query.strip() and query_bool_param(params, "group_video_matches", default=False):
+            if not video_channel_id and query_bool_param(params, "group_video_matches", default=False):
                 video_match_plugins = set(plugin_data["video_search_match_memberships"])
                 video_match_plugins.update(row["pluginId"] for row in search_cards["descriptors"] if not row.get("standalone"))
                 grouped_match_plugins = {

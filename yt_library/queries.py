@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import calendar
+import json
 import re
 import sqlite3
 import urllib.parse
+from collections import defaultdict
 from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime, time, timedelta, timezone
 from typing import Any
@@ -4087,6 +4089,9 @@ def omni_search_data(
     eligible_video_ids = eligible_sql_video_ids | {
         result["item"]["video_id"] for result in supplemental_video_results
     }
+    # Standalone track summaries use the same YouTube identity as native videos.
+    # Keep each activity source separate on the selected card.
+    track_activity: dict[str, list[dict[str, Any]]] = defaultdict(list)
     if not video_channel_id:
         for video_id in eligible_video_ids.intersection(grouped_video_matches):
             for plugin_id in grouped_video_matches[video_id]:
@@ -4101,6 +4106,13 @@ def omni_search_data(
         plugin_id = descriptor["pluginId"]
         history_id = descriptor.get("history_event_id")
         play_count = descriptor.get("play_count")
+        if (grouped_match_plugins is not None and play_count and video_id in eligible_video_ids
+                and video_id not in merged_tracks and video_id not in exclusive_providers):
+            track_activity[video_id].append({
+                "pluginId": plugin_id, "latest_at": descriptor["newest_at"], "count": play_count,
+            })
+            plugin_counts[plugin_id] = plugin_counts.get(plugin_id, 0) + 1
+            continue
         if not play_count and history_id and video_id in eligible_video_ids and represented_listens.get(video_id) == history_id:
             if video_id not in merged_video_ids:
                 plugin_counts[plugin_id] = plugin_counts.get(plugin_id, 0) + 1
@@ -4118,6 +4130,10 @@ def omni_search_data(
         }
         if play_count:
             result["item"]["play_count"] = play_count
+            if video_id:
+                result["trackSummary"] = {
+                    "latest_at": descriptor["newest_at"], "count": play_count, "title": descriptor["title"],
+                }
             if descriptor["newest_at"]:
                 result["_dated_provider_track"] = True
         if video_id in merged_tracks and provider_tracks[video_id] is descriptor and descriptor["newest_at"]:
@@ -4147,6 +4163,21 @@ def omni_search_data(
         conn,
         [result["item"] for result in page if result["kind"] == "channel"],
     )
+    clips = [row["item"] for row in page if row["kind"] == "clip"]
+    source_ids = {clip["source_video_id"] for clip in clips if clip.get("source_video_id")}
+    if source_ids:
+        source_watches = {
+            row["video_id"]: row for row in conn.execute(f"""
+                SELECT video_id, COUNT(*) AS source_watch_count,
+                       MAX(COALESCE(watched_at, watch_date)) AS source_last_watched_at
+                FROM {history_table}
+                WHERE video_id IN (SELECT value FROM json_each(?))
+                GROUP BY video_id
+            """, (json.dumps(sorted(source_ids)),))
+        }
+        for clip in clips:
+            if summary := source_watches.get(clip.get("source_video_id")):
+                clip.update(dict(summary))
     for entity_kind in ("clip", "playlist", "channel"):
         attach_annotations(
             conn,
@@ -4154,14 +4185,16 @@ def omni_search_data(
             [result["item"] for result in page if result["kind"] == entity_kind],
         )
     for result in page:
-        if result["kind"] == "video":
-            video_id = str(result["item"].get("video_id") or "")
+        video_id = str(result["item"].get("video_id") or "")
+        is_track = result.get("trackSummary")
+        if result["kind"] == "video" or (is_track and grouped_match_plugins is not None):
             grouped_plugins = grouped_video_matches.get(video_id, ())
             if grouped_plugins or video_channel_id:
                 result["channelMatches"] = {plugin_id: [] for plugin_id in sorted(grouped_plugins)}
                 result["pluginSearchMatches"] = [
                     plugin_id for plugin_id in result.get("pluginSearchMatches", ()) if plugin_id not in grouped_plugins
                 ]
+        if result["kind"] == "video":
             result["pluginFacets"] = {
                 plugin_id: video_id in video_ids
                 for plugin_id, video_ids in active_video_facet_memberships.items()
@@ -4174,16 +4207,23 @@ def omni_search_data(
             }
     watch_zone = ZoneInfo(display_timezone or "UTC")
     _hydrate_omni_videos(conn, page, history_table=history_table, watch_zone=watch_zone)
+    for row in page:
+        if row["kind"] == "video" and (activity := track_activity.get(row["item"]["video_id"])):
+            row["item"]["track_activity"] = activity
     if (video_channel_id or grouped_match_plugins is not None) and query and "notes" in active_search_fields:
         attach_video_note_matches(conn, [row["item"] for row in page if row["kind"] == "video"], query)
     _add_omni_video_links(conn, page)
     if plugin_history_events:
         videos = [row["item"] for row in page if row["kind"] == "video"]
+        tracks = [row for row in page if row["kind"] == "plugin" and row.get("trackSummary")]
         providers = history_video_metadata(
-            (item.get("video_id", "") for item in videos), plugin_history_events, exclusive_providers,
+            [*(item.get("video_id", "") for item in videos), *(row["item"]["video_id"] for row in tracks)],
+            plugin_history_events, exclusive_providers,
         )
         for item in videos:
             apply_history_metadata(item, providers.get(item.get("video_id")))
+        for row in tracks:
+            row["trackSummary"].update(providers.get(row["item"]["video_id"], {}))
     dated_provider_tracks = {
         (result["pluginId"], result["item"]["video_id"]): [] for result in page if result.get("_dated_provider_track")
     }

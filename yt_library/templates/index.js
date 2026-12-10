@@ -13,7 +13,6 @@ const reactionIconsHtml = VideoCard.reactionIconsHtml;
 const reactionLabel = VideoCard.reactionLabel;
 const searchHighlight = VideoCard.searchHighlight;
 const uploaderCategoryHtml = VideoCard.uploaderCategoryHtml;
-const thumbnailWithProgress = VideoCard.thumbnailWithProgress;
 const thumbIconHtml = VideoCard.thumbIconHtml;
 const watchProgressPercent = VideoCard.watchProgressPercent;
 const watchedLineHtml = VideoCard.watchedLineHtml;
@@ -2900,8 +2899,8 @@ function videoDurationDetails(video, duration = displayVideoDuration(video)) {
   ];
 }
 
-function videoDurationHtml(duration, className = 'video-duration') {
-  return duration ? `<span class="${className}">Duration ${escapeHtml(duration)}</span>` : '';
+function videoDurationHtml(duration) {
+  return duration ? `<span class="video-duration">Duration ${escapeHtml(duration)}</span>` : '';
 }
 
 function cardTimestampLabel(value) {
@@ -2934,6 +2933,16 @@ function videoWatchTerms(video) {
 function latestWatchDateLabel(video, terms = videoWatchTerms(video)) {
   const watchedAt = latestWatchedAtLabel(video);
   return watchedAt ? `Last ${terms.action.toLowerCase()} ${watchedAt}` : '';
+}
+
+function playbackRowsHtml(video, dateLabel = latestWatchDateLabel(video)) {
+  const watch = watchedLineHtml(video, videoWatchTerms(video), dateLabel);
+  const listenTerms = {action: 'Listened', noun: 'play', plural: 'plays'};
+  const listens = (video.track_activity || []).map(activity => {
+    const summary = {latest_watch_at: activity.latest_at, watch_count: activity.count};
+    return watchedLineHtml(summary, listenTerms, latestWatchDateLabel(summary, listenTerms));
+  });
+  return watch + listens.join('');
 }
 
 function playlistAddedDateHtml(video) {
@@ -5234,6 +5243,7 @@ function browserPluginHost(pluginId) {
       createSearchVideoCard: searchVideoCardFor,
       createVideoCard: videoCardFor,
       createVideoDetailCard: (video, options) => videoDetailCardFor(video, {}, options),
+      watchedLineHtml,
       escapeHtml,
       localChannelHref,
       localCollectionItemHref: itemId => localCollectionItemHref(pluginId, itemId),
@@ -6427,78 +6437,56 @@ async function renderBrowserPluginClipPanels(clip) {
 }
 
 function videoDetailCardFor(video, focus = {}, options = {}) {
-  const article = document.createElement('article');
-  article.className = 'card video-detail';
   const titleText = displayVideoTitle(video);
   const watchUrl = options.externalUrl ?? youtubeWatchUrl(video, false);
-  const terms = videoWatchTerms(video);
   const channelName = displayVideoChannel(video);
   const channelUrl = displayVideoChannelLocalUrl(video);
   const artwork = String(video.provider_thumbnail_url || '');
-  const remoteArtwork = options.externalUrl && artwork.startsWith('https://') ? artwork : '';
-  const thumbnail = video.metadata_thumbnail_path || remoteArtwork
-    ? thumbnailWithProgress(video.metadata_thumbnail_path, video, remoteArtwork)
-    : document.createElement('div');
-  const annotation = annotationCardOptions(video);
-  const body = document.createElement('div');
-  body.className = 'body';
-  body.innerHTML = `
-    <div class="detail-layout">
-      <div class="detail-thumb"></div>
-      <div>
-        ${channelName ? `<div class="details video-card-channel">${creatorHtml(video.metadata_channel_thumbnail_path, channelName, channelUrl)}</div>` : ''}
-        ${VideoCard.titleRowHtml({
-          title: titleText, videoId: video.video_id, titleHref: watchUrl,
-          titleClass: 'video-title playlist-title', titleTarget: '_blank',
-          externalUrl: watchUrl, externalLabel: options.externalLabel, externalIconHtml: externalLinkSvg(),
-          showExternalLinkWithTitle: true,
-        })}
-        ${VideoCard.availabilityRowHtml(videoDecoratorOptions(video))}
-        ${movieMetadataHtml(video)}
-        ${contentWarningHtml(video)}
-        ${badgeRowsHtml([
-          { label: video.virtual_video ? 'Not in library' : '' },
-          { label: wasRemovedByMeFromPlaylist(video) ? 'Removed' : '' },
-          { label: matchTypeLabel(video), title: video.match_note },
-        ])}
-        ${detailRowHtml(videoDurationDetails(video), 'details video-duration-details')}
-        ${detailRowHtml([
-          video.album ? `<span>${escapeHtml(video.album)}</span>` : '',
-          archivarixLinkHtml(video),
-        ])}
-        ${archivarixStatusHtml(video)}
-        ${watchedLineHtml(video, terms, latestWatchDateLabel(video, terms) || video.played_label)}
-        ${watchSparklineHtml(video, true)}
-        ${reactionIconsHtml(video)}
-        ${uploaderCategoryHtml(video.uploader_category)}
-        <div class="entity-card-decoration-row">
-          <div class="entity-card-slot entity-card-secondary-metadata" data-entity-card-slot="secondaryMetadata"></div>
-          ${annotation.annotationMetaHtml || ''}
-        </div>
-        ${annotation.annotationNoteHtml || ''}
-        ${playlistSourceLinksHtml(video)}
-        ${video.metadata_description ? `<div class="description">${escapeHtml(video.metadata_description)}</div>` : (options.externalUrl ? '' : '<div class="empty">No description captured for this video.</div>')}
-      </div>
-    </div>
-  `;
-  body.querySelector('.detail-thumb')?.append(thumbnail);
+  const article = videoCardFor({
+    ...annotationCardOptions(video),
+    ...videoDecoratorOptions(video),
+    detail: true,
+    className: 'video-detail',
+    resultKind: video.provider_label || 'Video',
+    channelHtml: creatorHtml(video.metadata_channel_thumbnail_path, channelName, channelUrl),
+    thumbnailPath: video.metadata_thumbnail_path,
+    thumbnailUrl: options.externalUrl ? artwork : '',
+    progressVideo: video,
+    title: titleText, videoId: video.video_id, titleHref: watchUrl,
+    titleClass: 'video-title playlist-title', titleTarget: '_blank',
+    externalUrl: watchUrl, externalLabel: options.externalLabel, showExternalLinkWithTitle: true,
+    movieMetadataHtml: movieMetadataHtml(video),
+    contentWarningHtml: contentWarningHtml(video),
+    badges: [
+      { label: video.virtual_video ? 'Not in library' : '' },
+      { label: wasRemovedByMeFromPlaylist(video) ? 'Removed' : '' },
+      { label: matchTypeLabel(video), title: video.match_note },
+    ],
+    durationDetails: videoDurationDetails(video),
+    identifiers: [video.album ? `<span>${escapeHtml(video.album)}</span>` : '', archivarixLinkHtml(video)],
+    recoveryHtml: archivarixStatusHtml(video),
+    watchedHtml: playbackRowsHtml(video, latestWatchDateLabel(video) || video.played_label),
+    sparklineHtml: watchSparklineHtml(video, true),
+    reactionHtml: reactionIconsHtml(video),
+    uploaderCategory: video.uploader_category,
+    playlistSourcesHtml: playlistSourceLinksHtml(video),
+    description: video.metadata_description,
+    emptyDescriptionHtml: options.externalUrl ? '' : '<div class="empty">No description captured for this video.</div>',
+  });
   for (const [field, selector] of Object.entries({
     titles: '.title-row .playlist-title,.title-row .video-title', descriptions: '.description',
     notes: '.entity-note-text', tags: '.annotation-tag',
   })) {
     if (!focus.fields?.includes(field) || !focus.query) continue;
-    for (const node of body.querySelectorAll(selector)) {
+    for (const node of article.querySelectorAll(selector)) {
       node.innerHTML = field === 'notes' && video.matchedNote
         ? searchHighlight.snippetHtml(video.matchedNote) : searchHighlight.textHtml(node.textContent, focus.query);
     }
   }
-  article.append(body);
   return article;
 }
 
 function channelDetailCardFor(channel) {
-  const article = document.createElement('article');
-  article.className = 'card channel-detail';
   const youtubeUrl = channel.url || (channel.channel_id ? `https://www.youtube.com/channel/${encodeURIComponent(channel.channel_id)}` : '');
   const archivarixUrl = channel.channel_id ? `https://tube.archivarix.net/?q=${encodeURIComponent(channel.channel_id)}` : '';
   const status = String(channel.status || '').toLowerCase();
@@ -6507,46 +6495,37 @@ function channelDetailCardFor(channel) {
   const titleNode = youtubeUrl
     ? `<a class="video-title playlist-title" href="${escapeHtml(youtubeUrl)}" target="_blank" rel="noreferrer">${escapeHtml(titleText)}</a>`
     : `<span class="video-title">${escapeHtml(titleText)}</span>`;
-  const avatar = channel.thumbnail_path
-    ? `<img class="channel-avatar-large" src="/${escapeHtml(channel.thumbnail_path)}" alt="">`
-    : '<div class="channel-avatar-large"></div>';
-  const annotation = annotationCardOptions(channel);
-  const body = document.createElement('div');
-  body.className = 'body';
-  body.innerHTML = `
-    <div class="detail-layout">
-      <div>${avatar}</div>
-      <div>
-        <div class="title-row">
-          ${VideoCard.entityTitleGroupHtml(titleNode, 'channel', channel.channel_id)}
-          <div class="channel-external-links">
+  const media = document.createElement(channel.thumbnail_path ? 'img' : 'div');
+  media.className = 'channel-avatar-large';
+  if (channel.thumbnail_path) {
+    media.src = `/${channel.thumbnail_path}`;
+    media.alt = '';
+  }
+  return CollectionCard.create({
+    ...annotationCardOptions(channel),
+    className: 'channel-detail',
+    detail: true,
+    media,
+    resultKind: 'Channel',
+    entityKind: 'channel', entityId: channel.channel_id, titleHtml: titleNode,
+    actionsHtml: `<div class="channel-external-links">
             ${youtubeUrl ? `<a class="playlist-link" href="${escapeHtml(youtubeUrl)}" target="_blank" rel="noreferrer">YouTube</a><a class="external-link" href="${escapeHtml(youtubeUrl)}" target="_blank" rel="noreferrer" title="Open on YouTube" aria-label="Open ${escapeHtml(titleText)} on YouTube">${externalLinkSvg()}</a>` : ''}
             ${archivarixUrl ? `<a class="playlist-link" href="${escapeHtml(archivarixUrl)}" target="_blank" rel="noreferrer">Archivarix</a><a class="external-link" href="${escapeHtml(archivarixUrl)}" target="_blank" rel="noreferrer" title="Open on Archivarix" aria-label="Open ${escapeHtml(titleText)} on Archivarix">${externalLinkSvg()}</a>` : ''}
-          </div>
-          <span class="entity-card-slot entity-card-actions" data-entity-card-slot="actions"></span>
-        </div>
-        <div class="details">
+          </div>`,
+    decoratorHtml: `
           <span>${subscribedLabel}</span>
           ${channelNotificationHtml(channel)}
           ${status ? `<span class="badge">${escapeHtml(status)}</span>` : ''}
           ${channel.archivarix_channel_id ? `<span>Archivarix ${escapeHtml(channel.archivarix_channel_id)}</span>` : ''}
-          <span class="entity-card-slot entity-card-primary-metadata" data-entity-card-slot="primaryMetadata"></span>
-        </div>
+    `,
+    bodyHtml: `
         ${channelDatesHtml(channel)}
         ${channel.status_reason ? `<div class="status">${escapeHtml(channel.status_reason)}</div>` : ''}
         ${channel.aliases ? `<div class="details"><span>${escapeHtml(channel.aliases)}</span></div>` : ''}
         ${featuredChannelsHtml(channel)}
-        <div class="entity-card-decoration-row">
-          <div class="entity-card-slot entity-card-secondary-metadata" data-entity-card-slot="secondaryMetadata"></div>
-          ${annotation.annotationMetaHtml || ''}
-        </div>
-        ${annotation.annotationNoteHtml || ''}
-        ${channel.description ? `<div class="description">${escapeHtml(channel.description)}</div>` : '<div class="empty">No channel description captured.</div>'}
-      </div>
-    </div>
-  `;
-  article.append(body);
-  return article;
+    `,
+    descriptionHtml: channel.description ? `<div class="description">${escapeHtml(channel.description)}</div>` : '<div class="empty">No channel description captured.</div>',
+  });
 }
 
 function featuredChannelsHtml(channel) {
@@ -6986,6 +6965,9 @@ async function renderCurrentView() {
       if (panel && extension?.revealMatch) {
         try {
           const args = new URLSearchParams({panel: focus.panel, q: focus.query});
+          const filterKey = `plugin_filters_${focus.panel}`;
+          const filters = new URLSearchParams(window.location.search).get(filterKey);
+          if (filters) args.set(filterKey, filters);
           const {lines} = await fetchViewData(`/api/videos/${encodeURIComponent(videoId)}/match-lines?${args}`);
           if (generation !== renderGeneration) return;
           const row = await extension.revealMatch(panel, {...focus, lines}, browserPluginHost(focus.panel));
@@ -7609,7 +7591,7 @@ function cardFor(playlist, options = {}) {
   const owner = playlistOwnerHtml(playlist);
   return CollectionCard.create({
     ...annotationCardOptions(playlist),
-    resultKind: options.resultKind,
+    resultKind: options.resultKind || 'Playlist',
     thumbnailPath: playlist.thumbnail_path,
     thumbnailHref: localHref,
     placeholderThumbnail: true,
@@ -7618,15 +7600,13 @@ function cardFor(playlist, options = {}) {
     entityId: playlist.playlist_id,
     titleHtml: `<a class="playlist-title" href="${localHref}">${escapeHtml(playlist.title)}</a>`,
     actionsHtml: `<a class="external-link" href="${escapeHtml(playlist.url)}" target="_blank" rel="noreferrer" title="Open on YouTube" aria-label="Open ${escapeHtml(playlist.title)} on YouTube">${externalLinkSvg()}</a>`,
-    bodyHtml: `
-    <div class="details">
+    decoratorHtml: `
       ${playlistVisibilityLabelHtml(playlist)}
       ${playlistCount ? `<span>${escapeHtml(playlistCount)}</span>` : ''}
       ${playlist.unavailable_count ? `<span class="badge">${playlist.unavailable_count} unavailable</span>` : ''}
       ${playlistStatusLabelHtml(playlist)}
-    </div>
-    ${detailRowHtml([playlistCreatedHtml(playlist)])}
     `,
+    bodyHtml: detailRowHtml([playlistCreatedHtml(playlist)]),
     lastUpdatedHtml: `${playlistLastUpdatedHtml(playlist)}${playlistYoutubeLastUpdatedHtml(playlist)}`,
   });
 }
@@ -7749,7 +7729,6 @@ function playlistVideoCardFor(video, options = {}) {
   const providerDetail = providerHref ? browserPlugins.get(providerId)?.collection?.itemDetail : null;
   const channelName = displayVideoChannel(video);
   const channelUrl = displayVideoChannelLocalUrl(video);
-  const duration = displayVideoDuration(video);
   const terms = videoWatchTerms(video);
   const watchDate = options.watchDateLabel ?? (
     options.watchDateHtml || options.latestWatchDateHtml !== undefined ? '' : latestWatchDateLabel(video, terms)
@@ -7762,8 +7741,9 @@ function playlistVideoCardFor(video, options = {}) {
     thumbnailPlaceholder: options.thumbnailPlaceholder,
     thumbnailHref: options.thumbnailHref,
     content: options.content,
+    searchMatches: options.searchMatches,
     progressVideo: video,
-    resultKind: options.resultKind,
+    resultKind: options.resultKind || video.history_provider?.label || 'Video',
     position: options.showPosition ? video.position : '',
     title: displayVideoTitle(video),
     videoId: video.video_id,
@@ -7782,7 +7762,7 @@ function playlistVideoCardFor(video, options = {}) {
     details: [
       ...(options.details || []),
     ],
-    durationDetails: videoDurationDetails(video, duration),
+    durationDetails: videoDurationDetails(video),
     identifiers: [archivarixLinkHtml(video)],
     recoveryHtml: archivarixStatusHtml(video),
     channelHtml: creatorHtml(video.metadata_channel_thumbnail_path, channelName, channelUrl),
@@ -7794,8 +7774,7 @@ function playlistVideoCardFor(video, options = {}) {
     ...videoDecoratorOptions(video),
     movieMetadataHtml: movieMetadataHtml(video),
     contentWarningHtml: contentWarningHtml(video),
-    compactAvailabilityHtml: videoDurationHtml(duration, 'compact-video-duration'),
-    watchedHtml: options.watchedHtml === undefined ? watchedLineHtml(video, terms, watchDate) : options.watchedHtml,
+    watchedHtml: options.watchedHtml === undefined ? playbackRowsHtml(video, watchDate) : options.watchedHtml,
     sparklineHtml: watchSparklineHtml(video),
     reactionHtml: reactionIconsHtml(video),
     uploaderCategory: video.uploader_category,
@@ -7914,15 +7893,22 @@ function clipCardFor(clip, options = {}) {
     entityId: clip.clip_id,
     titleHtml: `<a class="playlist-title" href="${localHref}">${options.titleHtml === undefined ? escapeHtml(titleText) : options.titleHtml}</a>`,
     actionsHtml: `<a class="external-link" href="${escapeHtml(clipUrl)}" target="_blank" rel="noreferrer" title="Open clip on YouTube" aria-label="Open ${escapeHtml(titleText)} on YouTube">${externalLinkSvg()}</a>`,
+    decoratorHtml: availabilityHtml,
+    playable: {
+      durationDetails: [
+        clippedAt ? `<span class="video-published">Clipped ${escapeHtml(clippedAt)}</span>` : '',
+        videoDurationHtml(clipDurationLabel(clip)),
+      ],
+      watchedHtml: watchedLineHtml(
+        {watch_count: clip.source_watch_count},
+        {action: 'Source video watched', noun: 'watch', plural: 'watches'},
+        clip.source_last_watched_at ? `Source video last watched ${cardTimestampLabel(clip.source_last_watched_at)}` : '',
+      ),
+    },
     bodyHtml: `
       ${badgeRowsHtml(Array.isArray(clip.plugin_badges) ? clip.plugin_badges : [])}
       <div class="details">
-        ${clipDurationLabel(clip) ? `<span>${escapeHtml(clipDurationLabel(clip))}</span>` : ''}
-        ${availabilityHtml}
-      </div>
-      <div class="details">
         ${clipViewsLabel(clip) ? `<span>${escapeHtml(clipViewsLabel(clip))}</span>` : ''}
-        ${clippedAt ? `<span>${escapeHtml(clippedAt)}</span>` : ''}
       </div>
       ${reactionIconsHtml(clip)}
       ${uploaderCategoryHtml(clip.uploader_category)}
@@ -7953,12 +7939,31 @@ function historyRowCardFor(video, { layout = 'detailed' } = {}) {
 
 const videoMatchRenderers = new WeakMap();
 
-function groupedVideoCard(result, query, fields, layout, {showVideoMetadata = false} = {}) {
-  const video = result.item;
+function groupedVideoCard(result, query, fields, layout) {
+  const standaloneTrack = result.kind === 'plugin';
+  const item = result.item;
+  const trackUrl = standaloneTrack ? localCollectionItemHref(result.pluginId, item.video_id) : '';
+  const track = result.trackSummary;
+  const video = standaloneTrack ? {
+    ...(result.video || {}),
+    video_id: item.video_id,
+    ...track,
+    metadata_title: result.video?.metadata_title || track.title,
+    latest_watch_at: track.latest_at,
+    watch_count: track.count,
+    watch_progress_percent: 0,
+    watch_resume_seconds: 0,
+    provider_action: track.provider_action || 'Listened',
+    provider_label: track.provider_label || browserSearchPlugin(result.pluginId)?.search?.label,
+  } : item;
   const base = localVideoHref(video.video_id);
   function href(panel, hit, first) {
     const params = new URLSearchParams({match: query, fields: fields.join(',')});
-    if (panel) params.set('panel', panel);
+    if (panel) {
+      params.set('panel', panel);
+      const provider = browserSearchPlugin(panel);
+      if (provider) appendPluginSearchFilterParams(params, provider, true);
+    }
     if (hit) params.set('hit', hit);
     if (first) params.set('first', first);
     return appendUrlParams(base, params);
@@ -7975,6 +7980,7 @@ function groupedVideoCard(result, query, fields, layout, {showVideoMetadata = fa
     if (rows.length) groups.push({key, label, rows});
   }
   for (const [id, lines] of Object.entries(result.channelMatches || {})) {
+    if (!lines.length) continue;
     const plugin = browserSearchPlugin(id);
     const rows = lines.map(line => {
       const seconds = Math.floor(Number(line.offsetMs) / 1000);
@@ -8015,10 +8021,10 @@ function groupedVideoCard(result, query, fields, layout, {showVideoMetadata = fa
   }
   videoMatchRenderers.set(content, renderLines);
   renderLines(layout);
-  const url = href();
-  const card = searchVideoCardFor(video, {
-    content: showVideoMetadata ? undefined : content,
-    resultKind: !showVideoMetadata || result.channelMatches ? 'Video' : undefined,
+  const url = trackUrl || href();
+  return searchVideoCardFor(video, {
+    resultKind: standaloneTrack ? video.provider_label : undefined,
+    searchMatches: groups.length ? content : undefined,
     localUrl: url,
     thumbnailHref: url,
     thumbnailPlaceholder: true,
@@ -8026,17 +8032,12 @@ function groupedVideoCard(result, query, fields, layout, {showVideoMetadata = fa
     description: groups.some(group => group.key === 'descriptions') ? '' : undefined,
     hideNotePreview: groups.some(group => group.key === 'notes'),
   });
-  if (showVideoMetadata && groups.length) {
-    const anchor = card.querySelector('[data-search-result-native-summary]')
-      || card.querySelector('[data-search-result-slot="summaries"]');
-    anchor.after(content);
-  }
-  return card;
 }
 
 function searchResultCardFor(result, options = {}) {
-  if (result.kind === 'video' && result.item.video_id && options.query && options.groupMatches) {
-    const card = groupedVideoCard(result, options.query, options.searchFields || [], options.layout, {showVideoMetadata: true});
+  if (result.item?.video_id && options.query && options.groupMatches && !result.error
+      && (result.kind === 'video' || result.channelMatches)) {
+    const card = groupedVideoCard(result, options.query, options.searchFields || [], options.layout);
     return SearchResultPresentations.apply(card, options.presentation);
   }
   if (result.kind === 'plugin') {
@@ -8050,11 +8051,17 @@ function searchResultCardFor(result, options = {}) {
       return card;
     }
     const plugin = browserSearchPlugin(result.pluginId);
-    if (result.video && plugin?.search?.renderContent) {
+    if (result.item.video_id && plugin?.search?.renderContent) {
       const content = plugin.search.renderContent(result.item, browserPluginHost(result.pluginId));
-      const card = searchVideoCardFor(result.video, {
-        resultKind: plugin.search.resultKind || plugin.search.label, content,
-        thumbnailHref: localVideoHref(result.video.video_id), thumbnailPlaceholder: true,
+      const video = result.video || {
+        video_id: result.item.video_id,
+        metadata_title: result.item.title || result.item.video_id,
+        metadata_channel: result.item.channelName,
+        metadata_channel_thumbnail_path: result.item.channelThumbnailPath,
+      };
+      const card = searchVideoCardFor(video, {
+        resultKind: plugin.search.resultKind || plugin.search.label, content, description: '',
+        thumbnailHref: localVideoHref(video.video_id), thumbnailPlaceholder: true,
       });
       if (plugin.search.cardClass) card.classList.add(plugin.search.cardClass);
       return card;
@@ -8115,19 +8122,20 @@ function channelCardFor(channel, options = {}) {
   return CollectionCard.create({
     ...annotationCardOptions(channel),
     className: 'channel-card',
-    resultKind: options.resultKind,
+    resultKind: options.resultKind || 'Channel',
     thumbnailPath: channel.thumbnail_path,
+    placeholderThumbnail: true,
     entityKind: 'channel',
     entityId: channel.channel_id,
     titleHtml: `<span class="playlist-title">${titleHtml || escapeHtml(titleText)}</span>`,
     actionsHtml: youtubeUrl ? `<a class="external-link" href="${escapeHtml(youtubeUrl)}" target="_blank" rel="noreferrer" title="Open on YouTube" aria-label="Open ${escapeHtml(titleText)} on YouTube">${externalLinkSvg()}</a>` : '',
-    bodyHtml: `
-    <div class="details">
+    decoratorHtml: `
       <span>${subscribedLabel}</span>
       ${channelNotificationHtml(channel)}
       ${status ? `<span class="badge">${escapeHtml(status)}</span>` : ''}
       ${channel.archivarix_channel_id ? `<span class="channel-archivarix-id">Archivarix ${escapeHtml(channel.archivarix_channel_id)}</span>` : ''}
-    </div>
+    `,
+    bodyHtml: `
     ${channelDatesHtml(channel)}
     ${channel.status_reason ? `<div class="status">${escapeHtml(channel.status_reason)}</div>` : ''}
     ${channel.aliases ? `<div class="details"><span>${escapeHtml(channel.aliases)}</span></div>` : ''}

@@ -265,7 +265,7 @@ test('video cards and details render server availability separately from Archiva
     namedFunctionSource(indexSource, 'videoDecoratorOptions'),
     /availabilityHtml: videoAvailabilityHtml\(video\)/,
   );
-  assert.match(namedFunctionSource(indexSource, 'videoDetailCardFor'), /availabilityRowHtml\(videoDecoratorOptions\(video\)\)[\s\S]*archivarixStatusHtml\(video\)/);
+  assert.match(namedFunctionSource(indexSource, 'videoDetailCardFor'), /\.\.\.videoDecoratorOptions\(video\)[\s\S]*archivarixStatusHtml\(video\)/);
   assert.match(namedFunctionSource(indexSource, 'playlistVideoCardFor'), /archivarixStatusHtml\(video\)[\s\S]*\.\.\.videoDecoratorOptions\(video\)/);
 });
 
@@ -330,7 +330,7 @@ test('playlist cards render observed and temporary YouTube update dates', () => 
   assert.equal(context.playlistYoutubeLastUpdatedHtml({}), '');
 
   assert.doesNotMatch(source('video-card.js'), /lastUpdatedHtml/);
-  assert.match(source('collection-card.js'), /primaryMetadata[\s\S]{0,100}lastUpdatedHtml/);
+  assert.match(source('collection-card.js'), /metadataHtml:[^\n]*lastUpdatedHtml/);
   assert.match(
     namedFunctionSource(indexSource, 'cardFor'),
     /lastUpdatedHtml: `\$\{playlistLastUpdatedHtml\(playlist\)\}\$\{playlistYoutubeLastUpdatedHtml\(playlist\)\}`/,
@@ -385,7 +385,7 @@ test('only scoped playlist cards opt into the added date line in grid and detail
   assert.doesNotMatch(namedFunctionSource(indexSource, 'videoDetailCardFor'), /playlistAddedDateHtml/);
   assert.doesNotMatch(namedFunctionSource(indexSource, 'searchVideoCardFor'), /showAddedDate: true/);
   assert.doesNotMatch(namedFunctionSource(indexSource, 'historyRowCardFor'), /showAddedDate: true/);
-  assert.match(source('video-card.js'), /\$\{options\.watchedHtml \|\| ''\}\s*\$\{options\.addedDateHtml \|\| ''\}/);
+  assert.match(source('video-card.js'), /\$\{playableRowsHtml\(options\)\}\s*\$\{options\.addedDateHtml \|\| ''\}/);
   assert.match(source('index.html'), /\.search-grid\.layout-compact \.playlist-added-date-line,/);
 });
 
@@ -743,14 +743,15 @@ test('playlist cards show visibility before counts and pluralize video counts', 
 test('native card IDs share a title-adjacent copy control and detailed-only layout', () => {
   const indexSource = source('index.js');
   const indexHtml = source('index.html');
-  const video = videoCardHelpers();
+  const document = {createElement: () => ({children: [], append(child) { this.children.push(child); }})};
+  const video = videoCardHelpers({document});
   assert.match(
     video.titleRowHtml({title: 'Example title', localUrl: '/videos/example123', videoId: 'example123'}),
     /<a class="playlist-title" href="\/videos\/example123">Example title<\/a> <button type="button" class="entity-card-id" data-copy-entity-id="example123"[^>]*>example123<\/button>/,
   );
   const context = {
     window: { YTLibraryVideoCard: video },
-    document: { createElement: () => ({ children: [], append(child) { this.children.push(child); } }) },
+    document,
   };
   vm.runInNewContext(source('collection-card.js'), context);
   for (const [kind, functionName] of [['playlist', 'cardFor'], ['channel', 'channelCardFor'], ['clip', 'clipCardFor']]) {
@@ -772,6 +773,50 @@ test('native card IDs share a title-adjacent copy control and detailed-only layo
   );
 });
 
+test('the same card slot and exact detail links serve any playable match provider', () => {
+  const indexSource = source('index.js');
+  const nodes = tag => ({
+    tag, dataset: {}, children: [],
+    append(...nodes) { this.children.push(...nodes); },
+    replaceChildren(...nodes) { this.children = nodes; },
+    setAttribute(name, value) { this[name] = value; },
+  });
+  const helpers = videoCardHelpers();
+  const videoMatchRenderers = new WeakMap();
+  const context = {
+    URLSearchParams, videoMatchRenderers, document: {createElement: nodes},
+    escapeHtml: helpers.escapeHtml, searchHighlight: helpers.searchHighlight,
+    localVideoHref: id => `/videos/${id}`, localCollectionItemHref: (id, item) => `/${id}/${item}`,
+    appendUrlParams: (base, params) => `${base}?${params}`,
+    appendPluginSearchFilterParams: () => {},
+    browserSearchPlugin: id => ({search: {label: id}}),
+    searchVideoCardFor: (video, options) => ({video, ...options}),
+  };
+  vm.runInNewContext(namedFunctionSource(indexSource, 'groupedVideoCard'), context);
+  const rows = name => [1, 2, 3, 4].map(n => ({target: `${name}/${n}`, snippet: '<mark>needle</mark>'}));
+  const hits = {existing: rows('a'), test_provider: rows('b')};
+  for (const result of [
+    {kind: 'video', item: {video_id: 'abcdefghijk'}, channelMatches: hits},
+    {kind: 'plugin', pluginId: 'music', item: {video_id: 'ABCDEFGHIJK'},
+      trackSummary: {title: 'A track', count: 2}, channelMatches: hits},
+  ]) {
+    const card = context.groupedVideoCard(result, 'needle', [], 'compact');
+    const slot = card.searchMatches;
+    assert.deepEqual(Array.from(slot.children, group => group.children.length), [3, 3]);
+    const render = videoMatchRenderers.get(slot);
+    render('grid');
+    assert.deepEqual(Array.from(slot.children, group => group.children.length), [5, 5]);
+    render('detailed');
+    assert.deepEqual(Array.from(slot.children, group => group.children.length), [5, 5]);
+    for (const [index, provider] of ['existing', 'test_provider'].entries()) {
+      const href = new URL(slot.children[index].children[4].href, 'http://test');
+      assert.equal(href.pathname, `/videos/${result.item.video_id}`);
+      assert.equal(href.searchParams.get('panel'), provider);
+      assert.equal(href.searchParams.get('hit'), hits[provider][3].target);
+    }
+  }
+});
+
 test('content warnings render only on detailed video cards', () => {
   const indexSource = source('index.js');
   const indexHtml = source('index.html');
@@ -781,7 +826,7 @@ test('content warnings render only on detailed video cards', () => {
     /function contentWarningHtml\(video\)[\s\S]*?<strong>Content warning<\/strong>/,
   );
   assert.match(indexSource, /contentWarningHtml: contentWarningHtml\(video\)/);
-  assert.match(indexSource, /\$\{contentWarningHtml\(video\)\}/);
+  assert.match(namedFunctionSource(indexSource, 'videoDetailCardFor'), /contentWarningHtml: contentWarningHtml\(video\)/);
   assert.match(
     indexHtml,
     /\.search-grid:not\(\.layout-detailed\) \.content-warning \{ display: none; \}/,
@@ -809,14 +854,16 @@ test('compact channel cards retain only a right-aligned YouTube link', () => {
 
 test('channel detail titles link to YouTube with the video title treatment', () => {
   const indexSource = source('index.js');
-  const context = {
-    escapeHtml: videoCardHelpers().escapeHtml,
-    VideoCard: videoCardHelpers(),
-    document: {
-      createElement() {
-        return { children: [], append(child) { this.children.push(child); } };
-      },
+  const document = {
+    createElement() {
+      return {children: [], append(...children) { this.children.push(...children); }};
     },
+  };
+  const video = videoCardHelpers({document});
+  const context = {
+    window: {YTLibraryVideoCard: video},
+    escapeHtml: video.escapeHtml,
+    document,
     isSubscribedChannel: () => false,
     annotationCardOptions: () => ({}),
     externalLinkSvg: () => '',
@@ -824,8 +871,10 @@ test('channel detail titles link to YouTube with the video title treatment', () 
     channelDatesHtml: () => '',
     featuredChannelsHtml: () => '',
   };
+  vm.runInNewContext(source('collection-card.js'), context);
+  context.CollectionCard = context.window.YTLibraryCollectionCard;
   vm.runInNewContext(namedFunctionSource(indexSource, 'channelDetailCardFor'), context);
-  const htmlFor = channel => context.channelDetailCardFor(channel).children[0].innerHTML;
+  const htmlFor = channel => context.channelDetailCardFor(channel).children[0].children[0].children[1].innerHTML;
   const suppliedUrl = htmlFor({
     channel_id: 'UCexample', title: 'Music & <More>', url: 'https://www.youtube.com/@example',
   });
@@ -1662,11 +1711,11 @@ test('video cards decorate Shorts, Live, and Movies while filters also decorate 
   assert.match(typeDecoratorSource, /return '';/);
   assert.match(
     videoCardSource,
-    /\$\{options\.typeDecoratorHtml \|\| ''\}[\s\S]{0,220}data-entity-card-slot="primaryMetadata"/,
+    /function availabilityRowHtml[\s\S]{0,180}options\.typeDecoratorHtml/,
   );
   assert.match(
     namedFunctionSource(indexSource, 'videoDetailCardFor'),
-    /availabilityRowHtml\(videoDecoratorOptions\(video\)\)/,
+    /\.\.\.videoDecoratorOptions\(video\)/,
   );
   assert.match(
     namedFunctionSource(indexSource, 'videoDecoratorOptions'),
@@ -1711,7 +1760,7 @@ test('video cards render observed feature metadata outside compact layouts', () 
   assert.match(featureSource, /dynamicRange === 'hdr'/);
   assert.match(featureSource, /includes\('creative commons'\)/);
   assert.match(featureSource, /Location:/);
-  assert.match(videoCardSource, /class="video-availability-row"[^`]+\$\{options\.featureMetadataHtml \|\| ''\}/);
+  assert.match(videoCardSource, /decoratorClass: 'video-availability-row',[\s\S]{0,150}primaryTailHtml: options\.featureMetadataHtml/);
   assert.match(indexHtml, /\.search-grid\.layout-compact \.video-feature-metadata,/);
   assert.match(
     indexHtml,
@@ -1752,7 +1801,7 @@ test('AI disclosure is a core video decorator and recursive search facet', () =>
   assert.match(decoratorSource, /Made with AI/);
   assert.match(indexHtml, /\.video-type-decorator, \.ai-disclosure-decorator, \.auto-dubbed-decorator \{[\s\S]{0,260}font-size: 13px;[\s\S]{0,100}font-weight: 400;/);
   assert.match(indexHtml, /\.ai-disclosure-decorator, \.auto-dubbed-decorator \{ color: var\(--muted\); \}/);
-  assert.match(videoCardSource, /options\.typeDecoratorHtml[\s\S]{0,100}options\.aiDisclosureDecoratorHtml[\s\S]{0,240}data-entity-card-slot="primaryMetadata"/);
+  assert.match(videoCardSource, /options\.typeDecoratorHtml[\s\S]{0,100}options\.aiDisclosureDecoratorHtml/);
   assert.match(
     namedFunctionSource(indexSource, 'videoDecoratorOptions'),
     /typeDecoratorHtml: videoTypeDecoratorHtml\(video\)[\s\S]{0,100}aiDisclosureDecoratorHtml\(video\)/,
@@ -2084,11 +2133,11 @@ test('video-card helpers escape markup and clamp watch progress', () => {
   assert.equal(helpers.watchedLineHtml({}, {}, 'Watched Nov 22'), '<div class="watched-line"><span class="watched-date">Watched Nov 22</span></div>');
   assert.match(
     source('video-card.js'),
-    /class="video-availability-row"[^`]+compactAvailabilityHtml/,
+    /detailRowHtml\(options.durationDetails, 'details video-duration-details'\)/,
   );
-  assert.match(
-    source('index.js'),
-    /videoDurationHtml\(duration, 'compact-video-duration'\)/,
+  assert.doesNotMatch(
+    source('index.html'),
+    /\.layout-compact \.video-duration-details/,
   );
 });
 

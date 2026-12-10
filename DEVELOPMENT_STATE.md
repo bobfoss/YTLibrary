@@ -134,8 +134,11 @@ facts, transient PIDs, or other runtime-only data here.
   Saved exact Music listens remain in History after cookie expiry. Feed-only
   observations without exact dates sort last and stay outside the daily heatmap.
 - Nonblank channel searches and omni-search group native and supported plugin
-  matches into one card per video before sorting and pagination. Excerpts load
-  for the page, and their links open the matching video detail panel in context.
+  matches before sorting and pagination. Videos and tracks share a YouTube ID
+  when they represent the same playable, and mixed activity shows separate
+  watch and listen lines. Clips keep distinct result identities. The shared
+  card renderer places excerpts after the description and opens the matching
+  video detail panel in context.
   Compact, grid and detailed cards show one, three and all hits per type.
   Omni-search also keeps independent entities and dedicated plugin views.
   Playlist detail search and blank channel browsing retain the scoped video model.
