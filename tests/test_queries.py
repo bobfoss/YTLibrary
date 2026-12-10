@@ -46,6 +46,19 @@ class NormalizedReadModelTests(unittest.TestCase):
             source="metadata",
         )
 
+    def test_omni_video_membership_probes_use_an_index_by_video_id(self) -> None:
+        for table in ("omni_video_included_filters", "omni_video_excluded_filters"):
+            with self.subTest(table=table):
+                queries._populate_omni_video_filter_table(
+                    self.conn, table, ({"shared", "first"}, {"shared", "second"}),
+                )
+                sql = f"SELECT filter_index FROM temp.{table} WHERE video_id = ?"
+                plan = self.conn.execute(f"EXPLAIN QUERY PLAN {sql}", ("shared",)).fetchall()
+                self.assertTrue(any("SEARCH" in row["detail"] and "(video_id=?)" in row["detail"] for row in plan))
+                self.assertEqual(
+                    {row["filter_index"] for row in self.conn.execute(sql, ("shared",))}, {0, 1},
+                )
+
     def test_video_summaries_batch_hydrates_known_ids_in_request_order(self) -> None:
         self.add_video("second123", "Second", "UC_second")
         self.add_video("first123", "First", "UC_first")

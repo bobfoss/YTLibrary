@@ -2457,7 +2457,7 @@ def _populate_omni_video_filter_table(
         CREATE TEMP TABLE {table_name}(
           filter_index INTEGER NOT NULL,
           video_id TEXT NOT NULL,
-          PRIMARY KEY(filter_index, video_id)
+          PRIMARY KEY(video_id, filter_index)
         ) WITHOUT ROWID
         """
     )
