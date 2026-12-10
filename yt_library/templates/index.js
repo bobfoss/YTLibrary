@@ -2937,12 +2937,29 @@ function latestWatchDateLabel(video, terms = videoWatchTerms(video)) {
 
 function playbackRowsHtml(video, dateLabel = latestWatchDateLabel(video)) {
   const watch = watchedLineHtml(video, videoWatchTerms(video), dateLabel);
+  if (!video.track_activity?.length) return watch;
+
   const listenTerms = {action: 'Listened', noun: 'play', plural: 'plays'};
-  const listens = (video.track_activity || []).map(activity => {
+  const rows = [{date: video.latest_watch_at, html: watch}];
+  for (const activity of video.track_activity) {
     const summary = {latest_watch_at: activity.latest_at, watch_count: activity.count};
-    return watchedLineHtml(summary, listenTerms, latestWatchDateLabel(summary, listenTerms));
+    rows.push({
+      date: activity.latest_at,
+      html: watchedLineHtml(summary, listenTerms, latestWatchDateLabel(summary, listenTerms)),
+    });
+  }
+  rows.sort(({date: left}, {date: right}) => {
+    const a = left || '';
+    const b = right || '';
+    if (!a || !b) return Number(Boolean(b)) - Number(Boolean(a));
+    if (a.length === 10 || b.length === 10) {
+      const {dateKey} = window.YTLibraryTime;
+      // Date-only evidence follows the same end-of-day convention as Search.
+      return dateKey(b).localeCompare(dateKey(a)) || Number(b.length === 10) - Number(a.length === 10);
+    }
+    return b.replace(/Z$/, '').localeCompare(a.replace(/Z$/, ''));
   });
-  return watch + listens.join('');
+  return rows.map(row => row.html).join('');
 }
 
 function playlistAddedDateHtml(video) {

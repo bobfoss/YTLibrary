@@ -2267,6 +2267,28 @@ test('Search and History share watch terminology without inferring Music from ca
   assert.match(namedFunctionSource(source('index.js'), 'playlistVideoCardFor'), /thumbnailUrl: video.provider_thumbnail_url/);
 });
 
+test('mixed playback lines show newer activity first and undated activity last', () => {
+  const context = {
+    window: {YTLibraryTime: timezoneHelpers('America/Los_Angeles')},
+    latestWatchedAtLabel: video => video.latest_watch_at || '',
+    watchedLineHtml: videoCardHelpers().watchedLineHtml,
+  };
+  const indexSource = source('index.js');
+  vm.runInNewContext(
+    ['videoWatchTerms', 'latestWatchDateLabel', 'playbackRowsHtml']
+      .map(name => namedFunctionSource(indexSource, name)).join('\n'),
+    context,
+  );
+  const labels = (watched, listened) => Array.from(context.playbackRowsHtml({
+    latest_watch_at: watched, watch_count: 2, track_activity: [{latest_at: listened, count: 1}],
+  }).matchAll(/2 watches|1 play/g), match => match[0]);
+  assert.deepEqual(labels('2026-11-04T14:35:00Z', '2026-11-25T21:19:44Z'), ['1 play', '2 watches']);
+  assert.deepEqual(labels('2026-11-25T21:19:44.000002Z', '2026-11-25T21:19:44.000001Z'), ['2 watches', '1 play']);
+  assert.deepEqual(labels('2026-11-25', '2026-11-26T01:00:00Z'), ['2 watches', '1 play']);
+  assert.deepEqual(labels('2026-11-25', '2026-11-26T10:00:00Z'), ['1 play', '2 watches']);
+  assert.deepEqual(labels('2026-11-25', ''), ['2 watches', '1 play']);
+});
+
 test('History labels provider listens and keeps undated feed groups explicit', () => {
   const indexSource = source('index.js');
   const context = {
