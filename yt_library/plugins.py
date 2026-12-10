@@ -2245,6 +2245,9 @@ class PluginManager:
             raise TypeError("Plugin search items must be mappings")
         return {key: dict(value) for key, value in payload.items()}
 
+    def supports_grouped_search_matches(self, plugin_id: str) -> bool:
+        return callable(getattr(self._search_instance(plugin_id), "channel_search_lines", None))
+
     def channel_search_lines(
         self, plugin_id: str, video_ids: list[str], query: str, *, filters: Mapping[str, bool] | None = None,
     ) -> dict[str, list[dict]]:

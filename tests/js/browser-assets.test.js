@@ -582,7 +582,7 @@ test('channel detail search stays scoped to channel-owned videos', () => {
   assert.match(indexSource, /function activeSidebarCategory\(\)[\s\S]{0,180}selected\.startsWith\('__channel__:'\)[\s\S]{0,80}return 'videos'/);
   assert.match(indexSource, /function browserSearchFieldAppliesToCurrentContext\(plugin\)[\s\S]{0,220}selected\.startsWith\('__channel__:'\)[\s\S]{0,60}'videos'/);
   assert.match(indexSource, /if \(selected\.startsWith\('__channel__:'\)\)[\s\S]{0,220}const nextActive = Boolean\(search\.value\.trim\(\)\)[\s\S]{0,140}activeSearchScope = 'videos'[\s\S]{0,140}if \(nextActive\) applySearchPresetState\(activeSearchScope\)[\s\S]{0,100}updateCurrentUrl\(true\)/);
-  assert.match(indexSource, /fetchChannelSearch\(channelId, query\);[\s\S]{0,2400}groupedChannelCard\(result, query/);
+  assert.match(indexSource, /fetchChannelSearch\(channelId, query\);[\s\S]{0,2400}groupedVideoCard\(result, query/);
 });
 
 test('video facets open and refresh an empty-query search on the current channel', () => {

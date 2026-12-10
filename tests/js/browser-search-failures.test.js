@@ -115,6 +115,7 @@ test('excluding videos with a plugin facet skips its text and card search', asyn
   assert.equal(requests[0].has('result_plugin'), false);
   state.present = true;
   await context.fetchOmniSearch('needle');
+  assert.equal(requests[1].get('group_video_matches'), '1');
   assert.equal(requests[1].get('video_search_plugin'), 'example');
   assert.equal(requests[1].get('result_plugin'), 'example');
 });

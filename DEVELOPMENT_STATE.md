@@ -133,10 +133,11 @@ facts, transient PIDs, or other runtime-only data here.
   timed listens using sorting anchors, without assigning times to date-only rows.
   Saved exact Music listens remain in History after cookie expiry. Feed-only
   observations without exact dates sort last and stay outside the daily heatmap.
-- Nonblank channel searches return one card per channel-owned video. Core
-  groups native and plugin matches before sorting and pagination, then loads
-  excerpts for the page. Excerpt links open the matching detail panel in
-  context. Compact, grid and detailed cards show one, three and all hits per type.
+- Nonblank channel searches and omni-search group native and supported plugin
+  matches into one card per video before sorting and pagination. Excerpts load
+  for the page, and their links open the matching video detail panel in context.
+  Compact, grid and detailed cards show one, three and all hits per type.
+  Omni-search also keeps independent entities and dedicated plugin views.
   Playlist detail search and blank channel browsing retain the scoped video model.
   An empty channel query still represents that channel's video universe,
   including its title, filters, and complete scoped counts.

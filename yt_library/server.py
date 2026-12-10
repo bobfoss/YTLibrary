@@ -305,13 +305,13 @@ def hydrate_plugin_search_cards(
     params: dict[str, list[str]] | None = None,
 ) -> None:
     grouped: dict[str, list[dict]] = {}
-    channel_videos: dict[str, dict[str, dict]] = {}
+    matched_videos: dict[str, dict[str, dict]] = {}
     for result in data.get("results", []):
         for plugin_id in result.get("channelMatches", {}):
-            channel_videos.setdefault(plugin_id, {})[result["item"]["video_id"]] = result["channelMatches"]
+            matched_videos.setdefault(plugin_id, {})[result["item"]["video_id"]] = result["channelMatches"]
         if result.get("kind") == "plugin":
             grouped.setdefault(result["pluginId"], []).append(result)
-    for plugin_id, videos in channel_videos.items():
+    for plugin_id, videos in matched_videos.items():
         try:
             lines = manager.channel_search_lines(
                 plugin_id, list(videos), query, **plugin_search_filter_kwargs(params or {}, plugin_id),
@@ -1815,6 +1815,14 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
                 video_ids=scoped_video_ids,
             )
             search_cards["errors"].extend(plugin_data["errors"])
+            grouped_match_plugins = None
+            if not video_channel_id and query.strip() and query_bool_param(params, "group_video_matches", default=False):
+                video_match_plugins = set(plugin_data["video_search_match_memberships"])
+                video_match_plugins.update(row["pluginId"] for row in search_cards["descriptors"] if not row.get("standalone"))
+                grouped_match_plugins = {
+                    plugin_id for plugin_id in video_match_plugins
+                    if self.plugin_manager.supports_grouped_search_matches(plugin_id)
+                }
             try:
                 limit = max(1, min(5000, int((params.get("limit") or ["100"])[0] or 100)))
             except ValueError:
@@ -1842,6 +1850,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
                     conn,
                     query,
                     plugin_result_descriptors=search_cards["descriptors"],
+                    grouped_match_plugins=grouped_match_plugins,
                     plugin_history_events=(
                         self.plugin_manager.history_occurrences()["events"] if not video_channel_id else None
                     ),

@@ -4814,7 +4814,7 @@ function applyCardLayout(context) {
   if (!layout) return;
   const historyLayout = context === 'history' || context === 'channel-history';
   grid.className = `grid search-grid${historyLayout ? ' history-list' : ''} layout-${layout}`;
-  for (const node of grid.querySelectorAll('.channel-match-lines')) channelMatchRenderers.get(node)?.(layout);
+  for (const node of grid.querySelectorAll('.video-match-lines')) videoMatchRenderers.get(node)?.(layout);
   if (context === 'search' && layout === 'detailed') VideoCard.layoutWatchTimelines(grid);
   if (!historyLayout) return;
   for (const card of grid.querySelectorAll('.history-card')) {
@@ -5445,6 +5445,7 @@ async function fetchOmniSearch(query, page = currentPage) {
   const uploaderCategoryCountsCache = omniUploaderCategoryCountsCache;
   const coreParams = new URLSearchParams({
     q: query,
+    group_video_matches: '1',
     search_fields: searchFieldsValue,
     kinds: kindsValue,
     playlist_group_key: searchPlaylistGroupKey,
@@ -7055,7 +7056,7 @@ async function renderCurrentView() {
       renderPager(pageInfo);
       applyCardLayout(layoutContext);
       const cards = searchResults.map(result => query
-        ? groupedChannelCard(result, query, payload.searchFields || [], cardLayoutFor(layoutContext))
+        ? groupedVideoCard(result, query, payload.searchFields || [], cardLayoutFor(layoutContext))
         : searchResultCardFor(result));
       const decoration = decorateEntityCardBatch(
         [
@@ -7370,6 +7371,8 @@ async function renderCurrentView() {
     const cards = rows.map(result => searchResultCardFor(result, {
       query,
       searchFields: payload.searchFields,
+      groupMatches: !collection,
+      layout: cardLayoutFor('search'),
       presentation: resultPresentations.get(result),
     }));
     if (!collection && payload.watchTimelineRange) {
@@ -7715,6 +7718,7 @@ function playlistVideoCardFor(video, options = {}) {
   );
   return videoCardFor({
     ...annotationCardOptions(video),
+    ...(options.hideNotePreview ? { annotationNoteHtml: '' } : {}),
     thumbnailPath: video.metadata_thumbnail_path,
     thumbnailUrl: video.provider_thumbnail_url,
     thumbnailPlaceholder: options.thumbnailPlaceholder,
@@ -7908,9 +7912,9 @@ function historyRowCardFor(video, { layout = 'detailed' } = {}) {
   return article;
 }
 
-const channelMatchRenderers = new WeakMap();
+const videoMatchRenderers = new WeakMap();
 
-function groupedChannelCard(result, query, fields, layout) {
+function groupedVideoCard(result, query, fields, layout, {showVideoMetadata = false} = {}) {
   const video = result.item;
   const base = localVideoHref(video.video_id);
   function href(panel, hit, first) {
@@ -7942,7 +7946,7 @@ function groupedChannelCard(result, query, fields, layout) {
     groups.push({key: id, label: plugin?.search?.label || id, href: href(id, '', lines[0]?.target), rows});
   }
   const content = document.createElement('div');
-  content.className = 'channel-match-lines';
+  content.className = 'video-match-lines';
   function renderLines(mode) {
     const limit = mode === 'compact' ? 1 : mode === 'grid' ? 3 : Infinity;
     content.replaceChildren(...groups.map(group => {
@@ -7970,14 +7974,28 @@ function groupedChannelCard(result, query, fields, layout) {
       return section;
     }));
   }
-  channelMatchRenderers.set(content, renderLines);
+  videoMatchRenderers.set(content, renderLines);
   renderLines(layout);
   const url = href();
-  return searchVideoCardFor(video, {content, resultKind: 'Video', localUrl: url, thumbnailHref: url, thumbnailPlaceholder: true,
-    titleHtml: fields.includes('titles') ? searchHighlight.textHtml(displayVideoTitle(video), query) : undefined});
+  const card = searchVideoCardFor(video, {
+    content: showVideoMetadata ? undefined : content,
+    resultKind: !showVideoMetadata || result.channelMatches ? 'Video' : undefined,
+    localUrl: url,
+    thumbnailHref: url,
+    thumbnailPlaceholder: true,
+    titleHtml: fields.includes('titles') ? searchHighlight.textHtml(displayVideoTitle(video), query) : undefined,
+    description: groups.some(group => group.key === 'descriptions') ? '' : undefined,
+    hideNotePreview: groups.some(group => group.key === 'notes'),
+  });
+  if (showVideoMetadata && groups.length) card.querySelector('[data-search-result-slot="summaries"]').after(content);
+  return card;
 }
 
 function searchResultCardFor(result, options = {}) {
+  if (result.kind === 'video' && result.item.video_id && options.query && options.groupMatches) {
+    const card = groupedVideoCard(result, options.query, options.searchFields || [], options.layout, {showVideoMetadata: true});
+    return SearchResultPresentations.apply(card, options.presentation);
+  }
   if (result.kind === 'plugin') {
     if (result.error) {
       const card = document.createElement('article');

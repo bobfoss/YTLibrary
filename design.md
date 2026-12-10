@@ -1022,7 +1022,11 @@ metadata during matching. Existing scoped descriptors also supply eligible IDs.
 Core calls `channel_search_lines(video_ids, query)` once per provider for matching
 videos on the page, passing the same declared author filters. Each line has
 a plugin-owned stable `target`, a marked `snippet`, and optional `offsetMs` and
-`label`. Compact and grid show one and three lines per type with an overflow
+`label`. Omni-search requests the same grouping with `group_video_matches=1`.
+It reuses global descriptors and video match sets, keeping independent entities
+and providers without `channel_search_lines` on their existing paths. For Most
+liked, a grouped video uses the largest like count among its matching results.
+Compact and grid show one and three lines per type with an overflow
 indicator. Detailed shows all. The video URL carries the query, native fields,
 panel and optional target. After mounting, core calls the selected provider's
 `videoDetail.revealMatch(panel, context, host)` with current matches. Providers

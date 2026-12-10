@@ -62,6 +62,37 @@ class UnifiedSearchCardTests(unittest.TestCase):
         self.assertEqual(filtered["counts"]["plugins"], {"example": 1})
         self.assertEqual({row["item"]["video_id"] for row in filtered["results"]}, {"ABCDEFGHIJK"})
 
+    def test_grouped_omni_search_counts_each_video_once_before_sorting_and_pagination(self):
+        self.conn.execute("UPDATE videos SET title='From plugin only' WHERE video_id='abcdefghijk'")
+        self.conn.execute("UPDATE videos SET note='Needle in notes' WHERE video_id='ABCDEFGHIJK'")
+        self.descriptors.extend([
+            dict(self.descriptors[0], id="extra", like_count=3),
+            dict(self.descriptors[1], id="also-late", like_count=1),
+            dict(self.descriptors[0], id="legacy", pluginId="legacy", like_count=2),
+            dict(self.descriptors[0], id="independent", standalone=True, video_id="", like_count=4),
+        ])
+        options = {
+            "grouped_match_plugins": {"example", "subtitles"},
+            "video_search_match_memberships": {"subtitles": {"ABCDEFGHIJK"}},
+            "sort": "most_liked",
+            "limit": 1,
+        }
+        pages = [self.search(**options, offset=offset) for offset in range(4)]
+        self.assertEqual([page["total"] for page in pages], [4] * 4)
+        self.assertTrue(all(page["counts"]["plugins"] == {"example": 3, "subtitles": 1, "legacy": 1} for page in pages))
+        beta, independent, alpha, legacy = (page["results"][0] for page in pages)
+        self.assertEqual([beta["kind"], independent["kind"], alpha["kind"], legacy["kind"]],
+                         ["video", "plugin", "video", "plugin"])
+        self.assertEqual([beta["item"]["video_id"], independent["id"], alpha["item"]["video_id"], legacy["id"]],
+                         ["ABCDEFGHIJK", "independent", "abcdefghijk", "legacy"])
+        self.assertEqual(beta["channelMatches"], {"example": [], "subtitles": []})
+        self.assertEqual(beta["item"]["matchedNote"], "<mark>Needle</mark> in notes")
+        self.assertEqual(alpha["channelMatches"], {"example": []})
+        self.assertEqual(alpha["pluginSearchMatches"], ["legacy"])
+        filtered = self.search(**options, video_id_exclusion_filters=[{"abcdefghijk"}])
+        self.assertEqual(filtered["total"], 2)
+        self.assertEqual(filtered["counts"]["plugins"], {"example": 2, "subtitles": 1})
+
     def test_channel_search_groups_all_sources_before_sort_and_pagination(self):
         self.conn.execute("INSERT INTO channels(channel_id, title) VALUES ('UCtarget', 'Needle channel')")
         self.conn.execute("UPDATE videos SET channel_id='UCtarget', upload_date='2024-01-01'")
@@ -198,6 +229,25 @@ class PluginSearchBoundaryTests(unittest.TestCase):
         self.assertEqual(page["results"][0]["item"], {"text": "Saved"})
         self.assertEqual(server.plugin_search_card_query_data(manager, {"result_plugin": ["example"]}, " "),
                          {"descriptors": [], "errors": [], "filter_counts": {}})
+
+    def test_grouped_hydration_uses_page_video_ids_and_existing_author_filters(self):
+        self.plugin.channel_search_lines = None
+        self.assertFalse(self.manager.supports_grouped_search_matches("example"))
+        self.plugin.search_filter_keys = {"own", "others"}
+        lines = [{"target": "message-1", "snippet": "A <mark>match</mark>"}]
+        self.plugin.channel_search_lines = Mock(return_value={"abcdefghijk": lines})
+        self.assertTrue(self.manager.supports_grouped_search_matches("example"))
+        page = {"results": [
+            {"kind": "video", "item": {"video_id": "abcdefghijk"}, "channelMatches": {"example": []}},
+            {"kind": "video", "item": {"video_id": "ABCDEFGHIJK"}},
+        ]}
+        filters = {"own": False, "others": True}
+        server.hydrate_plugin_search_cards(self.manager, page, "match", [], {
+            "plugin_filters_example": ['{"own":false,"others":true}'],
+        })
+        self.plugin.channel_search_lines.assert_called_once_with(["abcdefghijk"], "match", filters=filters)
+        self.plugin.hydrate_search_results.assert_not_called()
+        self.assertEqual(page["results"][0]["channelMatches"], {"example": lines})
 
     def test_standalone_request_accepts_blank_queries_and_unidentified_feed_rows(self):
         self.plugin.search_filter_keys = {"unknown"}

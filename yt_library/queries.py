@@ -3012,16 +3012,22 @@ def _omni_video_sql_data(
             "candidate.watch_count DESC, candidate.sort_title, candidate.source_order"
         ),
         "type": "candidate.sort_title, candidate.source_order",
-        "most_liked": "candidate.sort_title, candidate.source_order",
+        "most_liked": "grouped_like_count DESC, candidate.sort_title, candidate.source_order",
     }.get(
         sort,
         "candidate.sort_date_fallback, rtrim(candidate.sort_date, 'Z') DESC, "
         "CASE WHEN candidate.latest_youtube_ordinal = 0 THEN 1 ELSE 0 END, "
         "candidate.latest_youtube_ordinal, candidate.sort_title, candidate.source_order",
     )
+    grouped_like_sql = (
+        "COALESCE((SELECT match.like_count FROM temp.omni_video_search_matches match "
+        "WHERE match.video_id = candidate.video_id), -1)"
+        if sort == "most_liked" and has_video_search_matches
+        else "-1"
+    )
     rows = conn.execute(
         f"""
-        SELECT *
+        SELECT candidate.*, {grouped_like_sql} AS grouped_like_count
         FROM temp.omni_video_candidates candidate
         WHERE {native_filter_clause} AND {plugin_match_clause}
         ORDER BY {order_by}
@@ -3051,6 +3057,7 @@ def _omni_video_sql_data(
             "_sort_date": row["sort_date"],
             "_sort_date_fallback": bool(row["sort_date_fallback"]),
             "_watch_count": int(row["watch_count"] or 0),
+            "_like_count": row["grouped_like_count"],
             "_history_ordinal": int(row["latest_youtube_ordinal"] or 0),
             "_feed_ordinal": 0,
         }
@@ -3060,11 +3067,6 @@ def _omni_video_sql_data(
             for plugin_id, video_ids in active_video_search_match_memberships.items()
             if not video_channel_id and item["video_id"] in video_ids
         )
-        if video_channel_id:
-            result["channelMatches"] = {
-                plugin_id: [] for plugin_id, ids in active_video_search_match_memberships.items()
-                if item["video_id"] in ids
-            }
         result["_native_pre_filtered"] = True
         result["_sql_video_candidate"] = True
         results.append(result)
@@ -3136,6 +3138,7 @@ def omni_search_data(
     offset: int = 0,
     display_timezone: str = "UTC",
     plugin_result_descriptors: Sequence[Mapping[str, Any]] = (),
+    grouped_match_plugins: Collection[str] | None = None,
     plugin_history_events: list[dict[str, Any]] | None = None,
     excluded_history_plugins: Collection[str] = (),
 ) -> dict[str, Any]:
@@ -3144,22 +3147,31 @@ def omni_search_data(
         result_kinds = {"video"}
         video_search_match_ids = ()
         video_search_match_memberships = None
-        plugin_result_descriptors = [
-            row for row in plugin_result_descriptors if not row.get("standalone")
-        ]
     video_bound_descriptors = [row for row in plugin_result_descriptors if not row.get("standalone")]
     if query and video_bound_descriptors:
-        video_search_match_ids = set(video_search_match_ids) | {
-            row["video_id"] for row in video_bound_descriptors
-        }
         memberships = {key: set(ids) for key, ids in (video_search_match_memberships or {}).items()}
         for row in video_bound_descriptors:
             memberships.setdefault(row["pluginId"], set()).add(row["video_id"])
         video_search_match_memberships = memberships
+    grouped_video_matches: dict[str, set[str]] = {}
+    if query:
+        for plugin_id, video_ids in (video_search_match_memberships or {}).items():
+            if video_channel_id or (grouped_match_plugins and plugin_id in grouped_match_plugins):
+                for video_id in video_ids:
+                    grouped_video_matches.setdefault(video_id, set()).add(plugin_id)
+    grouped_video_likes: dict[str, int] = {}
     if video_channel_id:
-        # These IDs now participate in the canonical video query, including counts and sort.
         plugin_result_descriptors = ()
         video_bound_descriptors = []
+    elif grouped_match_plugins:
+        # Only video-bound hits join the canonical video query. Independent results stay separate.
+        for row in video_bound_descriptors:
+            if row["pluginId"] in grouped_match_plugins and row["like_count"] is not None:
+                video_id = row["video_id"]
+                grouped_video_likes[video_id] = max(grouped_video_likes.get(video_id, -1), row["like_count"])
+        plugin_result_descriptors = [
+            row for row in plugin_result_descriptors if row.get("standalone") or row["pluginId"] not in grouped_match_plugins
+        ]
     active_result_kinds = (
         set(OMNI_SEARCH_KIND_ORDER)
         if result_kinds is None
@@ -3360,13 +3372,14 @@ def omni_search_data(
         conn.execute(
             """
             CREATE TEMP TABLE omni_video_search_matches(
-              video_id TEXT PRIMARY KEY
+              video_id TEXT PRIMARY KEY,
+              like_count INTEGER
             ) WITHOUT ROWID
             """
         )
         conn.executemany(
-            "INSERT INTO temp.omni_video_search_matches(video_id) VALUES (?)",
-            ((video_id,) for video_id in active_video_search_match_ids),
+            "INSERT INTO temp.omni_video_search_matches(video_id, like_count) VALUES (?, ?)",
+            ((video_id, grouped_video_likes.get(video_id)) for video_id in active_video_search_match_ids),
         )
     video_search_match_sql = (
         "EXISTS (SELECT 1 FROM temp.omni_video_search_matches "
@@ -3767,6 +3780,7 @@ def omni_search_data(
             sort=sort,
             include_filtered_ids=bool(
                 video_bound_descriptors or provider_tracks
+                or (grouped_match_plugins and grouped_video_matches)
                 or (represented_listens and plugin_result_descriptors)
             ),
             video_channel_id=video_channel_id,
@@ -4073,6 +4087,10 @@ def omni_search_data(
     eligible_video_ids = eligible_sql_video_ids | {
         result["item"]["video_id"] for result in supplemental_video_results
     }
+    if not video_channel_id:
+        for video_id in eligible_video_ids.intersection(grouped_video_matches):
+            for plugin_id in grouped_video_matches[video_id]:
+                plugin_counts[plugin_id] = plugin_counts.get(plugin_id, 0) + 1
     merged_video_ids = set()
     for descriptor in plugin_result_descriptors:
         video_id = descriptor["video_id"]
@@ -4106,6 +4124,10 @@ def omni_search_data(
             result["kind"] = "video"
             result["_play_summary"] = (descriptor["newest_at"], play_count)
         results.append(result)
+    if sort == "most_liked" and grouped_video_likes:
+        for result in results:
+            if result["kind"] == "video" and (video_id := result["item"]["video_id"]) in grouped_video_likes:
+                result["_like_count"] = grouped_video_likes[video_id]
     _sort_omni_results(results, sort)
     materialized_video_count = len(sql_video_results)
     total = (
@@ -4134,6 +4156,12 @@ def omni_search_data(
     for result in page:
         if result["kind"] == "video":
             video_id = str(result["item"].get("video_id") or "")
+            grouped_plugins = grouped_video_matches.get(video_id, ())
+            if grouped_plugins or video_channel_id:
+                result["channelMatches"] = {plugin_id: [] for plugin_id in sorted(grouped_plugins)}
+                result["pluginSearchMatches"] = [
+                    plugin_id for plugin_id in result.get("pluginSearchMatches", ()) if plugin_id not in grouped_plugins
+                ]
             result["pluginFacets"] = {
                 plugin_id: video_id in video_ids
                 for plugin_id, video_ids in active_video_facet_memberships.items()
@@ -4146,7 +4174,7 @@ def omni_search_data(
             }
     watch_zone = ZoneInfo(display_timezone or "UTC")
     _hydrate_omni_videos(conn, page, history_table=history_table, watch_zone=watch_zone)
-    if video_channel_id and query and "notes" in active_search_fields:
+    if (video_channel_id or grouped_match_plugins is not None) and query and "notes" in active_search_fields:
         attach_video_note_matches(conn, [row["item"] for row in page if row["kind"] == "video"], query)
     _add_omni_video_links(conn, page)
     if plugin_history_events:
