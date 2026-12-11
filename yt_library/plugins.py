@@ -32,6 +32,7 @@ from .broadcasts import effective_broadcast_status_sql
 from .history_projection import provider_history_event_id
 from .network import socks5_proxy_handlers, ytdlp_proxy_options
 from .request_pacing import QueueRateLimitStop, reports_http_429, request_paced_youtube_dl, stop_on_http_429
+from .search_hits import normalize_search_hit
 from .time_utils import utc_now
 from .worker_runs import WorkerRunRecorder
 
@@ -58,6 +59,7 @@ PLUGIN_HOST_FEATURES = frozenset(
         "unified_search_cards_v1",
         "grouped_channel_search_v1",
         "playable_search_matches_v1",
+        "search_hit_segments_v1",
         "standalone_search_cards_v1",
         "browser_collections_v1",
         "browser_collection_item_details_v1",
@@ -2238,17 +2240,31 @@ class PluginManager:
 
     def hydrate_search_results(
         self, plugin_id: str, ids: list[str], query: str, *, filters: Mapping[str, bool] | None = None,
+        search_fields: set[str] | None = None,
     ) -> dict[str, Any]:
         if len(ids) > 5000:
             raise ValueError("Plugin search hydration accepts at most 5000 results")
-        payload = self._search_card_handler(plugin_id, "hydrate_search_results")(
-            ids, query, **self._search_filter_kwargs(plugin_id, filters),
-        )
+        instance = self._search_instance(plugin_id)
+        options = self._search_filter_kwargs(plugin_id, filters)
+        declared = getattr(instance, "standalone_search_fields", None)
+        if isinstance(declared, (set, frozenset)) and callable(
+            handler := getattr(instance, "hydrate_standalone_search_results", None)
+        ):
+            options["search_fields"] = None if search_fields is None else search_fields.intersection(declared)
+        else:
+            handler = self._search_card_handler(plugin_id, "hydrate_search_results")
+        payload = handler(ids, query, **options)
         if not isinstance(payload, Mapping) or set(payload).difference(ids):
             raise ValueError("Plugin search hydration must map requested IDs to items")
         if any(not isinstance(item, Mapping) for item in payload.values()):
             raise TypeError("Plugin search items must be mappings")
-        return {key: dict(value) for key, value in payload.items()}
+        items = {key: dict(value) for key, value in payload.items()}
+        for item in items.values():
+            if "searchHits" in item:
+                if not isinstance(item["searchHits"], list):
+                    raise ValueError("Search hits must be a list")
+                item["searchHits"] = [normalize_search_hit(hit) for hit in item["searchHits"]]
+        return items
 
     def supports_grouped_search_matches(self, plugin_id: str) -> bool:
         return callable(self._playable_search_lines_handler(plugin_id))
@@ -2267,13 +2283,10 @@ class PluginManager:
         lines = handler(video_ids, query, **self._search_filter_kwargs(plugin_id, filters))
         if not isinstance(lines, Mapping) or set(lines).difference(video_ids):
             raise ValueError("Search excerpts must belong to playables on this page")
-        for rows in lines.values():
-            if not isinstance(rows, list) or any(
-                not isinstance(row, Mapping) or not isinstance(row.get("target"), str)
-                or not isinstance(row.get("snippet"), str) for row in rows
-            ):
-                raise ValueError("Search excerpts require a detail target and marked text")
-        return dict(lines)
+        if any(not isinstance(rows, list) for rows in lines.values()):
+            raise ValueError("Search excerpts must be lists of hits")
+        return {key: [normalize_search_hit(hit, require_target=True) for hit in rows]
+                for key, rows in lines.items()}
 
     def channel_search_descriptors(
         self, plugin_id: str, query: str, *, video_ids: frozenset[str], filters: Mapping[str, bool] | None = None,

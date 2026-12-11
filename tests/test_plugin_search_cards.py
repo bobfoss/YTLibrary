@@ -10,7 +10,7 @@ from unittest.mock import Mock
 from yt_library import core, server
 from yt_library.history_projection import normalize_events
 from yt_library.plugins import PartialVideoSearchError, PluginManager
-from yt_library.queries import omni_search_data
+from yt_library.queries import history_search_data, omni_search_data, video_collection_data
 
 
 class PlayableMatchProvider:
@@ -26,6 +26,19 @@ class PlayableMatchProvider:
         self.requests.append(video_ids)
         return {video_id: [{"target": self.target, "snippet": "<mark>Needle</mark>"}]
                 for video_id in video_ids}
+
+
+class StructuredMatchProvider(PlayableMatchProvider):
+    def playable_search_lines(self, video_ids, query):
+        self.requests.append(video_ids)
+        return {video_id: [self.hit()] for video_id in video_ids}
+
+    def hydrate_search_results(self, ids, query):
+        return {id_: {"video_id": id_, "searchHits": [self.hit()]} for id_ in ids}
+
+    def hit(self):
+        return {"field": "chapter_heading", "target": self.target, "label": "Chapter",
+                "segments": [{"text": "Café", "match": True}, {"text": " <mark>example</mark>"}]}
 
 
 class UnifiedSearchCardTests(unittest.TestCase):
@@ -53,6 +66,29 @@ class UnifiedSearchCardTests(unittest.TestCase):
     def search(self, **kwargs):
         return omni_search_data(self.conn, kwargs.pop("query", "needle"), result_kinds={"video"},
                                 plugin_result_descriptors=self.descriptors, **kwargs)
+
+    def test_native_search_evidence_reaches_collections_and_occurrences(self):
+        self.conn.execute("INSERT INTO channels(channel_id,title,aliases) VALUES ('UCfixture','Needle Channel','Needle Alias')")
+        self.conn.execute("UPDATE videos SET channel_id='UCfixture' WHERE video_id='abcdefghijk'")
+        self.conn.execute("INSERT INTO playlists(playlist_id,title) VALUES ('PLfixture','Needle Playlist')")
+        self.conn.execute("""
+            INSERT INTO playlist_items(playlist_id, position, video_id, membership_state)
+            VALUES ('PLfixture', 1, 'abcdefghijk', 'current')
+        """)
+        self.conn.execute("""
+            INSERT INTO history_events(event_id,video_id,watched_at,watch_date,time_precision)
+            VALUES ('repeat','abcdefghijk','2026-05-03T01:00:00Z','2026-05-03','exact')
+        """)
+        collections = omni_search_data(self.conn, "Needle", search_fields={"titles", "channel_names"},
+                                       result_kinds={"playlist", "channel"})
+        fields = {row["kind"]: {hit["field"] for hit in row["item"]["searchHits"]} for row in collections["results"]}
+        self.assertEqual(fields, {"channel": {"channel_names"}, "playlist": {"titles"}})
+        playlist = video_collection_data(self.conn, playlist_id="PLfixture", query="Needle", search_fields={"titles"})
+        self.assertEqual([hit["field"] for hit in playlist["results"][0]["searchHits"]], ["titles"])
+        events = history_search_data(self.conn, "Needle Alias", search_fields={"channel_names"})["watch"]
+        self.assertEqual(len(events), 2)
+        self.assertEqual(events[0]["searchHits"], events[1]["searchHits"])
+        self.assertEqual(events[0]["searchHits"][0]["segments"], [{"text": "Needle Alias", "match": True}])
 
     def test_native_and_plugin_cards_sort_and_paginate_together(self):
         expected = {
@@ -175,7 +211,7 @@ class UnifiedSearchCardTests(unittest.TestCase):
             "INSERT INTO clips(clip_id,title,source_video_id) VALUES ('clip-one','Needle Clip',?)", (shared,),
         )
         first = PlayableMatchProvider("first-hit", (shared, only_track))
-        second = PlayableMatchProvider("second-hit", (shared, only_track))
+        second = StructuredMatchProvider("second-hit", (shared, only_track))
         manager = object.__new__(PluginManager)
         listen_dates = ["2025-01-01T01:00:00Z", "2025-01-02T01:00:00Z"]
         track_descriptors = [{"id": video_id, "video_id": video_id, "title": "Needle track",
@@ -218,8 +254,15 @@ class UnifiedSearchCardTests(unittest.TestCase):
         for row in (video, track):
             self.assertEqual({key: lines[0]["target"] for key, lines in row["channelMatches"].items()},
                              {"first": "first-hit", "second": "second-hit"})
+            modern = row["channelMatches"]["second"][0]
+            self.assertEqual(modern["field"], "chapter_heading")
+            self.assertEqual(modern["segments"], [
+                {"text": "Café", "match": True}, {"text": " <mark>example</mark>", "match": False},
+            ])
         for provider in (first, second):
             self.assertCountEqual(provider.requests, [[shared], [only_track]])
+        standalone = manager.hydrate_search_results("second", [only_track], "cafe")
+        self.assertEqual(standalone[only_track]["searchHits"][0], modern)
 
     def test_plugin_only_text_match_enters_the_native_video_filter_pipeline(self):
         payload = self.search(query="a phrase only the plugin indexed", search_fields=set())
@@ -239,6 +282,8 @@ class UnifiedSearchCardTests(unittest.TestCase):
 class PluginSearchBoundaryTests(unittest.TestCase):
     def setUp(self) -> None:
         self.plugin = Mock()
+        self.plugin.playable_search_lines = self.plugin.channel_search_lines = None
+        self.plugin.hydrate_standalone_search_results = None
         self.manager = object.__new__(PluginManager)
         self.manager._records = {"example": SimpleNamespace(instance=self.plugin, state="loaded")}
         self.plugin.history_occurrences.return_value = []

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
 import unicodedata
@@ -9,6 +10,7 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from .search_hits import FTS_MARK_END, FTS_MARK_START, marked_segments, matching_lines, native_search_hits
 from .time_utils import utc_now
 
 
@@ -249,17 +251,40 @@ def annotation_search_matches(
 
 
 def attach_video_note_matches(conn: sqlite3.Connection, videos: list[dict], query: str) -> None:
-    by_id = {v["video_id"]: v for v in videos if v.get("note")}
-    expression = _fts_query(query)
-    if not by_id or not expression:
+    attach_search_hits(conn, "video", videos, query, {"notes"}, legacy_video_note=True)
+
+
+def attach_search_hits(
+    conn: sqlite3.Connection, kind: str, rows: list[dict], query: str, fields: set[str], *, history: bool = False,
+    legacy_video_note: bool = False,
+) -> None:
+    if not rows or not query.strip():
         return
-    placeholders = ",".join("?" for _ in by_id)
-    for video_id, note in conn.execute(f"""
-        SELECT entity_id, highlight(entity_note_fts, 2, '<mark>', '</mark>')
-        FROM entity_note_fts WHERE entity_note_fts MATCH ? AND entity_kind='video'
-          AND entity_id IN ({placeholders})
-    """, (expression, *by_id)):
-        by_id[video_id]["matchedNote"] = note
+    notes = {}
+    if "notes" in fields and (expression := _fts_query(query)):
+        id_column = ENTITY_ANNOTATIONS[kind].id_column
+        ids = [row[id_column] for row in rows if row.get("note") and row.get(id_column)]
+        if ids:
+            for entity_id, marked in conn.execute("""
+                SELECT entity_id, highlight(entity_note_fts, 2, ?, ?)
+                FROM entity_note_fts WHERE entity_note_fts MATCH ? AND entity_kind=?
+                  AND entity_id IN (SELECT value FROM json_each(?))
+            """, (FTS_MARK_START, FTS_MARK_END, expression, kind, json.dumps(ids))):
+                notes[entity_id] = marked
+    # History and playlist membership can repeat the same video across this page.
+    cache: dict[tuple, list[dict]] = {}
+    id_column = ENTITY_ANNOTATIONS[kind].id_column
+    for row in rows:
+        identity = (row.get(id_column), row.get("provider_title"), row.get("provider_channel"))
+        if identity not in cache:
+            hits = native_search_hits(kind, row, query, fields, history=history)
+            if note := notes.get(identity[0]):
+                hits.extend({"field": "notes", "segments": line} for line in matching_lines(marked_segments(note)))
+            cache[identity] = hits
+        if cache[identity]:
+            row.setdefault("searchHits", []).extend(cache[identity])
+        if legacy_video_note and kind == "video" and (note := notes.get(identity[0])):
+            row["matchedNote"] = note.replace(FTS_MARK_START, "<mark>").replace(FTS_MARK_END, "</mark>")
 
 
 def annotation_presence(item: Mapping[str, Any]) -> str:

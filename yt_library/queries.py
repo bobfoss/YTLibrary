@@ -17,7 +17,7 @@ from .annotations import (
     annotation_presence,
     annotation_search_matches,
     attach_annotations,
-    attach_video_note_matches,
+    attach_search_hits,
 )
 from .broadcasts import display_broadcast_status_sql, effective_broadcast_status
 from .history_projection import (
@@ -1441,6 +1441,12 @@ def video_collection_data(
             if video_id in video_ids
         )
         results.append(item)
+    fields = search_fields
+    if fields is None:
+        fields = {"titles", "ids", "descriptions", "notes", "tags"}
+        if scope != "channel":
+            fields.add("channel_names")
+    attach_search_hits(conn, "video", results, query, fields)
     return {
         "results": results,
         "total": total,
@@ -4234,8 +4240,11 @@ def omni_search_data(
     for row in page:
         if row["kind"] == "video" and (activity := track_activity.get(row["item"]["video_id"])):
             row["item"]["track_activity"] = activity
-    if (video_channel_id or grouped_match_plugins is not None) and query and "notes" in active_search_fields:
-        attach_video_note_matches(conn, [row["item"] for row in page if row["kind"] == "video"], query)
+    for kind in ("video", "clip", "playlist", "channel"):
+        attach_search_hits(
+            conn, kind, [row["item"] for row in page if row["kind"] == kind], query, active_search_fields,
+            legacy_video_note=bool(video_channel_id or grouped_match_plugins is not None),
+        )
     _add_omni_video_links(conn, page)
     if plugin_history_events:
         videos = [row["item"] for row in page if row["kind"] == "video"]
@@ -4256,6 +4265,10 @@ def omni_search_data(
         if dates is not None and (date := _watch_calendar_date(event["watched_at"], watch_zone) or event["watch_date"]):
             dates.append(date)
     for result in page:
+        if query and result["kind"] == "video":
+            video_id = result["item"].get("video_id")
+            if descriptor := provider_tracks.get(video_id):
+                result["_trackSearchResult"] = (descriptor["pluginId"], descriptor["id"])
         if result.pop("_dated_provider_track", False):
             result["watchTimelineDates"] = dated_provider_tracks[(result["pluginId"], result["item"]["video_id"])]
         if summary := result.pop("_play_summary", None):
@@ -4514,6 +4527,7 @@ def history_search_data(
             for value in (row["time_quality_label"],)
             if value
         ]
+    attach_search_hits(conn, "video", rows, query, _active_history_search_fields(search_fields), history=True)
     totals = dict(
         conn.execute(
             """

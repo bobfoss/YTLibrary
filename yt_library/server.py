@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
 from . import __version__
-from .annotations import attach_video_note_matches, save_entity_annotation, tag_suggestions
+from .annotations import attach_search_hits, attach_video_note_matches, save_entity_annotation, tag_suggestions
 from .plugin_installation import Installer, maintenance_pending
 from .plugin_packages import PackageError
 from .config import (
@@ -307,8 +307,12 @@ def hydrate_plugin_search_cards(
     params: dict[str, list[str]] | None = None,
 ) -> None:
     grouped: dict[str, list[dict]] = {}
+    track_results: dict[str, list[tuple[str, dict]]] = {}
     matched_videos: dict[str, dict[str, dict]] = {}
     for result in data.get("results", []):
+        if contribution := result.pop("_trackSearchResult", None):
+            provider, item_id = contribution
+            track_results.setdefault(provider, []).append((item_id, result))
         for plugin_id in result.get("channelMatches", {}):
             matched_videos.setdefault(plugin_id, {})[result["item"]["video_id"]] = result["channelMatches"]
         if result.get("kind") == "plugin":
@@ -322,12 +326,20 @@ def hydrate_plugin_search_cards(
                 videos[video_id][plugin_id] = rows
         except Exception as exc:
             errors.append({"id": plugin_id, "label": plugin_id, "message": str(exc)})
-    for plugin_id, results in grouped.items():
+    for plugin_id in grouped.keys() | track_results.keys():
+        results = grouped.get(plugin_id, [])
+        tracks = track_results.get(plugin_id, [])
         try:
+            options = plugin_search_filter_kwargs(params or {}, plugin_id)
+            if plugin_id in (params or {}).get("standalone_result_plugin", ()):
+                options["search_fields"] = query_set_param(params or {}, "search_fields")
             items = manager.hydrate_search_results(
-                plugin_id, [row["id"] for row in results], query,
-                **plugin_search_filter_kwargs(params or {}, plugin_id),
+                plugin_id, list(dict.fromkeys([*(row["id"] for row in results), *(key for key, _ in tracks)])),
+                query, **options,
             )
+            for key, result in tracks:
+                if hits := items.get(key, {}).get("searchHits"):
+                    result["trackSearchHits"] = hits
             for result in results:
                 if result["id"] not in items:
                     raise ValueError("A matching result is no longer available; refresh search")
@@ -1545,7 +1557,20 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
                         limit=limit,
                         offset=offset,
                     )
-                    mark_incomplete_search(data, plugin_data["errors"])
+                    errors = plugin_data["errors"]
+                    by_video = {}
+                    if query:
+                        for row in data["results"]:
+                            selected = {key: [] for key in row["pluginSearchMatches"]
+                                        if self.plugin_manager.supports_grouped_search_matches(key)}
+                            if selected and row["video_id"] not in by_video:
+                                by_video[row["video_id"]] = {"item": row, "channelMatches": selected}
+                        hydrate_plugin_search_cards(self.plugin_manager, {"results": list(by_video.values())},
+                                                    query, errors, params)
+                        for row in data["results"]:
+                            if matched := by_video.get(row["video_id"]):
+                                row["channelMatches"] = matched["channelMatches"]
+                    mark_incomplete_search(data, errors)
                 else:
                     data = playlist_detail_data(conn, playlist_id)
             finally:
@@ -1647,9 +1672,12 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             conn = connect(self.db_path)
             try:
                 data = video_detail_data(conn, video_id)
-                note_query = (urllib.parse.parse_qs(parsed.query).get("match_note") or [""])[0]
+                params = urllib.parse.parse_qs(parsed.query)
+                note_query = (params.get("match_note") or [""])[0]
                 if data and note_query:
                     attach_video_note_matches(conn, [data], note_query)
+                if data and (query := (params.get("match") or [""])[0]):
+                    attach_search_hits(conn, "video", [data], query, query_set_param(params, "fields") or set())
             finally:
                 conn.close()
             if data is None:

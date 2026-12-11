@@ -676,7 +676,7 @@ test('shared card builders keep host slots in the same structural order for ever
     const positions = markers.map(marker => body.innerHTML.indexOf(marker));
     assert.ok(positions.every((position, index) => position > (positions[index - 1] ?? -1)));
     assert.equal(body.matches.children[0], match);
-    assert.doesNotMatch(builder.create({}).children[0].innerHTML, /data-card-search-matches/);
+    assert.match(builder.create({}).children[0].innerHTML, /<div data-card-search-matches><\/div>/);
   }
   assert.match(indexHtml, /\.search-grid\.layout-compact/);
   assert.match(indexHtml, /\.entity-card-slot:empty/);

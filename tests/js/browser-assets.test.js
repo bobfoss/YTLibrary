@@ -379,7 +379,7 @@ test('playlist member added dates retain their precision and configured timezone
 
 test('only scoped playlist cards opt into the added date line in grid and detail layouts', () => {
   const indexSource = source('index.js');
-  assert.match(indexSource, /playlistVideoCardFor\(result\.item, \{ showPosition: true, showAddedDate: true \}\)/);
+  assert.match(indexSource, /const options = \{ showPosition: true, showAddedDate: true \}/);
   assert.match(namedFunctionSource(indexSource, 'playlistVideoCardFor'),
     /addedDateHtml: options\.showAddedDate \? playlistAddedDateHtml\(video\) : ''/);
   assert.doesNotMatch(namedFunctionSource(indexSource, 'videoDetailCardFor'), /playlistAddedDateHtml/);
@@ -778,7 +778,7 @@ test('native card IDs share a title-adjacent copy control and detailed-only layo
 test('the same card slot and exact detail links serve any playable match provider', () => {
   const indexSource = source('index.js');
   const nodes = tag => ({
-    tag, dataset: {}, children: [],
+    tag, dataset: {}, children: [], classList: {add() {}},
     append(...nodes) { this.children.push(...nodes); },
     replaceChildren(...nodes) { this.children = nodes; },
     setAttribute(name, value) { this[name] = value; },
@@ -792,17 +792,26 @@ test('the same card slot and exact detail links serve any playable match provide
     appendUrlParams: (base, params) => `${base}?${params}`,
     appendPluginSearchFilterParams: () => {},
     browserSearchPlugin: id => ({search: {label: id}}),
-    searchVideoCardFor: (video, options) => ({video, ...options}),
+    searchVideoCardFor: (video, options) => {
+      const slot = nodes('div');
+      return {video, ...options, searchMatches: slot, querySelector: () => slot};
+    },
   };
-  vm.runInNewContext(namedFunctionSource(indexSource, 'groupedVideoCard'), context);
+  for (const name of ['groupedVideoCard', 'applyCardSearchHits', 'renderSearchMatchGroups']) {
+    vm.runInNewContext(namedFunctionSource(indexSource, name), context);
+  }
+  context.nativeHitFields = {};
   const rows = name => [1, 2, 3, 4].map(n => ({target: `${name}/${n}`, snippet: '<mark>needle</mark>'}));
-  const hits = {existing: rows('a'), test_provider: rows('b')};
+  const hits = {existing: rows('a'), test_provider: rows('b').map(({target}) => ({
+    target, field: 'chapter_heading', label: 'Chapter',
+    segments: [{text: 'Café', match: true}, {text: ' <mark>example</mark>'}],
+  }))};
   for (const result of [
     {kind: 'video', item: {video_id: 'abcdefghijk'}, channelMatches: hits},
     {kind: 'plugin', pluginId: 'music', item: {video_id: 'ABCDEFGHIJK'},
       trackSummary: {title: 'A track', count: 2}, channelMatches: hits},
   ]) {
-    const card = context.groupedVideoCard(result, 'needle', [], 'compact');
+    const card = context.groupedVideoCard(result, 'cafe', [], 'compact');
     const slot = card.searchMatches;
     assert.deepEqual(Array.from(slot.children, group => group.children.length), [3, 3]);
     const render = videoMatchRenderers.get(slot);
@@ -816,6 +825,14 @@ test('the same card slot and exact detail links serve any playable match provide
       assert.equal(href.searchParams.get('panel'), provider);
       assert.equal(href.searchParams.get('hit'), hits[provider][3].target);
     }
+    const rendered = '<mark class="search-highlight">Café</mark> &lt;mark&gt;example&lt;/mark&gt;';
+    assert.ok(slot.children[1].children[4].innerHTML.endsWith(rendered));
+    const detail = nodes('span');
+    helpers.searchHighlight.apply(detail, hits.test_provider[0]);
+    assert.equal(detail.innerHTML, rendered);
+    const standalone = context.searchVideoCardFor({}, {});
+    context.applyCardSearchHits(standalone, [hits.test_provider[0]], 'grid');
+    assert.equal(standalone.searchMatches.children[0].children[1].innerHTML, rendered);
   }
 });
 
@@ -2315,6 +2332,7 @@ test('History labels provider listens and keeps undated feed groups explicit', (
   assert.equal(context.historyWatchedAtLabel({played_label: 'Last week'}), 'Last week');
   const card = namedFunctionSource(indexSource, 'historyRowCardFor');
   vm.runInContext(card, context);
+  context.applyCardSearchHits = article => article;
   const item = {video_id: 'Easqg4SUl2Q', metadata_missing: true, plugin_id: 'music',
     provider_url: 'https://music.youtube.com/watch?v=Easqg4SUl2Q', provider_label: 'Music', played_label: 'Last week'};
   const music = context.historyRowCardFor(item).options;

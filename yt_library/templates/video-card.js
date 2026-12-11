@@ -7,27 +7,51 @@
 
   const searchHighlightMark = '<mark class="search-highlight">';
 
+  function searchHighlightSegmentsHtml(segments) {
+    return segments.map(({text, match}) => match
+      ? `${searchHighlightMark}${escapeHtml(text)}</mark>` : escapeHtml(text)).join('');
+  }
+
+  function searchHighlightHitHtml(hit) {
+    if (Array.isArray(hit?.segments)) return searchHighlightSegmentsHtml(hit.segments);
+    if (typeof hit?.markedText === 'string') return searchHighlightDelimitedHtml(hit.markedText, /([\ufdd0\ufdd1])/u, '\ufdd0', '\ufdd1');
+    return searchHighlightSnippetHtml(hit?.snippet);
+  }
+
+  function applySearchHighlight(node, hit, prefix = '') {
+    node.innerHTML = escapeHtml(prefix) + searchHighlightHitHtml(hit);
+  }
+
   function searchHighlightTextHtml(value, query) {
     const text = String(value || '');
     const term = String(query || '').trim();
     if (!term) return escapeHtml(text);
     const escapedTerm = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const matches = text.matchAll(new RegExp(escapedTerm, 'giu'));
-    let html = '';
+    const segments = [];
     let offset = 0;
     for (const match of matches) {
       const index = Number(match.index);
-      html += escapeHtml(text.slice(offset, index));
-      html += `${searchHighlightMark}${escapeHtml(match[0])}</mark>`;
+      segments.push({text: text.slice(offset, index)}, {text: match[0], match: true});
       offset = index + match[0].length;
     }
-    return `${html}${escapeHtml(text.slice(offset))}`;
+    segments.push({text: text.slice(offset)});
+    return searchHighlightSegmentsHtml(segments);
   }
 
   function searchHighlightSnippetHtml(value) {
-    return escapeHtml(value)
-      .replaceAll('&lt;mark&gt;', searchHighlightMark)
-      .replaceAll('&lt;/mark&gt;', '</mark>');
+    return searchHighlightDelimitedHtml(value, /(<mark>|<\/mark>)/, '<mark>', '</mark>');
+  }
+
+  function searchHighlightDelimitedHtml(value, delimiters, start, end) {
+    let match = false;
+    const segments = [];
+    for (const part of String(value || '').split(delimiters)) {
+      if (part === start) match = true;
+      else if (part === end) match = false;
+      else if (part) segments.push({text: part, match});
+    }
+    return searchHighlightSegmentsHtml(segments);
   }
 
   function searchHighlightExcerptHtml(value, query, options = {}) {
@@ -58,7 +82,9 @@
   }
 
   const searchHighlight = Object.freeze({
+    apply: applySearchHighlight,
     excerptHtml: searchHighlightExcerptHtml,
+    hitHtml: searchHighlightHitHtml,
     snippetHtml: searchHighlightSnippetHtml,
     textHtml: searchHighlightTextHtml,
   });
@@ -386,7 +412,7 @@
       ${options.annotationNoteHtml || ''}
       <div class="search-result-summary-slot" data-search-result-slot="summaries"></div>
       ${options.descriptionHtml || ''}
-      ${options.searchMatches ? '<div data-card-search-matches></div>' : ''}
+      <div data-card-search-matches></div>
       ${options.tailHtml || ''}
     `;
     if (options.searchMatches) text.querySelector('[data-card-search-matches]').append(options.searchMatches);

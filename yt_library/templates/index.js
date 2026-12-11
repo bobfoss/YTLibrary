@@ -391,6 +391,7 @@ window.YTLibraryBrowserPlugins = Object.freeze({
     searchResultPresentations: 1,
     unifiedSearchCards: 1,
     groupedChannelSearch: 1,
+    searchHitSegments: 1,
     browserCollections: 1,
     browserCollectionItemDetails: 1,
     browserPages: 1,
@@ -5261,7 +5262,7 @@ function browserPluginHost(pluginId) {
       dateKey: value => window.YTLibraryTime.dateKey(value),
       createSearchVideoCard: searchVideoCardFor,
       createVideoCard: videoCardFor,
-      createVideoDetailCard: (video, options) => videoDetailCardFor(video, {}, options),
+      createVideoDetailCard: videoDetailCardFor,
       watchedLineHtml,
       escapeHtml,
       localChannelHref,
@@ -5961,7 +5962,7 @@ function scopedVideoSearchResults(rows) {
     kind: 'video',
     item: video,
     pluginFacets: { ...(video.pluginFacets || {}) },
-    pluginSearchMatches: [...(video.pluginSearchMatches || [])],
+    pluginSearchMatches: (video.pluginSearchMatches || []).filter(id => !video.channelMatches?.[id]?.length),
   }));
 }
 
@@ -6455,7 +6456,7 @@ async function renderBrowserPluginClipPanels(clip) {
   return panels;
 }
 
-function videoDetailCardFor(video, focus = {}, options = {}) {
+function videoDetailCardFor(video, options = {}) {
   const titleText = displayVideoTitle(video);
   const watchUrl = options.externalUrl ?? youtubeWatchUrl(video, false);
   const channelName = displayVideoChannel(video);
@@ -6492,17 +6493,7 @@ function videoDetailCardFor(video, focus = {}, options = {}) {
     description: video.metadata_description,
     emptyDescriptionHtml: options.externalUrl ? '' : '<div class="empty">No description captured for this video.</div>',
   });
-  for (const [field, selector] of Object.entries({
-    titles: '.title-row .playlist-title,.title-row .video-title', descriptions: '.description',
-    notes: '.entity-note-text', tags: '.annotation-tag',
-  })) {
-    if (!focus.fields?.includes(field) || !focus.query) continue;
-    for (const node of article.querySelectorAll(selector)) {
-      node.innerHTML = field === 'notes' && video.matchedNote
-        ? searchHighlight.snippetHtml(video.matchedNote) : searchHighlight.textHtml(node.textContent, focus.query);
-    }
-  }
-  return article;
+  return applyCardSearchHits(article, video.searchHits, 'detailed', [], {inlineLongFields: true});
 }
 
 function channelDetailCardFor(channel) {
@@ -6945,8 +6936,8 @@ async function renderCurrentView() {
     let pluginPanels = [];
     try {
       [video, pluginPanels] = await Promise.all([
-        fetchViewData(focus.query && focus.fields.includes('notes')
-          ? appendUrlParams(detailUrl, new URLSearchParams({match_note: focus.query})) : detailUrl),
+        fetchViewData(focus.query ? appendUrlParams(detailUrl,
+          new URLSearchParams({match: focus.query, fields: focus.fields.join(',')})) : detailUrl),
         renderBrowserPluginVideoPanels(videoId),
       ]);
     } catch (error) {
@@ -6963,7 +6954,7 @@ async function renderCurrentView() {
     setDocumentTitle(displayVideoTitle(video) || videoId);
     hidePager();
     grid.className = 'grid';
-    const videoCard = videoDetailCardFor(video, focus);
+    const videoCard = videoDetailCardFor(video);
     const decoration = decorateEntityCardBatch(
       [entityCardEntry('video', video, videoCard)],
       'video-detail',
@@ -7553,10 +7544,15 @@ async function renderCurrentView() {
     const pageInfo = remotePayloadPageInfo(payload, rows.length);
     renderPager(pageInfo);
     applyCardLayout('playlist');
-    const cards = searchResults.map(result => SearchResultPresentations.apply(
-      playlistVideoCardFor(result.item, { showPosition: true, showAddedDate: true }),
-      resultPresentations.get(result),
-    ));
+    const cards = searchResults.map(result => {
+      const layout = cardLayoutFor('playlist');
+      const options = { showPosition: true, showAddedDate: true };
+      const card = query && result.item.channelMatches
+        ? groupedVideoCard({...result, channelMatches: result.item.channelMatches}, query,
+          payload.searchFields || [...activeSearchFields()], layout, options)
+        : applyCardSearchHits(playlistVideoCardFor(result.item, options), result.item.searchHits, layout);
+      return SearchResultPresentations.apply(card, resultPresentations.get(result));
+    });
     const decoration = decorateEntityCardBatch(
       rows.map((video, index) => entityCardEntry('video', video, cards[index])),
       'playlist',
@@ -7715,7 +7711,7 @@ function playlistPersonNameHtml(person) {
   const name = cleanPlaylistOwnerName(person.title || '');
   return href
     ? `<a class="creator-link" href="${escapeHtml(href)}"${playlistPersonLinkAttributes(href)}>${escapeHtml(name)}</a>`
-    : escapeHtml(name);
+    : `<span class="creator-text">${escapeHtml(name)}</span>`;
 }
 
 function playlistOwnerForDisplay(playlist) {
@@ -7955,12 +7951,95 @@ function historyRowCardFor(video, { layout = 'detailed' } = {}) {
   article.classList.toggle('history-row', layout !== 'grid');
   const watchDate = historyRowDateKey(video);
   if (watchDate) article.dataset.watchDate = watchDate;
-  return article;
+  return applyCardSearchHits(article, video.searchHits, layout);
 }
 
 const videoMatchRenderers = new WeakMap();
 
-function groupedVideoCard(result, query, fields, layout) {
+const nativeHitFields = {
+  titles: ['Title', '.title-row :is(.playlist-title, .video-title):not(:has(.creator-name))'],
+  channel_names: ['Channel', '.creator-name, .video-card-channel .creator-link, .video-card-channel .creator-text'],
+  ids: ['ID', '.entity-card-id'],
+  descriptions: ['Description', ''],
+  notes: ['Notes', ''],
+  tags: ['Tags', '.annotation-tag'],
+};
+
+function applyCardSearchHits(card, hits, layout, pluginGroups = [], {inlineLongFields = false} = {}) {
+  if (!hits?.length && !pluginGroups.length) return card;
+  const slot = card.querySelector('[data-card-search-matches]');
+  if (!slot) return card;
+  slot.classList.add('video-match-lines');
+  const inlineFields = new Set();
+  if (inlineLongFields) {
+    for (const [field, selector] of [['descriptions', '.description'], ['notes', '.entity-note-text']]) {
+      const node = card.querySelector(selector);
+      if (!node) continue;
+      const lines = hits?.filter(hit => hit.field === field) || [];
+      const marked = new Map(lines.map(hit => [hit.segments.map(part => part.text).join(''), hit]));
+      if (!marked.size) continue;
+      const original = node.textContent.split(/\r?\n/);
+      if (!original.some(line => marked.has(line))) continue;
+      node.innerHTML = original.map(line => marked.has(line)
+        ? searchHighlight.hitHtml(marked.get(line)) : escapeHtml(line)).join('\n');
+      inlineFields.add(field);
+    }
+  }
+  function render(mode) {
+    const groups = new Map();
+    for (const hit of hits || []) {
+      if (inlineFields.has(hit.field)) continue;
+      const [label, selector] = nativeHitFields[hit.field] || [hit.field, ''];
+      const source = hit.segments?.map(part => part.text).join('');
+      let inline = false;
+      if (selector && (hit.field !== 'ids' || mode === 'detailed')) {
+        const prefix = hit.field === 'tags' ? '#' : '';
+        for (const node of card.querySelectorAll(selector)) {
+          if (node.textContent !== prefix + source) continue;
+          searchHighlight.apply(node, hit, prefix);
+          inline = true;
+        }
+      }
+      if (inline) continue;
+      if (!groups.has(hit.field)) groups.set(hit.field, {key: hit.field, label: hit.label || label, rows: []});
+      groups.get(hit.field).rows.push({html: searchHighlight.hitHtml(hit)});
+    }
+    renderSearchMatchGroups(slot, [...groups.values(), ...pluginGroups], mode);
+  }
+  videoMatchRenderers.set(slot, render);
+  render(layout);
+  return card;
+}
+
+function renderSearchMatchGroups(content, groups, mode) {
+  const limit = mode === 'compact' ? 1 : mode === 'grid' ? 3 : Infinity;
+  content.replaceChildren(...groups.map(group => {
+    const section = document.createElement('section');
+    section.dataset.matchType = group.key;
+    const heading = document.createElement(group.href ? 'a' : 'span');
+    heading.className = 'details';
+    heading.textContent = group.label;
+    if (group.href) heading.href = group.href;
+    section.append(heading);
+    for (const row of group.rows.slice(0, limit)) {
+      const node = document.createElement(row.href ? 'a' : 'div');
+      node.className = group.key === 'tags' ? 'match-line annotation-tag' : 'match-line';
+      if (row.href) node.href = row.href;
+      node.innerHTML = row.html;
+      section.append(node);
+    }
+    if (group.rows.length > limit) {
+      const more = document.createElement('span');
+      more.textContent = '…';
+      more.setAttribute('role', 'img');
+      more.setAttribute('aria-label', more.title = `${group.rows.length - limit} more ${group.label.toLowerCase()} matches`);
+      section.append(more);
+    }
+    return section;
+  }));
+}
+
+function groupedVideoCard(result, query, fields, layout, options = {}) {
   const standaloneTrack = result.kind === 'plugin';
   const item = result.item;
   const trackUrl = standaloneTrack ? localCollectionItemHref(result.pluginId, item.video_id) : '';
@@ -7990,16 +8069,6 @@ function groupedVideoCard(result, query, fields, layout) {
     return appendUrlParams(base, params);
   }
   const groups = [];
-  for (const [key, label, values] of [
-    ['descriptions', 'Description', String(video.metadata_description || '').split(/\r?\n/)],
-    ['notes', 'Notes', String(video.matchedNote || '').split(/\r?\n/)],
-    ['tags', 'Tags', video.tags || []],
-  ]) {
-    if (!fields.includes(key)) continue;
-    const rows = values.map(value => key === 'notes' ? searchHighlight.snippetHtml(value) : searchHighlight.textHtml(value, query))
-      .filter(html => html.includes('<mark ')).map(html => ({html}));
-    if (rows.length) groups.push({key, label, rows});
-  }
   for (const [id, lines] of Object.entries(result.channelMatches || {})) {
     if (!lines.length) continue;
     const plugin = browserSearchPlugin(id);
@@ -8007,52 +8076,22 @@ function groupedVideoCard(result, query, fields, layout) {
       const seconds = Math.floor(Number(line.offsetMs) / 1000);
       const time = line.offsetMs == null ? '' : `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
       const prefix = [time, line.label].filter(Boolean).join(' · ');
-      return {href: href(id, line.target), html: (prefix ? escapeHtml(prefix) + ' · ' : '') + searchHighlight.snippetHtml(line.snippet)};
+      return {href: href(id, line.target), html: (prefix ? escapeHtml(prefix) + ' · ' : '') + searchHighlight.hitHtml(line)};
     });
     groups.push({key: id, label: plugin?.search?.label || id, href: href(id, '', lines[0]?.target), rows});
   }
-  const content = document.createElement('div');
-  content.className = 'video-match-lines';
-  function renderLines(mode) {
-    const limit = mode === 'compact' ? 1 : mode === 'grid' ? 3 : Infinity;
-    content.replaceChildren(...groups.map(group => {
-      const section = document.createElement('section');
-      section.dataset.matchType = group.key;
-      const heading = document.createElement(group.href ? 'a' : 'span');
-      heading.className = 'details';
-      heading.textContent = group.label;
-      if (group.href) heading.href = group.href;
-      section.append(heading);
-      for (const row of group.rows.slice(0, limit)) {
-        const node = document.createElement(row.href ? 'a' : 'div');
-        node.className = group.key === 'tags' ? 'match-line annotation-tag' : 'match-line';
-        if (row.href) node.href = row.href;
-        node.innerHTML = row.html;
-        section.append(node);
-      }
-      if (group.rows.length > limit) {
-        const more = document.createElement('span');
-        more.textContent = '…';
-        more.setAttribute('role', 'img');
-        more.setAttribute('aria-label', more.title = `${group.rows.length - limit} more ${group.label.toLowerCase()} matches`);
-        section.append(more);
-      }
-      return section;
-    }));
-  }
-  videoMatchRenderers.set(content, renderLines);
-  renderLines(layout);
+  const hits = standaloneTrack ? result.item.searchHits : [...(video.searchHits || []), ...(result.trackSearchHits || [])];
   const url = trackUrl || href();
-  return searchVideoCardFor(video, {
+  const card = searchVideoCardFor(video, {
+    ...options,
     resultKind: standaloneTrack ? video.provider_label : undefined,
-    searchMatches: groups.length ? content : undefined,
     localUrl: url,
     thumbnailHref: url,
     thumbnailPlaceholder: true,
-    titleHtml: fields.includes('titles') ? searchHighlight.textHtml(displayVideoTitle(video), query) : undefined,
-    description: groups.some(group => group.key === 'descriptions') ? '' : undefined,
-    hideNotePreview: groups.some(group => group.key === 'notes'),
+    description: hits?.some(hit => hit.field === 'descriptions') ? '' : undefined,
+    hideNotePreview: hits?.some(hit => hit.field === 'notes'),
   });
+  return applyCardSearchHits(card, hits, layout, groups);
 }
 
 function searchResultCardFor(result, options = {}) {
@@ -8085,47 +8124,28 @@ function searchResultCardFor(result, options = {}) {
         thumbnailHref: localVideoHref(video.video_id), thumbnailPlaceholder: true,
       });
       if (plugin.search.cardClass) card.classList.add(plugin.search.cardClass);
-      return card;
+      return applyCardSearchHits(card, result.item.searchHits, options.layout);
     }
     const card = plugin?.search?.renderResult?.(
       result.item,
       browserPluginHost(result.pluginId),
     );
-    if (card instanceof HTMLElement) return card;
+    if (card instanceof HTMLElement) return applyCardSearchHits(card, result.item.searchHits, options.layout);
   }
   let card;
   if (result.kind === 'playlist') {
     card = cardFor(result.item, { resultKind: 'Playlist' });
   }
   if (!card && result.kind === 'clip') {
-    const clip = result.item;
-    const query = String(options.query || '');
-    const searchFields = new Set(options.searchFields || []);
-    card = clipCardFor(clip, {
-      titleHtml: query && searchFields.has('titles')
-        ? searchHighlight.textHtml(clip.title || clip.clip_id || '', query)
-        : undefined,
-    });
+    card = clipCardFor(result.item);
   }
   if (!card && result.kind === 'channel') {
     card = channelCardFor(result.item, { resultKind: 'Channel' });
   }
   if (!card) {
-    const video = result.item;
-    const query = String(options.query || '');
-    const searchFields = new Set(options.searchFields || []);
-    const titleText = displayVideoTitle(video);
-    const descriptionText = String(video.metadata_description || '');
-    card = searchVideoCardFor(video, {
-      titleHtml: query && searchFields.has('titles')
-        ? searchHighlight.textHtml(titleText, query)
-        : undefined,
-      descriptionHtml: query && descriptionText && searchFields.has('descriptions')
-        ? searchHighlight.excerptHtml(descriptionText, query)
-        : undefined,
-    });
+    card = searchVideoCardFor(result.item);
   }
-  return SearchResultPresentations.apply(card, options.presentation);
+  return SearchResultPresentations.apply(applyCardSearchHits(card, result.item.searchHits, options.layout), options.presentation);
 }
 
 function channelCardFor(channel, options = {}) {

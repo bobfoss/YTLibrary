@@ -113,6 +113,12 @@ facts, transient PIDs, or other runtime-only data here.
 
 ## Browser And Search Model
 
+- Search payloads provide structured match evidence for visible cards and
+  History occurrences. Core paints all matches using one theme style.
+  Providers can supply plain-text match segments or delimited FTS text, and
+  existing marked snippets remain supported. Cards display a labeled excerpt
+  when the matching text is outside the visible fields for that layout.
+
 - Search is the default library surface. `/search` is broad omni-search;
   `/videos`, `/clips`, `/playlists`, and `/channels` provide canonical scoped
   contexts.

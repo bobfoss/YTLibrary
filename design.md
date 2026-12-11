@@ -799,6 +799,9 @@ The browser `host` object passed to extension functions contains:
   centered on the first match; `before` and `after` are optional lengths.
 - `ui.searchHighlight.snippetHtml(snippet)`: escapes everything and restores
   only literal `<mark>`/`</mark>` delimiters as YTL search-highlight markup.
+- `ui.searchHighlight.hitHtml(hit)` and `ui.searchHighlight.apply(node, hit)`:
+  render structured evidence using the same escaped text and themed markup as
+  native cards. Use these for search excerpts and highlighted detail text.
 
 Shared video cards accept a cached `thumbnailPath` and an optional HTTPS
 `thumbnailUrl` fallback. The cached image takes precedence; remote artwork uses
@@ -1045,7 +1048,18 @@ Providers match by YouTube ID through their existing descriptors or scoped match
 IDs. Core still accepts the legacy `channel_search_lines` hook and exposes its
 results under the existing `channelMatches` response key. Each line has
 a plugin-owned stable `target`, a marked `snippet`, and optional `offsetMs` and
-`label`. Omni-search requests the same grouping with `group_video_matches=1`.
+`label`. With `search_hit_segments_v1` (browser feature `searchHitSegments: 1`),
+return a provider-defined `field` and `segments` such as
+`[{"text":"At the "},{"text":"Café","match":true}]` for precise matches.
+For SQLite FTS, a provider can supply `markedText` delimited by U+FDD0 and
+U+FDD1 instead. The host normalizes either to plain text and match flags. The
+legacy snippet remains accepted for existing providers. Standalone result
+items can carry a `searchHits` array. Providers that declare
+`standalone_search_fields` can implement
+`hydrate_standalone_search_results(ids, query, *, search_fields, **filters)` to
+receive the same supported fields used for result selection. Use the stable
+target to identify a comment, message, or cue when opening its detail panel.
+Omni-search requests the same grouping with `group_video_matches=1`.
 It reuses global descriptors and video match sets, keeping independent entities
 and providers without either excerpt hook on their existing paths. For Most
 liked, a grouped video uses the largest like count among its matching results.
