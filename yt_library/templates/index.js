@@ -1494,7 +1494,7 @@ function searchFieldDefaultChecked(input, homeSearch) {
   return homeSearch && homeDefault !== undefined ? homeDefault === 'true' : input.defaultChecked;
 }
 
-const defaultHistorySearchFields = ['channel_names', 'descriptions', 'titles'];
+const defaultHistorySearchFields = ['channel_names', 'descriptions', 'ids', 'titles'];
 
 function historySearchFields() {
   return new Set(
@@ -5713,7 +5713,7 @@ async function fetchEntitySearchFilters(category, entityId) {
   if (!resultKind || !entityId) return null;
   const params = new URLSearchParams({
     q: entityId,
-    search_fields: 'titles',
+    search_fields: 'ids',
     kinds: resultKind,
     limit: '1',
     offset: '0',

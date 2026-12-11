@@ -502,6 +502,15 @@ def _search_text_match(pattern: str, *fields: str) -> str:
     ) + ")"
 
 
+def _title_or_id_match(
+    pattern: str, search_fields: Collection[str], title: str, *identifiers: str,
+) -> str:
+    columns = [title] if title and "titles" in search_fields else []
+    if "ids" in search_fields:
+        columns.extend(identifiers)
+    return _search_text_match(pattern, *columns) if columns else "0"
+
+
 def _video_candidate_query(
     *,
     scope: str,
@@ -513,12 +522,12 @@ def _video_candidate_query(
     has_annotation_search_matches: bool = False,
 ) -> tuple[str, dict[str, Any]]:
     params: dict[str, Any] = {"query": f"%{_omni_like_pattern(query.strip())[1:-1]}%"}
-    active_search_fields = {"titles", "descriptions"} if search_fields is None else search_fields
+    active_search_fields = {"titles", "descriptions", "ids"} if search_fields is None else search_fields
     if search_fields is None and scope != "channel":
         active_search_fields.add("channel_names")
     search_clauses = []
-    if "titles" in active_search_fields:
-        search_clauses.append(_search_text_match(":query", "v.title", "v.video_id"))
+    if active_search_fields & {"titles", "ids"}:
+        search_clauses.append(_title_or_id_match(":query", active_search_fields, "v.title", "v.video_id"))
     if "channel_names" in active_search_fields:
         search_clauses.append(_search_text_match(":query", "ch.title", "ch.aliases"))
     if "descriptions" in active_search_fields:
@@ -1762,7 +1771,7 @@ def video_summaries_data(
     }
 
 
-OMNI_SEARCH_FIELDS = {"channel_names", "titles", "descriptions", "notes", "tags"}
+OMNI_SEARCH_FIELDS = {"channel_names", "titles", "descriptions", "ids", "notes", "tags"}
 OMNI_SEARCH_SORTS = {
     "recently_subscribed",
     "relevance",
@@ -2526,9 +2535,7 @@ def _omni_video_sql_data(
     *,
     params: dict[str, Any],
     query: str,
-    search_titles: bool,
-    search_channel_names: bool,
-    search_descriptions: bool,
+    search_fields: set[str],
     has_annotation_search_matches: bool,
     annotation_search_match_sql: str,
     has_video_search_matches: bool,
@@ -2569,16 +2576,16 @@ def _omni_video_sql_data(
     )
     _populate_omni_video_facet_table(conn, active_video_facet_memberships)
 
-    video_title_match = _search_text_match(":pattern", "v.title", "v.video_id")
+    video_title_match = _title_or_id_match(":pattern", search_fields, "v.title", "v.video_id")
     video_channel_match = _search_text_match(":pattern", "ch.title", "ch.aliases")
     video_description_match = "lower(v.description) LIKE :pattern ESCAPE '\\'"
     video_matches = []
     if query:
-        if search_titles:
+        if search_fields & {"titles", "ids"}:
             video_matches.append(video_title_match)
-        if search_channel_names:
+        if "channel_names" in search_fields:
             video_matches.append(video_channel_match)
-        if search_descriptions:
+        if "descriptions" in search_fields:
             video_matches.append(video_description_match)
         if has_annotation_search_matches:
             video_matches.append(annotation_search_match_sql)
@@ -2600,10 +2607,8 @@ def _omni_video_sql_data(
             NULLIF(added_at, ''), NULLIF(metadata_upload_date, ''), updated_at, ''
         )"""
     )
-    video_title_hit = (
-        "1" if not query else (video_title_match if search_titles else "0")
-    )
-    video_channel_hit = video_channel_match if query and search_channel_names else "0"
+    video_title_hit = "1" if not query else video_title_match
+    video_channel_hit = video_channel_match if query and "channel_names" in search_fields else "0"
     availability_sql = _video_availability_category_sql(
         video_id="video_id",
         availability="availability",
@@ -3315,6 +3320,7 @@ def omni_search_data(
         else ":channel_group_key = ''"
     )
     search_titles = "titles" in active_search_fields
+    search_ids = "ids" in active_search_fields
     search_channel_names = "channel_names" in active_search_fields
     search_descriptions = "descriptions" in active_search_fields
     annotation_matches = annotation_search_matches(
@@ -3550,18 +3556,21 @@ def omni_search_data(
     if "clip" in active_result_kinds and (
         not query
         or search_titles
+        or search_ids
         or search_channel_names
         or has_clip_search_matches
         or bool(annotation_matches.get("clip"))
     ):
-        clip_title_match = _search_text_match(":pattern", "c.title", "c.clip_id", "c.source_video_id")
+        clip_title_match = _title_or_id_match(
+            ":pattern", active_search_fields, "c.title", "c.clip_id", "c.source_video_id",
+        )
         clip_channel_match = _search_text_match(
             ":pattern", "owner.title", "c.owner_title", "owner.aliases",
             "source_channel.title", "source_channel.aliases",
         )
         clip_matches = []
         if query:
-            if search_titles:
+            if search_titles or search_ids:
                 clip_matches.append(clip_title_match)
             if search_channel_names:
                 clip_matches.append(clip_channel_match)
@@ -3571,7 +3580,7 @@ def omni_search_data(
                 clip_matches.append(annotation_match_sql["clip"])
         else:
             clip_matches.append("1 = 1")
-        clip_title_hit = "1" if not query else (clip_title_match if search_titles else "0")
+        clip_title_hit = "1" if not query else clip_title_match
         for row in conn.execute(
             f"""
             SELECT c.*,
@@ -3637,14 +3646,17 @@ def omni_search_data(
             results.append(result)
 
     if "playlist" in active_result_kinds and (
-        not query or search_titles or search_channel_names or search_descriptions or bool(annotation_matches.get("playlist"))
+        not query or search_titles or search_ids or search_channel_names
+        or search_descriptions or bool(annotation_matches.get("playlist"))
     ):
-        playlist_title_match = _search_text_match(":pattern", "p.title", "p.playlist_id", "p.owner_channel_id")
+        playlist_title_match = _title_or_id_match(
+            ":pattern", active_search_fields, "p.title", "p.playlist_id", "p.owner_channel_id",
+        )
         playlist_channel_match = _search_text_match(":pattern", "owner.title", "owner.aliases")
         playlist_description_match = "lower(p.description) LIKE :pattern ESCAPE '\\'"
         playlist_matches = []
         if query:
-            if search_titles:
+            if search_titles or search_ids:
                 playlist_matches.append(playlist_title_match)
             if search_channel_names:
                 playlist_matches.append(playlist_channel_match)
@@ -3654,9 +3666,7 @@ def omni_search_data(
                 playlist_matches.append(annotation_match_sql["playlist"])
         else:
             playlist_matches.append("1 = 1")
-        playlist_title_hit = (
-            "1" if not query else (playlist_title_match if search_titles else "0")
-        )
+        playlist_title_hit = "1" if not query else playlist_title_match
         playlist_channel_hit = playlist_channel_match if query and search_channel_names else "0"
         for row in conn.execute(
             f"""
@@ -3704,15 +3714,15 @@ def omni_search_data(
             ))
 
     if "channel" in active_result_kinds and (
-        not query or search_titles or search_channel_names or search_descriptions or bool(annotation_matches.get("channel"))
+        not query or search_ids or search_channel_names or search_descriptions or bool(annotation_matches.get("channel"))
     ):
-        channel_title_match = _search_text_match(":pattern", "ch.channel_id")
+        channel_id_match = _search_text_match(":pattern", "ch.channel_id")
         channel_name_match = _search_text_match(":pattern", "ch.title", "ch.aliases")
         channel_description_match = "lower(ch.description || ' ' || ch.status_reason) LIKE :pattern ESCAPE '\\'"
         channel_matches = []
         if query:
-            if search_titles:
-                channel_matches.append(channel_title_match)
+            if search_ids:
+                channel_matches.append(channel_id_match)
             if search_channel_names:
                 channel_matches.append(channel_name_match)
             if search_descriptions:
@@ -3721,14 +3731,14 @@ def omni_search_data(
                 channel_matches.append(annotation_match_sql["channel"])
         else:
             channel_matches.append("1 = 1")
-        channel_title_hit = (
-            "1" if not query else (channel_title_match if search_titles else "0")
+        channel_id_hit = (
+            "1" if not query else (channel_id_match if search_ids else "0")
         )
         channel_name_hit = channel_name_match if query and search_channel_names else "0"
         for row in conn.execute(
             f"""
             SELECT ch.*,
-                   CASE WHEN {channel_title_hit} OR {channel_name_hit} THEN 1 ELSE 0 END AS name_or_id_hit,
+                   CASE WHEN {channel_id_hit} OR {channel_name_hit} THEN 1 ELSE 0 END AS name_or_id_hit,
                    CASE WHEN {annotation_match_sql['channel']} THEN 1 ELSE 0 END AS annotation_search_hit
             FROM channels ch
             WHERE ({' OR '.join(f'({match})' for match in channel_matches)})
@@ -3767,6 +3777,7 @@ def omni_search_data(
         and (
             not query
             or search_titles
+            or search_ids
             or search_channel_names
             or search_descriptions
             or has_video_search_matches
@@ -3777,9 +3788,7 @@ def omni_search_data(
             conn,
             params=params,
             query=query,
-            search_titles=search_titles,
-            search_channel_names=search_channel_names,
-            search_descriptions=search_descriptions,
+            search_fields=active_search_fields,
             has_annotation_search_matches=bool(annotation_matches.get("video")),
             annotation_search_match_sql=annotation_match_sql["video"],
             has_video_search_matches=has_video_search_matches,
@@ -4301,7 +4310,7 @@ def clip_detail_data(conn: sqlite3.Connection, clip_id: str) -> dict[str, Any] |
     payload = omni_search_data(
         conn,
         clip_id,
-        search_fields={"titles"},
+        search_fields={"ids"},
         result_kinds={"clip"},
         limit=10,
     )
@@ -4313,7 +4322,7 @@ def clip_detail_data(conn: sqlite3.Connection, clip_id: str) -> dict[str, Any] |
     return None
 
 
-HISTORY_SEARCH_FIELDS = {"channel_names", "titles", "descriptions"}
+HISTORY_SEARCH_FIELDS = {"channel_names", "titles", "descriptions", "ids"}
 
 
 def _active_history_search_fields(search_fields: set[str] | None) -> set[str]:
@@ -4331,9 +4340,9 @@ def _history_filter_conditions(
     if normalized_query:
         active_search_fields = _active_history_search_fields(search_fields)
         search_conditions: list[str] = []
-        if "titles" in active_search_fields:
-            search_conditions.append(_search_text_match(
-                "?1", "COALESCE(NULLIF(v.title, ''), he.provider_title)", "he.video_id",
+        if active_search_fields & {"titles", "ids"}:
+            search_conditions.append(_title_or_id_match(
+                "?1", active_search_fields, "COALESCE(NULLIF(v.title, ''), he.provider_title)", "he.video_id",
             ))
         if "channel_names" in active_search_fields:
             search_conditions.append(_search_text_match(

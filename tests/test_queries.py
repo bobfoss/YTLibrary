@@ -1425,7 +1425,7 @@ class NormalizedReadModelTests(unittest.TestCase):
             ["members1"],
         )
 
-    def test_search_fields_separate_channel_names_from_titles_and_ids(self) -> None:
+    def test_search_fields_separate_channel_names_titles_and_ids(self) -> None:
         self.add_video("example-v1", "Example video", "UCexample")
         self.conn.execute("UPDATE channels SET title='Distinct Creator' WHERE channel_id='UCexample'")
         self.conn.execute("INSERT INTO playlists(playlist_id,title,owner_channel_id) VALUES ('PLexample','Series','UCexample')")
@@ -1436,6 +1436,7 @@ class NormalizedReadModelTests(unittest.TestCase):
 
         titles = {"titles"}
         channel_names = {"channel_names"}
+        ids = {"ids"}
         self.assertEqual(omni_search_data(self.conn, "distinct creator", search_fields=titles)["results"], [])
         channel_results = omni_search_data(self.conn, "distinct creator", search_fields=channel_names)["results"]
         self.assertCountEqual([row["kind"] for row in channel_results], ["channel", "video", "clip", "playlist"])
@@ -1445,9 +1446,13 @@ class NormalizedReadModelTests(unittest.TestCase):
             ("video", "example-v1"), ("playlist", "PLexample"), ("channel", "UCexample"), ("clip", "clip-example"),
         ]:
             with self.subTest(kind=kind):
-                data = omni_search_data(self.conn, entity_id, search_fields=titles, result_kinds={kind})
+                self.assertEqual(omni_search_data(
+                    self.conn, entity_id, search_fields=titles, result_kinds={kind},
+                )["total"], 0)
+                data = omni_search_data(self.conn, entity_id, search_fields=ids, result_kinds={kind})
                 self.assertEqual(data["total"], 1)
                 self.assertEqual(data["results"][0]["item"][f"{kind}_id"], entity_id)
+        self.assertEqual(omni_search_data(self.conn, "example video", search_fields=ids)["total"], 0)
         for scope in [{"playlist_id": "PLexample"}, {"scope": "channel", "channel_id": "UCexample"}]:
             self.assertEqual(video_collection_data(
                 self.conn, query="distinct creator", search_fields=titles, **scope,
@@ -1455,7 +1460,13 @@ class NormalizedReadModelTests(unittest.TestCase):
             self.assertEqual(video_collection_data(
                 self.conn, query="distinct creator", search_fields=channel_names, **scope,
             )["total"], 1)
+            self.assertEqual(video_collection_data(
+                self.conn, query="example-v1", search_fields=ids, **scope,
+            )["total"], 1)
         self.assertEqual(history_search_data(self.conn, "distinct creator", search_fields=titles)["watch"], [])
+        self.assertEqual(history_search_data(self.conn, "example-v1", search_fields=titles)["watch"], [])
+        self.assertEqual(history_search_data(self.conn, "example-v1", search_fields=ids)["watch"][0]["video_id"],
+                         "example-v1")
         self.assertEqual(history_search_data(self.conn, "distinct creator", search_fields=channel_names)["watch"][0]["video_id"],
                          "example-v1")
         self.assertEqual(history_activity_data(self.conn, query="distinct creator", search_fields=channel_names)["activity"][0]["watch_count"], 1)
