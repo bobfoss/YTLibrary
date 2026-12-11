@@ -631,11 +631,14 @@ function browserSearchFieldAppliesToCurrentContext(plugin) {
 
 function nativeSearchFieldApplies(key, scope) {
   if (scope === 'history') return defaultHistorySearchFields.includes(key);
+  if (scope === 'channel-detail') return key !== 'channel_names';
   return scope !== 'channels' || key !== 'titles';
 }
 
 function syncSearchFieldVisibility() {
-  const scope = selected === '__history__' ? 'history' : searchContextKind();
+  let scope = searchContextKind();
+  if (selected === '__history__') scope = 'history';
+  if (selected.startsWith('__channel__:')) scope = 'channel-detail';
   for (const input of searchFields) {
     const label = input.closest('label');
     const pluginId = label.dataset.browserPluginSearchField;
@@ -2060,7 +2063,7 @@ function applyPlaylistLocation(playlistId, params) {
   playlistDuplicatesOnly = params.get('duplicates') === '1';
 }
 
-function applySearchLocation(pathname, params) {
+function applySearchLocation(pathname, params, fieldScope = '') {
   historyNavigationDate = '';
   pendingHistoryDate = '';
   activeSearchScope = searchScopes.find(kind => pathname === `/${kind}`) || '';
@@ -2078,7 +2081,7 @@ function applySearchLocation(pathname, params) {
   const searchInParam = params.get('in');
   if (searchInParam !== null) {
     const requested = searchInParam === '__none__' ? [] : searchInParam.split(',').filter(Boolean);
-    const applicable = requested.filter(key => nativeSearchFieldApplies(key, activeSearchScope));
+    const applicable = requested.filter(key => nativeSearchFieldApplies(key, fieldScope || activeSearchScope));
     if (applicable.length !== requested.length) params.set('in', applicable.join(',') || '__none__');
     const active = new Set(applicable);
     for (const input of searchFields) {
@@ -2280,7 +2283,7 @@ function selectionFromLocation() {
     const channelId = decodeURIComponent(parts[1]);
     if (channelId) {
       channelDetailSearchActive = params.has('q');
-      applySearchLocation('/videos', params);
+      applySearchLocation('/videos', params, 'channel-detail');
       if (!channelDetailSearchActive) applyPaginationParams(params, true);
       channelDetailTab = channelDetailTabFromParams(params);
       return channelSelection(channelId);

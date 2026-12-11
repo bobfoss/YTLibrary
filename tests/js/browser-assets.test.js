@@ -573,7 +573,7 @@ test('channel detail search stays scoped to channel-owned videos', () => {
 
   assert.match(indexSource, /let channelDetailSearchActive = false/);
   assert.match(indexSource, /function searchContextKind\(\)[\s\S]{0,160}selected\.startsWith\('__channel__:'\)[\s\S]{0,40}'videos'/);
-  assert.match(indexSource, /channelDetailSearchActive = params\.has\('q'\)[\s\S]{0,100}applySearchLocation\('\/videos', params\)/);
+  assert.match(indexSource, /channelDetailSearchActive = params\.has\('q'\)[\s\S]{0,100}applySearchLocation\('\/videos', params, 'channel-detail'\)/);
   assert.match(indexSource, /selected\.startsWith\('__channel__:'\)[\s\S]{0,120}'Search channel'/);
   assert.match(indexSource, /function hydrateChannelVideoSearchFilters\(channelId, channelLabel, generation\)[\s\S]{0,100}fetchChannelSearch\(channelId, '', 1, 1\)/);
   assert.match(indexSource, /function hydrateChannelVideoSearchFilters[\s\S]{0,650}renderChannelVideoSearchFacets\(payload\)[\s\S]{0,120}setPresetLinkLabel\('videos', channelLabel \|\| channelId\)/);

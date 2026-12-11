@@ -137,7 +137,8 @@ facts, transient PIDs, or other runtime-only data here.
   collection section (Meta by default). Channels is the first Search in
   option and covers creator names, channel names and aliases. Titles matches
   item titles, and IDs is a separate field below Descriptions. The Channels
-  list omits Titles. Searching inside a channel still offers video titles.
+  list omits Titles. Searching inside a channel offers video titles and omits
+  Channels because the channel is already fixed.
 - History is a separate occurrence view with repeated watches, its activity
   heatmap, and chronological paging. It is not another canonical-video search
   preset. Optional `history_occurrences_v1` providers join this read model before

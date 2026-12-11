@@ -224,17 +224,18 @@ test('opt-in search fields honor defaults and round-trip explicit selections thr
   assert.equal(optInField.checked, false);
 });
 
-test('Channels excludes Titles from controls, requests and links while channel videos still search titles', () => {
+test('channel lists omit Titles and channel details omit Channels from controls, requests and links', () => {
   const {context: c, plugin} = setupSearch();
   const field = (key, pluginId) => {
     const label = {dataset: {browserPluginSearchField: pluginId}, style: {}};
     return {dataset: {searchField: key}, checked: true, defaultChecked: true, closest: () => label};
   };
+  const channels = field('channel_names');
   const titles = field('titles');
   const provider = field('example', plugin.id);
   const urls = [];
   Object.assign(c, {
-    searchFields: [field('channel_names'), titles, field('descriptions'), field('ids'), field('notes'), field('tags'), provider],
+    searchFields: [channels, titles, field('descriptions'), field('ids'), field('notes'), field('tags'), provider],
     browserPlugins: new Map([[plugin.id, plugin]]), browserPluginSupports: () => true,
     browserSearchFieldAppliesToCurrentContext: () => c.searchContextKind() === 'videos',
     defaultHistorySearchFields: ['channel_names', 'descriptions', 'ids', 'titles'],
@@ -251,12 +252,17 @@ test('Channels excludes Titles from controls, requests and links while channel v
   c.syncSearchFieldVisibility();
   assert.equal(titles.closest().hidden, true);
   assert.equal(titles.disabled, true);
+  assert.equal(channels.closest().hidden, false);
   assert.equal(c.searchFieldParamValue(), 'channel_names,descriptions,ids,notes,tags');
   assert.equal(c.searchUrl(), '/channels');
   for (const [selected, scope] of [['__channel__:example', 'videos'], ['__search__', 'videos'],
     ['__search__', 'playlists'], ['__search__', 'clips'], ['__search__', ''], ['__history__', '']]) {
     Object.assign(c, {selected, activeSearchScope: scope});
     c.syncSearchFieldVisibility();
+    const channelDetail = selected.startsWith('__channel__:');
+    assert.equal(channels.closest().hidden, channelDetail);
+    assert.equal(channels.disabled, channelDetail);
+    assert.equal(c.activeSearchFields().has('channel_names'), !channelDetail);
     assert.equal(titles.closest().hidden, false);
     assert.equal(c.activeSearchFields().has('titles'), true);
     assert.equal(provider.disabled, scope !== 'videos');
@@ -967,9 +973,12 @@ test('scoped links omit standalone result options and retain their query and pag
   assert.equal(context.searchUrl(), '/videos?q=needle&page=2');
   assert.equal(context.browserPluginSearchFilters(plugin).first, true);
 
-  context.window.location = {pathname: '/channels/@example', search: '?plugin-example=0&q=&page=2'};
+  context.window.location = {pathname: '/channels/@example', search: '?plugin-example=0&q=&in=channel_names,titles&page=2'};
   assert.equal(context.selectionFromLocation(), '__channel__:@example');
   assert.equal(context.channelDetailSearchActive, true);
-  assert.deepEqual(replaced.pop(), [context.history.state, '', '/channels/@example?q=&page=2']);
-  assert.equal(context.acceptedBrowserUrl, '/channels/@example?q=&page=2');
+  assert.deepEqual(replaced.pop(), [context.history.state, '', '/channels/@example?q=&in=titles&page=2']);
+  assert.equal(context.acceptedBrowserUrl, '/channels/@example?q=&in=titles&page=2');
+  context.window.location.search = '?q=needle&in=channel_names';
+  assert.equal(context.selectionFromLocation(), '__channel__:@example');
+  assert.equal(context.acceptedBrowserUrl, '/channels/@example?q=needle&in=__none__');
 });
