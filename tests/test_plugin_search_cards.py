@@ -336,6 +336,11 @@ class PluginSearchBoundaryTests(unittest.TestCase):
         self.assertTrue(result["descriptors"][0]["standalone"])
         self.assertNotIn("history_event_id", result["descriptors"][0])
         self.assertEqual(result["descriptors"][1]["history_event_id"], "plugin:example:listen")
+        self.plugin.standalone_search_fields = frozenset({"titles", "channel_names"})
+        server.plugin_search_card_query_data(self.manager, {
+            "standalone_result_plugin": ["example"], "search_fields": ["channel_names,notes"],
+        }, "creator")
+        self.plugin.standalone_search_result_descriptors.assert_called_with("creator", search_fields={"channel_names"})
         self.assertEqual(result["descriptors"][1]["play_count"], 4)
         self.plugin.hydrate_search_results.return_value = {"exact": {"title": "Track"}}
         page = {"results": [{"kind": "plugin", "pluginId": "example", "id": "exact", "item": {"play_count": 4}}]}

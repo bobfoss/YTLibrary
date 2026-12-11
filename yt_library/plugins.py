@@ -2160,10 +2160,14 @@ class PluginManager:
 
     def standalone_search_result_descriptors(
         self, plugin_id: str, query: str, *, filters: Mapping[str, bool] | None = None,
+        search_fields: set[str] | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, int]]:
-        payload = self._search_card_handler(plugin_id, "standalone_search_result_descriptors")(
-            query, **self._search_filter_kwargs(plugin_id, filters),
-        )
+        instance = self._search_instance(plugin_id)
+        options = self._search_filter_kwargs(plugin_id, filters)
+        declared_fields = getattr(instance, "standalone_search_fields", None)
+        if search_fields is not None and isinstance(declared_fields, (set, frozenset)):
+            options["search_fields"] = search_fields & declared_fields
+        payload = self._search_card_handler(plugin_id, "standalone_search_result_descriptors")(query, **options)
         if not isinstance(payload, Mapping):
             raise TypeError("Standalone search must return descriptors and filter counts")
         counts = payload.get("filterCounts", {})

@@ -496,8 +496,10 @@ def playlist_detail_data(conn: sqlite3.Connection, playlist_id: str) -> dict[str
     return next((row for row in _playlist_rows(conn) if row.get("playlist_id") == playlist_id), None)
 
 
-def _channel_video_title_match(pattern: str) -> str:
-    return f"lower(COALESCE(v.title, '') || ' ' || COALESCE(v.video_id, '')) LIKE {pattern} ESCAPE '\\'"
+def _search_text_match(pattern: str, *fields: str) -> str:
+    return "(" + " OR ".join(
+        f"lower(COALESCE({field}, '')) LIKE {pattern} ESCAPE '\\'" for field in fields
+    ) + ")"
 
 
 def _video_candidate_query(
@@ -511,15 +513,14 @@ def _video_candidate_query(
     has_annotation_search_matches: bool = False,
 ) -> tuple[str, dict[str, Any]]:
     params: dict[str, Any] = {"query": f"%{_omni_like_pattern(query.strip())[1:-1]}%"}
-    active_search_fields = {"titles", "descriptions"} if search_fields is None else set(search_fields)
+    active_search_fields = {"titles", "descriptions"} if search_fields is None else search_fields
+    if search_fields is None and scope != "channel":
+        active_search_fields.add("channel_names")
     search_clauses = []
     if "titles" in active_search_fields:
-        search_clauses.append(
-            _channel_video_title_match(":query")
-            if scope == "channel"
-            else "lower(COALESCE(v.title, '') || ' ' || COALESCE(ch.title, '') || ' ' || "
-            "COALESCE(v.video_id, '')) LIKE :query ESCAPE '\\'"
-        )
+        search_clauses.append(_search_text_match(":query", "v.title", "v.video_id"))
+    if "channel_names" in active_search_fields:
+        search_clauses.append(_search_text_match(":query", "ch.title", "ch.aliases"))
     if "descriptions" in active_search_fields:
         search_clauses.append("lower(COALESCE(v.description, '')) LIKE :query ESCAPE '\\'")
     if has_video_search_matches:
@@ -1761,7 +1762,7 @@ def video_summaries_data(
     }
 
 
-OMNI_SEARCH_FIELDS = {"titles", "descriptions", "notes", "tags"}
+OMNI_SEARCH_FIELDS = {"channel_names", "titles", "descriptions", "notes", "tags"}
 OMNI_SEARCH_SORTS = {
     "recently_subscribed",
     "relevance",
@@ -2526,6 +2527,7 @@ def _omni_video_sql_data(
     params: dict[str, Any],
     query: str,
     search_titles: bool,
+    search_channel_names: bool,
     search_descriptions: bool,
     has_annotation_search_matches: bool,
     annotation_search_match_sql: str,
@@ -2567,28 +2569,15 @@ def _omni_video_sql_data(
     )
     _populate_omni_video_facet_table(conn, active_video_facet_memberships)
 
-    video_title_match = """
-        (
-          lower(
-            v.title || ' ' || COALESCE(ch.title, '') || ' ' || v.video_id || ' ' ||
-            v.reaction || ' ' || v.availability
-          ) LIKE :pattern ESCAPE '\\'
-          OR EXISTS (
-            SELECT 1
-            FROM playlist_items search_pi
-            JOIN playlists search_p ON search_p.playlist_id = search_pi.playlist_id
-            WHERE search_pi.video_id = v.video_id
-              AND lower(search_p.title) LIKE :pattern ESCAPE '\\'
-          )
-        )
-    """
-    if video_channel_id:
-        video_title_match = _channel_video_title_match(":pattern")
+    video_title_match = _search_text_match(":pattern", "v.title", "v.video_id")
+    video_channel_match = _search_text_match(":pattern", "ch.title", "ch.aliases")
     video_description_match = "lower(v.description) LIKE :pattern ESCAPE '\\'"
     video_matches = []
     if query:
         if search_titles:
             video_matches.append(video_title_match)
+        if search_channel_names:
+            video_matches.append(video_channel_match)
         if search_descriptions:
             video_matches.append(video_description_match)
         if has_annotation_search_matches:
@@ -2614,6 +2603,7 @@ def _omni_video_sql_data(
     video_title_hit = (
         "1" if not query else (video_title_match if search_titles else "0")
     )
+    video_channel_hit = video_channel_match if query and search_channel_names else "0"
     availability_sql = _video_availability_category_sql(
         video_id="video_id",
         availability="availability",
@@ -2724,6 +2714,7 @@ def _omni_video_sql_data(
                  v.ai_disclosure,
                  COALESCE(v.note, '') AS note,
                  CASE WHEN {video_title_hit} THEN 1 ELSE 0 END AS title_hit,
+                 CASE WHEN {video_channel_hit} THEN 1 ELSE 0 END AS channel_name_hit,
                  CASE WHEN ({native_text_match}) THEN 1 ELSE 0 END AS native_text_hit,
                  CASE WHEN {video_search_match_sql} THEN 1 ELSE 0 END AS plugin_search_hit,
                  CASE WHEN {annotation_search_match_sql} THEN 1 ELSE 0 END AS annotation_search_hit
@@ -2750,6 +2741,7 @@ def _omni_video_sql_data(
           SELECT video_id,
                  source_order,
                  title_hit,
+                 channel_name_hit,
                  native_text_hit,
                  plugin_search_hit,
                  annotation_search_hit,
@@ -2798,6 +2790,7 @@ def _omni_video_sql_data(
                  END AS uploader_category_category,
                  CASE
                    WHEN title_hit = 1 THEN 0
+                   WHEN channel_name_hit = 1 THEN 2
                    WHEN annotation_search_hit = 1 THEN 2
                    ELSE 3
                  END AS score,
@@ -3059,7 +3052,7 @@ def _omni_video_sql_data(
             "kind": "video",
             "score": int(row["score"]),
             "matchedDescription": (
-                not title_hit and not annotation_search_hit
+                not title_hit and not row["channel_name_hit"] and not annotation_search_hit
                 and (bool(row["native_text_hit"]) if video_channel_id else not plugin_search_hit)
             ),
             "item": item,
@@ -3224,6 +3217,8 @@ def omni_search_data(
     active_search_fields = set(
         search_fields if search_fields is not None else OMNI_SEARCH_FIELDS
     ) & OMNI_SEARCH_FIELDS
+    if search_fields is None and video_channel_id:
+        active_search_fields.discard("channel_names")
     default_sort = "relevance" if query and not video_channel_id else "newest"
     sort = sort if sort in OMNI_SEARCH_SORTS else default_sort
     if sort == "recently_subscribed" and active_result_kinds != {"channel"}:
@@ -3320,6 +3315,7 @@ def omni_search_data(
         else ":channel_group_key = ''"
     )
     search_titles = "titles" in active_search_fields
+    search_channel_names = "channel_names" in active_search_fields
     search_descriptions = "descriptions" in active_search_fields
     annotation_matches = annotation_search_matches(
         conn,
@@ -3554,20 +3550,21 @@ def omni_search_data(
     if "clip" in active_result_kinds and (
         not query
         or search_titles
+        or search_channel_names
         or has_clip_search_matches
         or bool(annotation_matches.get("clip"))
     ):
-        clip_title_match = """
-            lower(
-              c.title || ' ' || c.clip_id || ' ' || c.owner_title || ' ' ||
-              COALESCE(owner.title, '') || ' ' || COALESCE(source.title, '') || ' ' ||
-              COALESCE(source_channel.title, '') || ' ' || COALESCE(c.source_video_id, '')
-            ) LIKE :pattern ESCAPE '\\'
-        """
+        clip_title_match = _search_text_match(":pattern", "c.title", "c.clip_id", "c.source_video_id")
+        clip_channel_match = _search_text_match(
+            ":pattern", "owner.title", "c.owner_title", "owner.aliases",
+            "source_channel.title", "source_channel.aliases",
+        )
         clip_matches = []
         if query:
             if search_titles:
                 clip_matches.append(clip_title_match)
+            if search_channel_names:
+                clip_matches.append(clip_channel_match)
             if has_clip_search_matches:
                 clip_matches.append(clip_search_match_sql)
             if annotation_matches.get("clip"):
@@ -3640,19 +3637,17 @@ def omni_search_data(
             results.append(result)
 
     if "playlist" in active_result_kinds and (
-        not query or search_titles or search_descriptions or bool(annotation_matches.get("playlist"))
+        not query or search_titles or search_channel_names or search_descriptions or bool(annotation_matches.get("playlist"))
     ):
-        playlist_title_match = """
-            lower(
-              p.title || ' ' || COALESCE(owner.title, '') || ' ' ||
-              COALESCE(p.owner_channel_id, '') || ' ' || p.visibility || ' ' || p.playlist_id
-            ) LIKE :pattern ESCAPE '\\'
-        """
+        playlist_title_match = _search_text_match(":pattern", "p.title", "p.playlist_id", "p.owner_channel_id")
+        playlist_channel_match = _search_text_match(":pattern", "owner.title", "owner.aliases")
         playlist_description_match = "lower(p.description) LIKE :pattern ESCAPE '\\'"
         playlist_matches = []
         if query:
             if search_titles:
                 playlist_matches.append(playlist_title_match)
+            if search_channel_names:
+                playlist_matches.append(playlist_channel_match)
             if search_descriptions:
                 playlist_matches.append(playlist_description_match)
             if annotation_matches.get("playlist"):
@@ -3662,6 +3657,7 @@ def omni_search_data(
         playlist_title_hit = (
             "1" if not query else (playlist_title_match if search_titles else "0")
         )
+        playlist_channel_hit = playlist_channel_match if query and search_channel_names else "0"
         for row in conn.execute(
             f"""
             WITH {_playlist_unavailable_counts_ctes()}
@@ -3675,6 +3671,7 @@ def omni_search_data(
                    COALESCE(owner.thumbnail_path, '') AS owner_channel_thumbnail_path,
                    COALESCE(owner.status, '') AS owner_channel_status,
                    CASE WHEN {playlist_title_hit} THEN 1 ELSE 0 END AS title_hit,
+                   CASE WHEN {playlist_channel_hit} THEN 1 ELSE 0 END AS channel_name_hit,
                    CASE WHEN {annotation_match_sql['playlist']} THEN 1 ELSE 0 END AS annotation_search_hit
             FROM playlists p
             LEFT JOIN playlist_scans ps ON ps.playlist_id = p.playlist_id
@@ -3688,6 +3685,7 @@ def omni_search_data(
         ):
             item = dict(row)
             title_hit = bool(item.pop("title_hit"))
+            channel_name_hit = bool(item.pop("channel_name_hit"))
             annotation_search_hit = bool(item.pop("annotation_search_hit"))
             item["url"] = youtube_playlist_url(item.get("playlist_id") or "")
             item["owner_channel_reference"] = preferred_youtube_channel_reference(
@@ -3700,25 +3698,23 @@ def omni_search_data(
             )
             results.append(_omni_result(
                 "playlist",
-                2 if title_hit else 3 if annotation_search_hit else 5,
+                2 if title_hit else 3 if channel_name_hit or annotation_search_hit else 5,
                 item,
-                matched_description=not title_hit and not annotation_search_hit,
+                matched_description=not title_hit and not channel_name_hit and not annotation_search_hit,
             ))
 
     if "channel" in active_result_kinds and (
-        not query or search_titles or search_descriptions or bool(annotation_matches.get("channel"))
+        not query or search_titles or search_channel_names or search_descriptions or bool(annotation_matches.get("channel"))
     ):
-        channel_title_match = """
-            lower(
-              ch.title || ' ' || ch.channel_id || ' ' || ch.aliases || ' ' ||
-              ch.status
-            ) LIKE :pattern ESCAPE '\\'
-        """
+        channel_title_match = _search_text_match(":pattern", "ch.channel_id")
+        channel_name_match = _search_text_match(":pattern", "ch.title", "ch.aliases")
         channel_description_match = "lower(ch.description || ' ' || ch.status_reason) LIKE :pattern ESCAPE '\\'"
         channel_matches = []
         if query:
             if search_titles:
                 channel_matches.append(channel_title_match)
+            if search_channel_names:
+                channel_matches.append(channel_name_match)
             if search_descriptions:
                 channel_matches.append(channel_description_match)
             if annotation_matches.get("channel"):
@@ -3728,10 +3724,11 @@ def omni_search_data(
         channel_title_hit = (
             "1" if not query else (channel_title_match if search_titles else "0")
         )
+        channel_name_hit = channel_name_match if query and search_channel_names else "0"
         for row in conn.execute(
             f"""
             SELECT ch.*,
-                   CASE WHEN {channel_title_hit} THEN 1 ELSE 0 END AS title_hit,
+                   CASE WHEN {channel_title_hit} OR {channel_name_hit} THEN 1 ELSE 0 END AS name_or_id_hit,
                    CASE WHEN {annotation_match_sql['channel']} THEN 1 ELSE 0 END AS annotation_search_hit
             FROM channels ch
             WHERE ({' OR '.join(f'({match})' for match in channel_matches)})
@@ -3748,7 +3745,7 @@ def omni_search_data(
             params,
         ):
             item = dict(row)
-            title_hit = bool(item.pop("title_hit"))
+            name_or_id_hit = bool(item.pop("name_or_id_hit"))
             annotation_search_hit = bool(item.pop("annotation_search_hit"))
             item["preferred_reference"] = preferred_youtube_channel_reference(
                 item.get("channel_id") or "",
@@ -3760,9 +3757,9 @@ def omni_search_data(
             )
             results.append(_omni_result(
                 "channel",
-                1 if title_hit else 2 if annotation_search_hit else 4,
+                1 if name_or_id_hit else 2 if annotation_search_hit else 4,
                 item,
-                matched_description=not title_hit and not annotation_search_hit,
+                matched_description=not name_or_id_hit and not annotation_search_hit,
             ))
 
     if (
@@ -3770,6 +3767,7 @@ def omni_search_data(
         and (
             not query
             or search_titles
+            or search_channel_names
             or search_descriptions
             or has_video_search_matches
             or bool(annotation_matches.get("video"))
@@ -3780,6 +3778,7 @@ def omni_search_data(
             params=params,
             query=query,
             search_titles=search_titles,
+            search_channel_names=search_channel_names,
             search_descriptions=search_descriptions,
             has_annotation_search_matches=bool(annotation_matches.get("video")),
             annotation_search_match_sql=annotation_match_sql["video"],
@@ -3882,9 +3881,7 @@ def omni_search_data(
             FROM playlist_items pi
             JOIN playlists p ON p.playlist_id = pi.playlist_id
             WHERE pi.video_id IS NULL
-              AND lower(
-                p.title || ' ' || p.playlist_id || ' ' || pi.unavailable_kind || ' unavailable video'
-              ) LIKE :pattern ESCAPE '\\'
+              AND 'unavailable video' LIKE :pattern ESCAPE '\\'
             """,
             params,
         ):
@@ -4316,7 +4313,7 @@ def clip_detail_data(conn: sqlite3.Connection, clip_id: str) -> dict[str, Any] |
     return None
 
 
-HISTORY_SEARCH_FIELDS = {"titles", "descriptions"}
+HISTORY_SEARCH_FIELDS = {"channel_names", "titles", "descriptions"}
 
 
 def _active_history_search_fields(search_fields: set[str] | None) -> set[str]:
@@ -4330,19 +4327,22 @@ def _history_filter_conditions(
 ) -> tuple[list[str], list[Any]]:
     conditions: list[str] = []
     params: list[Any] = []
-    normalized_query = query.strip().lower()
+    normalized_query = query.strip()
     if normalized_query:
         active_search_fields = _active_history_search_fields(search_fields)
         search_conditions: list[str] = []
         if "titles" in active_search_fields:
-            search_conditions.append(
-                "lower(COALESCE(NULLIF(v.title, ''), he.provider_title, '') || ' ' || COALESCE(ch.title, he.provider_channel, '') || "
-                "' ' || he.video_id || ' ' || COALESCE(v.upload_date, '')) LIKE ?"
-            )
-            params.append(f"%{normalized_query}%")
+            search_conditions.append(_search_text_match(
+                "?1", "COALESCE(NULLIF(v.title, ''), he.provider_title)", "he.video_id",
+            ))
+        if "channel_names" in active_search_fields:
+            search_conditions.append(_search_text_match(
+                "?1", "COALESCE(NULLIF(ch.title, ''), he.provider_channel)", "ch.aliases",
+            ))
         if "descriptions" in active_search_fields:
-            search_conditions.append("lower(COALESCE(v.description, '')) LIKE ?")
-            params.append(f"%{normalized_query}%")
+            search_conditions.append(_search_text_match("?1", "v.description"))
+        if search_conditions:
+            params.append(_omni_like_pattern(normalized_query))
         conditions.append(f"({' OR '.join(search_conditions)})" if search_conditions else "0")
     normalized_channel_id = channel_id.strip()
     if normalized_channel_id:

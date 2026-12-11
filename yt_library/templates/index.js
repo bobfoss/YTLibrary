@@ -1478,8 +1478,8 @@ function localViewHref(value, includePagination = false) {
   if (query) params.set('q', query);
   const fields = selected === '__history__'
     ? historySearchFieldParamValue()
-    : 'descriptions,titles';
-  if (fields.split(',').filter(Boolean).length !== 2) {
+    : defaultHistorySearchFields.join(',');
+  if (fields !== defaultHistorySearchFields.join(',')) {
     params.set('in', fields || '__none__');
   }
   return appendUrlParams('/history', params);
@@ -1494,10 +1494,12 @@ function searchFieldDefaultChecked(input, homeSearch) {
   return homeSearch && homeDefault !== undefined ? homeDefault === 'true' : input.defaultChecked;
 }
 
+const defaultHistorySearchFields = ['channel_names', 'descriptions', 'titles'];
+
 function historySearchFields() {
   return new Set(
     searchFields
-      .filter(input => ['titles', 'descriptions'].includes(input.dataset.searchField))
+      .filter(input => defaultHistorySearchFields.includes(input.dataset.searchField))
       .filter(input => input.checked)
       .map(input => input.dataset.searchField)
   );
@@ -1511,11 +1513,11 @@ function applyHistorySearchFieldLocation(params) {
   const value = params.get('in');
   const active = new Set(
     value === null
-      ? ['titles', 'descriptions']
+      ? defaultHistorySearchFields
       : (value === '__none__' ? [] : value.split(',').filter(Boolean))
   );
   for (const input of searchFields) {
-    if (!['titles', 'descriptions'].includes(input.dataset.searchField)) continue;
+    if (!defaultHistorySearchFields.includes(input.dataset.searchField)) continue;
     input.checked = active.has(input.dataset.searchField);
   }
 }

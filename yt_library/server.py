@@ -271,12 +271,14 @@ def plugin_search_card_query_data(
     descriptors = []
     errors = []
     filter_counts = {}
+    search_fields = query_set_param(params, "search_fields")
     standalone_plugins = dict.fromkeys(params.get("standalone_result_plugin", [])) if video_ids is None else {}
     for plugin_id in standalone_plugins:
         try:
-            rows, counts = manager.standalone_search_result_descriptors(
-                plugin_id, query, **plugin_search_filter_kwargs(params, plugin_id),
-            )
+            options = plugin_search_filter_kwargs(params, plugin_id)
+            if search_fields is not None:
+                options["search_fields"] = search_fields
+            rows, counts = manager.standalone_search_result_descriptors(plugin_id, query, **options)
             descriptors.extend(rows)
             filter_counts[plugin_id] = counts
         except DisabledSearchPluginError:

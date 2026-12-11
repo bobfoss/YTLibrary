@@ -1087,6 +1087,12 @@ uses `catalogCount` for unloaded counts. The plugin owns the ordering within
 its separate result page. Host sort selection remains authoritative for native
 entity results.
 
+Standalone providers that support the host's text fields may declare a
+`standalone_search_fields` set and accept a `search_fields` keyword in
+`standalone_search_result_descriptors`. The host passes the intersection of the
+provider's fields and the active Search in controls. Titles covers item titles
+and IDs. Channels covers channel and creator names and aliases.
+
 A plugin may combine `videoFacet` with `separateResults: true` and the same
 `fetch`/`renderResult` contract (`video_facet_result_cards_v1`). Its selector
 stays nested under Videos; separate cards are fetched only while Videos and

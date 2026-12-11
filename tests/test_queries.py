@@ -1367,7 +1367,7 @@ class NormalizedReadModelTests(unittest.TestCase):
         subscribed = omni_search_data(
             self.conn,
             "needle",
-            search_fields={"titles"},
+            search_fields={"channel_names"},
             video_meta_filters=set(),
             channel_subscription_filters={"subscribed"},
             playlist_meta_filters=set(),
@@ -1424,6 +1424,41 @@ class NormalizedReadModelTests(unittest.TestCase):
             [result["item"]["video_id"] for result in members_only["results"]],
             ["members1"],
         )
+
+    def test_search_fields_separate_channel_names_from_titles_and_ids(self) -> None:
+        self.add_video("example-v1", "Example video", "UCexample")
+        self.conn.execute("UPDATE channels SET title='Distinct Creator' WHERE channel_id='UCexample'")
+        self.conn.execute("INSERT INTO playlists(playlist_id,title,owner_channel_id) VALUES ('PLexample','Series','UCexample')")
+        self.conn.execute("INSERT INTO playlist_items(playlist_id,position,video_id) VALUES ('PLexample',1,'example-v1')")
+        self.conn.execute("INSERT INTO clips(clip_id,title,source_video_id) VALUES ('clip-example','Sample clip','example-v1')")
+        self.conn.execute("""INSERT INTO history_events(event_id,video_id,watch_date,time_precision)
+            VALUES ('watched','example-v1','2026-07-03','date_only')""")
+
+        titles = {"titles"}
+        channel_names = {"channel_names"}
+        self.assertEqual(omni_search_data(self.conn, "distinct creator", search_fields=titles)["results"], [])
+        channel_results = omni_search_data(self.conn, "distinct creator", search_fields=channel_names)["results"]
+        self.assertCountEqual([row["kind"] for row in channel_results], ["channel", "video", "clip", "playlist"])
+        self.assertTrue(all(not row["matchedDescription"] for row in channel_results))
+        self.assertEqual(omni_search_data(self.conn, "series", search_fields=titles, result_kinds={"video"})["total"], 0)
+        for kind, entity_id in [
+            ("video", "example-v1"), ("playlist", "PLexample"), ("channel", "UCexample"), ("clip", "clip-example"),
+        ]:
+            with self.subTest(kind=kind):
+                data = omni_search_data(self.conn, entity_id, search_fields=titles, result_kinds={kind})
+                self.assertEqual(data["total"], 1)
+                self.assertEqual(data["results"][0]["item"][f"{kind}_id"], entity_id)
+        for scope in [{"playlist_id": "PLexample"}, {"scope": "channel", "channel_id": "UCexample"}]:
+            self.assertEqual(video_collection_data(
+                self.conn, query="distinct creator", search_fields=titles, **scope,
+            )["total"], 0)
+            self.assertEqual(video_collection_data(
+                self.conn, query="distinct creator", search_fields=channel_names, **scope,
+            )["total"], 1)
+        self.assertEqual(history_search_data(self.conn, "distinct creator", search_fields=titles)["watch"], [])
+        self.assertEqual(history_search_data(self.conn, "distinct creator", search_fields=channel_names)["watch"][0]["video_id"],
+                         "example-v1")
+        self.assertEqual(history_activity_data(self.conn, query="distinct creator", search_fields=channel_names)["activity"][0]["watch_count"], 1)
 
     def test_omni_search_description_only_match_ignores_title_relevance(self) -> None:
         self.add_video("both1", "Needle title")
@@ -1939,7 +1974,7 @@ class NormalizedReadModelTests(unittest.TestCase):
         )
         self.conn.commit()
 
-        unfiltered = omni_search_data(self.conn, "facet", sort="type", limit=100)
+        unfiltered = omni_search_data(self.conn, "", sort="type", limit=100)
 
         self.assertEqual(
             unfiltered["completionCounts"],
@@ -1963,7 +1998,7 @@ class NormalizedReadModelTests(unittest.TestCase):
 
         partial_members = omni_search_data(
             self.conn,
-            "facet",
+            "",
             video_completion_filters={"partial"},
             video_playlist_membership_filters={"member"},
             channel_subscription_filters=set(),
@@ -1986,7 +2021,7 @@ class NormalizedReadModelTests(unittest.TestCase):
 
         non_members = omni_search_data(
             self.conn,
-            "facet",
+            "",
             video_playlist_membership_filters={"non_member"},
             channel_subscription_filters=set(),
             playlist_meta_filters=set(),
