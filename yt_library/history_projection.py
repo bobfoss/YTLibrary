@@ -131,8 +131,27 @@ def prepare_search_history(
                 represented_listens[video_id] = provider_event_by_core[latest_core_id]
     excluded_ids = [matches[row["event_id"]] for row in events
                     if row["event_id"] in matches and row["video_id"] not in providers]
+    return _history_without_events(conn, excluded_ids), providers, represented_listens
+
+
+def prepare_video_playback(
+    conn: sqlite3.Connection, listens: list[dict[str, Any]],
+) -> tuple[str, list[dict[str, Any]]]:
+    """Keep the video identity even when every native watch matches a listen."""
+    matches, _ = _match_history_events(conn, listens)
+    by_provider: dict[str, list[str]] = defaultdict(list)
+    for row in listens:
+        by_provider[row["plugin_id"]].append(row["watched_at"] or row["watch_date"] or "")
+    activity = [
+        {"pluginId": plugin_id, "latest_at": max(dates), "count": len(dates)}
+        for plugin_id, dates in by_provider.items()
+    ]
+    return _history_without_events(conn, list(matches.values())), activity
+
+
+def _history_without_events(conn: sqlite3.Connection, excluded_ids: list[str]) -> str:
     if not excluded_ids:
-        return "main.history_events", providers, represented_listens
+        return "main.history_events"
     conn.execute("DROP VIEW IF EXISTS temp.search_history_events")
     conn.execute("DROP TABLE IF EXISTS temp.search_history_excluded")
     conn.execute("CREATE TEMP TABLE search_history_excluded(event_id TEXT PRIMARY KEY) WITHOUT ROWID")
@@ -140,7 +159,7 @@ def prepare_search_history(
     conn.execute("""CREATE TEMP VIEW search_history_events AS
         SELECT he.* FROM main.history_events he
         WHERE NOT EXISTS (SELECT 1 FROM temp.search_history_excluded excluded WHERE excluded.event_id = he.event_id)""")
-    return "temp.search_history_events", providers, represented_listens
+    return "temp.search_history_events"
 
 
 def history_video_metadata(

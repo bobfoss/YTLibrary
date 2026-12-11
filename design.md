@@ -1981,6 +1981,17 @@ and an optional raw `played_label`. This is read-only projection, not import.
 The host validates each provider atomically and reports provider errors alongside
 remaining History data. Disabling a plugin removes its contribution.
 
+For video details, the optional `video_listen_occurrences_v1` hook
+`video_listen_occurrences(video_id)` supplies just that video's listens in
+the same occurrence format. The host validates each provider's entire response
+against the requested ID. It matches listens to native history using the same
+one-to-one rules as History and Search. Only unmatched watches contribute to
+watch time, count, progress and the watch sparkline, even when every watch
+matches a listen. Each provider supplies a separate `track_activity` summary
+through this projection. The shared card orders watch and listen rows by most
+recent activity, with undated counts last. This lookup never requests a
+provider's entire history or changes an existing video into a track.
+
 A request-local indexed SQLite table merges native and provider occurrences.
 Shared activity IDs take precedence; exact video/time overlaps match one-to-one.
 Matched rows retain native progress and metadata. Repeated plays at other times,

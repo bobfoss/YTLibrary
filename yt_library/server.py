@@ -127,6 +127,7 @@ from .core import (
 )
 from .network import ProxyUnavailableError, validated_socks5_proxy_url
 from .request_pacing import configure_request_pacing
+from .history_projection import prepare_history, prepare_video_playback
 from .plugins import PLUGIN_JSON_REQUEST_BYTES, DisabledSearchPluginError, PartialVideoSearchError, PluginManager
 from .queries import (
     channel_detail_data,
@@ -1438,7 +1439,6 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
                 data = library_bootstrap_data(conn)
                 contributions = self.plugin_manager.history_occurrences()
                 if contributions["events"]:
-                    from .history_projection import prepare_history
                     prepare_history(conn, contributions["events"], effective_display_timezone(self.config_data))
                     data["counts"]["history"] = conn.execute("SELECT COUNT(*) FROM browser_history_events").fetchone()[0]
                 known_playlist_ids = frozenset(
@@ -1682,9 +1682,11 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             return
         if parsed.path.startswith("/api/videos/"):
             video_id = urllib.parse.unquote(parsed.path[len("/api/videos/") :])
+            contributions = self.plugin_manager.history_occurrences(listen_video_id=video_id)
             conn = connect(self.db_path)
             try:
-                data = video_detail_data(conn, video_id)
+                history_table, activity = prepare_video_playback(conn, contributions["events"])
+                data = video_detail_data(conn, video_id, history_table=history_table)
                 params = urllib.parse.parse_qs(parsed.query)
                 note_query = (params.get("match_note") or [""])[0]
                 if data and note_query:
@@ -1700,6 +1702,10 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             if data is None:
                 self.send_json({"error": "Video not found"}, status=404)
             else:
+                if activity:
+                    data["track_activity"] = activity
+                if contributions["errors"]:
+                    data["pluginErrors"] = contributions["errors"]
                 self.send_json(data)
             return
         if parsed.path == "/api/channels/batch":

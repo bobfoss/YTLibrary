@@ -148,6 +148,9 @@ facts, transient PIDs, or other runtime-only data here.
   timed listens using sorting anchors, without assigning times to date-only rows.
   Saved exact Music listens remain in History after cookie expiry. Feed-only
   observations without exact dates sort last and stay outside the daily heatmap.
+- Video details use the optional `video_listen_occurrences_v1` hook for one
+  video ID. Core separates matched listens from native watches and uses the
+  same newest-first activity rows as mixed Search cards.
 - Nonblank channel searches and omni-search group native and supported plugin
   matches before sorting and pagination. Videos and tracks share a YouTube ID
   when they represent the same playable, and mixed activity shows separate

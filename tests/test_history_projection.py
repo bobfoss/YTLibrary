@@ -321,6 +321,63 @@ class HistoryProjectionTests(unittest.TestCase):
         unidentified = normalize_events('music', [self.event('unavailable', video_id='')])
         self.assertEqual(exclusive_history_providers(self.conn, [''], unidentified), {})
 
+    def video_detail(self, plugin):
+        self.conn.commit()
+        handler = object.__new__(server.LibraryHandler)
+        handler.db_path = Path(self.temp.name) / 'test.sqlite3'
+        handler.plugin_manager = PluginManager({'plugins': {'subtitles': {'enabled': True}}},
+            entry_points=[FakeEntryPoint(lambda: plugin)])
+        handler.send_json = Mock()
+        handler._handle_library_get(urllib.parse.urlparse('/api/videos/abcdefghijk'))
+        return handler.send_json.call_args.args[0]
+
+    def test_video_detail_separates_listens_and_only_counts_unmatched_watches(self):
+        self.conn.execute("""INSERT INTO my_activity_watch_events(event_id,video_id,watched_at)
+            VALUES ('shared','abcdefghijk','2026-11-23T04:00:00Z')""")
+        self.conn.execute("""UPDATE history_events SET my_activity_event_id='shared',
+            watch_progress_percent=100, watch_resume_seconds=30 WHERE event_id='later'""")
+        plugin = FakePlugin()
+        plugin.history_occurrences = Mock(side_effect=AssertionError('No full history scan'))
+        plugin.video_listen_occurrences = Mock(return_value=[
+            self.event('identity', '2026-11-23T04:00:00Z', activity_id='shared'),
+            self.event('time', '2026-11-23T01:00:00.000000Z'),
+            self.event('repeat', '2026-11-23T01:00:00Z'),
+        ])
+        item = self.video_detail(plugin)
+        plugin.history_occurrences.assert_not_called()
+        plugin.video_listen_occurrences.assert_called_once_with('abcdefghijk')
+        self.assertEqual(item['track_activity'], [
+            {'pluginId': 'subtitles', 'latest_at': '2026-11-23T04:00:00.000000Z', 'count': 3},
+        ])
+        self.assertEqual(item['watch_count'], 1)
+        self.assertEqual(item['latest_watch_at'], '2026-11-21')
+        self.assertEqual(item['watch_dates'], ['2026-11-21'])
+        self.assertEqual((item['watch_progress_percent'], item['watch_resume_seconds']), (0, 0))
+        self.assertEqual(self.conn.execute('SELECT COUNT(*) FROM history_events').fetchone()[0], 3)
+
+        self.conn.execute("DELETE FROM history_events WHERE event_id='date-only'")
+        item = self.video_detail(plugin)
+        self.assertEqual((item['watch_count'], item['latest_watch_at'], item['watch_dates']), (0, '', []))
+        self.assertEqual(item['track_activity'][0]['count'], 3)
+        self.assertNotIn('history_provider', item)
+
+    def test_video_detail_keeps_watches_for_undated_missing_or_invalid_listens(self):
+        plugin = FakePlugin()
+        plugin.history_occurrences = Mock(return_value=[self.event('other', '2026-11-23T01:00:00Z')])
+        item = self.video_detail(plugin)
+        self.assertNotIn('track_activity', item)
+        plugin.history_occurrences.assert_not_called()
+        plugin.video_listen_occurrences = lambda video_id: [self.event('feed')]
+        item = self.video_detail(plugin)
+        self.assertEqual(item['track_activity'][0], {'pluginId': 'subtitles', 'latest_at': '', 'count': 1})
+        self.assertEqual(item['watch_count'], 3)
+        plugin.video_listen_occurrences = lambda video_id: [
+            self.event('match', '2026-11-23T01:00:00Z'), self.event('wrong', video_id='12345678901')]
+        item = self.video_detail(plugin)
+        self.assertNotIn('track_activity', item)
+        self.assertEqual(item['pluginErrors'][0]['id'], 'subtitles')
+        self.assertEqual(item['watch_count'], 3)
+
     def test_search_route_passes_enabled_history_providers(self):
         self.conn.execute("DELETE FROM history_events WHERE event_id<>'existing'")
         self.conn.commit()

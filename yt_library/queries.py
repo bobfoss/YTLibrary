@@ -1673,12 +1673,14 @@ def channel_summaries_data(
     return {"channels": channels}
 
 
-def video_detail_data(conn: sqlite3.Connection, video_id: str) -> dict[str, Any] | None:
+def video_detail_data(
+    conn: sqlite3.Connection, video_id: str, *, history_table: str = "main.history_events",
+) -> dict[str, Any] | None:
     exists = conn.execute("SELECT 1 FROM videos WHERE video_id = ?", (video_id,)).fetchone()
     if exists is None:
         return None
     wrappers = [_omni_result("video", 0, {"video_id": video_id}, matched_description=False)]
-    _hydrate_omni_videos(conn, wrappers)
+    _hydrate_omni_videos(conn, wrappers, history_table=history_table)
     _add_omni_video_links(conn, wrappers)
     video = wrappers[0]["item"]
     video["url"] = youtube_video_url(video_id)
