@@ -2142,13 +2142,18 @@ test('video-card helpers escape markup and clamp watch progress', () => {
 });
 
 
-test('Search cards use the exclusive history provider label and retain explicit overrides', () => {
+test('Search cards use the dominant playback type and retain provider and explicit labels', () => {
   const context = {playlistVideoCardFor: (video, options) => options};
   vm.createContext(context);
   vm.runInContext(namedFunctionSource(source('index.js'), 'searchVideoCardFor'), context);
   assert.equal(context.searchVideoCardFor({history_provider: {label: 'Music'}}).resultKind, 'Music');
   assert.equal(context.searchVideoCardFor({}).resultKind, 'Video');
   assert.equal(context.searchVideoCardFor({history_provider: {label: 'Music'}}, {resultKind: 'Custom'}).resultKind, 'Custom');
+  const track_activity = [{count: 2}];
+  for (const [watch_count, expected] of [[0, 'Music'], [1, 'Music'], [2, 'Video'], [3, 'Video']]) {
+    assert.equal(context.searchVideoCardFor({watch_count, track_activity}).resultKind, expected);
+  }
+  assert.equal(context.searchVideoCardFor({watch_count: 1, track_activity}, {resultKind: 'Comments'}).resultKind, 'Comments');
 });
 
 test('video metadata shows the published calendar date before the duration', () => {

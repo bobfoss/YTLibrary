@@ -326,8 +326,9 @@ facts, transient PIDs, or other runtime-only data here.
   Music keeps its history storage separate and requires no core schema changes.
   Search labels canonical cards from their exclusive history provider, using
   the same one-to-one activity-ID/exact-time matching as History. YTM-only
-  listens show Music; unmatched native watches keep Video. Provider labels
-  enrich the selected page without changing canonical identity or facet counts.
+  listens show Music. Mixed cards also use Music when listens outnumber
+  watches. Watch majorities and ties use Video. These labels preserve the
+  canonical identity and facet counts.
   Music is checked by default on Search; its off state survives URL reloads.
   Music occurrences join the shared server sort before pagination. Newest uses
   exact listen times and places undated backup entries after dated results.
