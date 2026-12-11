@@ -598,7 +598,7 @@ test('video facets open and refresh an empty-query search on the current channel
     appendUrlParams: (base, params) => `${base}?${params}`,
     searchUrl: () => '/videos?vr=none&plugin-chat-present=1',
     searchKindForFacet: () => 'videos', syncSearchKindFilter() {},
-    syncBrowserPluginSearchFieldVisibility() {}, showSearchMetaProgress() {},
+    syncSearchFieldVisibility() {}, showSearchMetaProgress() {},
     setBrowserUrl: (href, replace) => { calls.push([href, replace]); return true; },
     render: () => calls.push('render'),
   };

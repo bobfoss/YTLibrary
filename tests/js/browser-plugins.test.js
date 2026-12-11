@@ -321,8 +321,8 @@ test('plugin search fields can be limited to applicable result kinds', () => {
   assert.match(indexSource, /label\.style\.display = applies \? '' : 'none'/);
   assert.match(indexSource, /input\.disabled = !applies/);
   assert.match(indexSource, /function applicableSearchFields\(\)[\s\S]*?input => !input\.disabled/);
-  assert.match(indexSource, /function syncSearchFiltersForSelection\(\)[\s\S]*?syncBrowserPluginSearchFieldVisibility\(\)/);
-  assert.match(indexSource, /function refreshSearchAfterFilterChange\([\s\S]*?syncBrowserPluginSearchFieldVisibility\(\)/);
+  assert.match(indexSource, /function syncSearchFiltersForSelection\(\)[\s\S]*?syncSearchFieldVisibility\(\)/);
+  assert.match(indexSource, /function refreshSearchAfterFilterChange\([\s\S]*?syncSearchFieldVisibility\(\)/);
 });
 
 test('structured search presentation and entity-detail panels are first-class', () => {

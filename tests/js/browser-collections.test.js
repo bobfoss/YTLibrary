@@ -176,7 +176,7 @@ function setupSearch() {
     browserVideoFacetDefinition: () => null, browserClipFacetDefinition: () => null,
     searchKindEnabled: () => false, preferredSearchResultsSort: () => 'newest',
   });
-  load(context, 'appendUrlParams', 'searchFieldDefaultChecked', 'browserResultSearchPlugins',
+  load(context, 'appendUrlParams', 'searchFieldDefaultChecked', 'browserResultSearchPlugins', 'nativeSearchFieldApplies',
     'removeStandaloneSearchParams', 'searchUrl');
   return {plugin, context};
 }
@@ -222,6 +222,54 @@ test('opt-in search fields honor defaults and round-trip explicit selections thr
   context.activateSearchPreset('videos');
   assert.equal(titleField.checked, true);
   assert.equal(optInField.checked, false);
+});
+
+test('Channels excludes Titles from controls, requests and links while channel videos still search titles', () => {
+  const {context: c, plugin} = setupSearch();
+  const field = (key, pluginId) => {
+    const label = {dataset: {browserPluginSearchField: pluginId}, style: {}};
+    return {dataset: {searchField: key}, checked: true, defaultChecked: true, closest: () => label};
+  };
+  const titles = field('titles');
+  const provider = field('example', plugin.id);
+  const urls = [];
+  Object.assign(c, {
+    searchFields: [field('channel_names'), titles, field('descriptions'), field('ids'), field('notes'), field('tags'), provider],
+    browserPlugins: new Map([[plugin.id, plugin]]), browserPluginSupports: () => true,
+    browserSearchFieldAppliesToCurrentContext: () => c.searchContextKind() === 'videos',
+    defaultHistorySearchFields: ['channel_names', 'descriptions', 'ids', 'titles'],
+    searchPresetDefinition: key => key === 'channels' ? {kind: 'channels'} : null,
+    applySearchPresetState() {}, searchOptInKeys: () => [], searchMetaVisibility: {},
+    searchSortOptions: new Set(['newest']), pluginSearchVisibility: new Map(),
+    history: {replaceState: (_state, _title, url) => urls.push(url)},
+  });
+  load(c, 'syncSearchFieldVisibility', 'searchContextKind', 'selectedEntityCategory',
+    'activeSearchFields', 'applicableSearchFields', 'searchFieldParamValue',
+    'applySearchLocation', 'applyMetaFilterParam', 'searchSortAllowed');
+  c.window.location.pathname = '/channels';
+  c.applySearchLocation('/channels', new URLSearchParams());
+  c.syncSearchFieldVisibility();
+  assert.equal(titles.closest().hidden, true);
+  assert.equal(titles.disabled, true);
+  assert.equal(c.searchFieldParamValue(), 'channel_names,descriptions,ids,notes,tags');
+  assert.equal(c.searchUrl(), '/channels');
+  for (const [selected, scope] of [['__channel__:example', 'videos'], ['__search__', 'videos'],
+    ['__search__', 'playlists'], ['__search__', 'clips'], ['__search__', ''], ['__history__', '']]) {
+    Object.assign(c, {selected, activeSearchScope: scope});
+    c.syncSearchFieldVisibility();
+    assert.equal(titles.closest().hidden, false);
+    assert.equal(c.activeSearchFields().has('titles'), true);
+    assert.equal(provider.disabled, scope !== 'videos');
+  }
+  assert.equal(c.searchFieldParamValue(), 'channel_names,descriptions,ids,titles');
+  c.selected = '__search__';
+  c.applySearchLocation('/channels', new URLSearchParams('q=needle&in=channel_names,titles&page=2'));
+  c.syncSearchFieldVisibility();
+  assert.equal(urls.pop(), '/channels?q=needle&in=channel_names&page=2');
+  assert.equal(c.searchFieldParamValue(), 'channel_names');
+  c.applySearchLocation('/channels', new URLSearchParams('in=titles'));
+  assert.equal(urls.pop(), '/channels?in=__none__');
+  assert.equal(c.activeSearchFields().size, 0);
 });
 
 test('home-only search field defaults keep scoped fields enabled and explicit home choices shareable', () => {
@@ -435,7 +483,7 @@ test('collection shows only its provider sidebar options and restores native con
     collectionSearchFilters: {hidden: true, innerHTML: ''}, escapeHtml: String,
     searchInFields: {querySelectorAll: () => []},
     searchContextKind: () => '', renderedSearchFilterContext: '',
-    syncBrowserPluginSearchFieldVisibility: () => {},
+    syncSearchFieldVisibility: () => {},
     renderedMetaFilterTreeGroups: new Map(), hideEmptyFilters: true,
   });
   load(context, 'browserSearchFilterGroups', 'browserSearchFilterOptionsHtml', 'renderCollectionSearchFilters',

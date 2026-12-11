@@ -629,19 +629,24 @@ function browserSearchFieldAppliesToCurrentContext(plugin) {
   return selectedSearchKinds().some(kind => applicableKinds.has(kind));
 }
 
-function syncBrowserPluginSearchFieldVisibility() {
-  for (const plugin of browserPlugins.values()) {
-    if (!browserSearchFieldDefinition(plugin)) continue;
-    const label = searchInFields.querySelector(
-      `[data-browser-plugin-search-field="${plugin.id}"]`
-    );
-    if (!(label instanceof HTMLLabelElement)) continue;
-    const input = label.querySelector('input.search-field');
-    const applies = selected !== '__history__' && browserPluginSupports(plugin.id, plugin.search.capability)
-      && browserSearchFieldAppliesToCurrentContext(plugin);
+function nativeSearchFieldApplies(key, scope) {
+  if (scope === 'history') return defaultHistorySearchFields.includes(key);
+  return scope !== 'channels' || key !== 'titles';
+}
+
+function syncSearchFieldVisibility() {
+  const scope = selected === '__history__' ? 'history' : searchContextKind();
+  for (const input of searchFields) {
+    const label = input.closest('label');
+    const pluginId = label.dataset.browserPluginSearchField;
+    const plugin = browserPlugins.get(pluginId);
+    const applies = pluginId
+      ? scope !== 'history' && plugin && browserPluginSupports(pluginId, plugin.search.capability)
+        && browserSearchFieldAppliesToCurrentContext(plugin)
+      : nativeSearchFieldApplies(input.dataset.searchField, scope);
     label.hidden = !applies;
     label.style.display = applies ? '' : 'none';
-    if (input instanceof HTMLInputElement) input.disabled = !applies;
+    input.disabled = !applies;
   }
 }
 
@@ -2072,9 +2077,10 @@ function applySearchLocation(pathname, params) {
   search.value = params.get('q') || '';
   const searchInParam = params.get('in');
   if (searchInParam !== null) {
-    const active = new Set(
-      searchInParam === '__none__' ? [] : searchInParam.split(',').filter(Boolean)
-    );
+    const requested = searchInParam === '__none__' ? [] : searchInParam.split(',').filter(Boolean);
+    const applicable = requested.filter(key => nativeSearchFieldApplies(key, activeSearchScope));
+    if (applicable.length !== requested.length) params.set('in', applicable.join(',') || '__none__');
+    const active = new Set(applicable);
     for (const input of searchFields) {
       input.checked = active.has(input.dataset.searchField);
     }
@@ -2086,7 +2092,7 @@ function applySearchLocation(pathname, params) {
   if (activeSearchScope || activeSearchPreset) {
     const paramCount = params.size;
     removeStandaloneSearchParams(params);
-    if (params.size !== paramCount) {
+    if (params.size !== paramCount || params.get('in') !== searchInParam) {
       acceptedBrowserUrl = appendUrlParams(window.location.pathname, params);
       history.replaceState(history.state, '', acceptedBrowserUrl);
     }
@@ -2339,6 +2345,7 @@ function activateUnscopedSearch() {
   searchPlaylistGroupKey = '';
   searchChannelGroupKey = '';
   resetSearchMetaVisibility();
+  syncSearchFieldVisibility();
   searchResultsSort = preferredSearchResultsSort(search.value.trim(), '');
   searchSortExplicit = false;
   currentPage = 1;
@@ -2753,7 +2760,7 @@ function searchKindForFacet(facetKey) {
 function refreshSearchAfterFilterChange(groupName, activatedFromSelection) {
   currentPage = 1;
   syncSearchKindFilter(searchKindForFacet(groupName), false);
-  syncBrowserPluginSearchFieldVisibility();
+  syncSearchFieldVisibility();
   const openingChannelSearch = selected.startsWith('__channel__:') && !channelDetailSearchActive;
   if (openingChannelSearch) channelDetailSearchActive = true;
   if (scopedVideoDetailSearchActive()) {
@@ -4750,13 +4757,7 @@ function syncSearchFiltersForSelection() {
   const alreadyHidden = searchFilterTree.hidden;
   searchFilters.hidden = false;
   searchFilterTree.hidden = historySelected;
-  for (const label of searchInFields.querySelectorAll('.core-library-search-field')) {
-    label.hidden = historySelected;
-    label.style.display = historySelected ? 'none' : '';
-    const input = label.querySelector('input.search-field');
-    if (input instanceof HTMLInputElement) input.disabled = historySelected;
-  }
-  syncBrowserPluginSearchFieldVisibility();
+  syncSearchFieldVisibility();
   const placeholders = {
     videos: 'Search videos',
     clips: 'Search clips',
