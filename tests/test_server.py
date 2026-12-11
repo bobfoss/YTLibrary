@@ -1327,7 +1327,7 @@ class AdminServerTests(unittest.TestCase):
     def test_browser_page_routes_serve_the_application_shell(self) -> None:
         handler = object.__new__(server.LibraryHandler)
         handler.plugin_manager = Mock()
-        handler.plugin_manager.has_browser_collection.return_value = False
+        handler.plugin_manager.browser_route_label.return_value = None
         handler.render_page = Mock(return_value=b"browser shell")
         handler._send_bytes = Mock()
 
@@ -1351,6 +1351,26 @@ class AdminServerTests(unittest.TestCase):
                 )
 
         self.assertFalse(handler._handle_page_get("/video/video123"))
+
+    def test_direct_navigation_labels_the_shell_before_any_script_runs(self) -> None:
+        handler = object.__new__(server.LibraryHandler)
+        handler.display_timezone_name = Mock(return_value="UTC")
+        handler.layout_settings = Mock(return_value={})
+        handler._send_bytes = Mock()
+        for path, label in (
+            ("/", ""), ("/search", ""), ("/history", "History"),
+            ("/videos", "Videos"), ("/clips", "Clips"),
+            ("/playlists", "Playlists"), ("/channels", "Channels"),
+            ("/videos/abc", "Video"), ("/clips/xyz", "Clip"),
+            ("/playlists/abc", "Playlist"), ("/channels/@example", "Channel"),
+        ):
+            with self.subTest(path=path):
+                self.assertTrue(handler._handle_page_get(path))
+                shell = handler._send_bytes.call_args.args[0].decode()
+                suffix = f" - {label}" if label else ""
+                self.assertIn(f"<title>YT Library{suffix}</title>", shell)
+                self.assertIn(f'<h2 id="view-title" class="title">{label}</h2>', shell)
+                self.assertIn('"browserSections":', shell)
 
     def test_rendered_browser_page_loads_helpers_before_index(self) -> None:
         handler = object.__new__(server.LibraryHandler)

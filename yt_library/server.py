@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from datetime import datetime, timezone
+import html
 import http.server
 import json
 import logging
@@ -155,6 +156,13 @@ from .workers import (
 
 
 INDEX_HTML = load_template("index.html")
+BROWSER_SECTIONS = {
+    "history": {"label": "History"},
+    "videos": {"label": "Videos", "detailLabel": "Video"},
+    "clips": {"label": "Clips", "detailLabel": "Clip"},
+    "playlists": {"label": "Playlists", "detailLabel": "Playlist"},
+    "channels": {"label": "Channels", "detailLabel": "Channel"},
+}
 ADMIN_HTML = load_template("admin.html")
 THEME_JS = load_template("theme.js")
 TIMEZONE_JS = load_template("timezone.js")
@@ -1209,18 +1217,23 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
                 cache_control="no-cache",
             )
             return True
-        shell_paths = {"/", "/index.html", "/search", "/videos", "/playlists", "/channels", "/clips", "/history"}
-        shell_prefixes = ("/videos/", "/playlists/", "/channels/", "/clips/")
-        if path in shell_paths or path.startswith(shell_prefixes) or self.plugin_manager.has_browser_collection(path):
+        if path == "/admin":
             self._send_bytes(
-                self.render_page(INDEX_HTML),
+                self.render_page(ADMIN_HTML),
                 "text/html; charset=utf-8",
                 cache_control="no-store",
             )
             return True
-        if path == "/admin":
+        section, _, item = path.strip("/").partition("/")
+        if path in {"/", "/index.html", "/search"}:
+            label = ""
+        elif section in BROWSER_SECTIONS:
+            label = BROWSER_SECTIONS[section].get("detailLabel" if item else "label")
+        else:
+            label = self.plugin_manager.browser_route_label(path)
+        if label is not None:
             self._send_bytes(
-                self.render_page(ADMIN_HTML),
+                self.render_page(INDEX_HTML, view_label=label),
                 "text/html; charset=utf-8",
                 cache_control="no-store",
             )
@@ -3180,12 +3193,13 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
         self._set_display_timezone(value)
         self.send_json({"ok": True, "displayTimezone": value})
 
-    def render_page(self, template: str) -> bytes:
+    def render_page(self, template: str, *, view_label: str = "") -> bytes:
         timezone_name = self.display_timezone_name()
         config = json.dumps(
             {
                 "displayTimezone": timezone_name,
                 "appVersion": __version__,
+                **({"browserSections": BROWSER_SECTIONS} if template == INDEX_HTML else {}),
                 **self.layout_settings(),
             },
             ensure_ascii=False,
@@ -3199,7 +3213,10 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             '<script src="/search-result-presentations.js"></script>'
             '<script src="/history-workflow.js"></script>'
         )
-        return template.replace("{{YTL_VERSION}}", __version__).replace("</head>", scripts + "</head>").encode("utf-8")
+        shell = template.replace("{{YTL_VERSION}}", __version__)
+        shell = shell.replace("{{YTL_TITLE_SUFFIX}}", " - {{YTL_HEADING}}" if view_label else "")
+        shell = shell.replace("{{YTL_HEADING}}", html.escape(view_label))
+        return shell.replace("</head>", scripts + "</head>").encode("utf-8")
 
     def display_timezone_name(self) -> str:
         return configured_display_timezone(self.config_data)

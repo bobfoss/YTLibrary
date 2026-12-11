@@ -11,7 +11,7 @@ function setup() {
     grid:{replaceChildren(...children){this.children=children;}},
     pageConfig:{},window:{location:{search:'?value=one'}},renderGeneration:1,
     browserPluginStatus:()=>({browserPage:{path:'/example',label:'Example'}}),
-    browserPluginHost:()=>({}),setDocumentTitle(){},hidePager(){},
+    browserPluginHost:()=>({}),hidePager(){},
   };
   vm.createContext(context);
   vm.runInContext('let mountedBrowserPage=null; const pluginPreferenceSaves=new Map();',context);

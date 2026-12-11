@@ -19,6 +19,8 @@ const watchedLineHtml = VideoCard.watchedLineHtml;
 const watchSparklineHtml = (video, detail = false) => VideoCard.watchSparklineHtml(video, { detail });
 const defaultDocumentTitle = 'YT Library';
 const pageConfig = window.YT_LIBRARY_CONFIG || {};
+const browserSections = pageConfig.browserSections;
+const searchScopes = Object.keys(browserSections).filter(kind => kind !== 'history');
 const historyWeekStart = pageConfig.weekStart === 'monday' ? 'monday' : 'sunday';
 const historyWeekStartDay = historyWeekStart === 'monday' ? 1 : 0;
 const hideEmptyFilters = pageConfig.hideEmptyFilters !== false;
@@ -55,11 +57,35 @@ function filterPreferenceEnabled(key) {
   return filterPreferences[key] === true;
 }
 
-function setDocumentTitle(itemTitle = '') {
-  const normalizedTitle = String(itemTitle || '').trim();
-  document.title = normalizedTitle
-    ? `${defaultDocumentTitle} - ${normalizedTitle}`
-    : defaultDocumentTitle;
+function selectedViewLabel() {
+  if (selected === '__history__') return browserSections.history.label;
+  if (selected === '__search__') return browserSections[activeSearchScope]?.label || '';
+  const category = selectedEntityCategory();
+  if (category) return browserSections[category].detailLabel;
+  const [kind, pluginId] = selected.split(':');
+  const plugin = browserPluginStatus(pluginId);
+  return (kind === '__page__' ? plugin?.browserPage : plugin?.browserCollection)?.label || '';
+}
+
+let viewIdentity = {};
+
+function beginViewTitle() {
+  const label = selectedViewLabel();
+  const sameView = selected === viewIdentity.selection && label === viewIdentity.label;
+  if (!sameView) viewIdentity = { selection: selected, label };
+  // Keep rich headings and their actions in place during pagination.
+  if (!sameView || !title.childElementCount) title.textContent = label;
+  updateDocumentTitle();
+}
+
+function updateDocumentTitle({ itemTitle, page } = {}) {
+  if (itemTitle !== undefined) viewIdentity.itemTitle = String(itemTitle || '').trim();
+  const name = viewIdentity.itemTitle || viewIdentity.label;
+  const location = page && selected === '__history__' && historyNavigationDate
+    ? historyDayLabel({ watch_date: historyNavigationDate })
+    : page > 1 ? `page ${page}` : '';
+  const suffix = [name, location].filter(Boolean).join(' ');
+  document.title = suffix ? `${defaultDocumentTitle} - ${suffix}` : defaultDocumentTitle;
 }
 
 let data = null;
@@ -438,9 +464,7 @@ function localCollectionItemHref(pluginId, itemId) {
 }
 
 async function renderBrowserCollectionItem(pluginId, itemId, generation) {
-  const label = browserPluginStatus(pluginId)?.browserCollection?.label || 'Collection';
   const detail = browserPlugins.get(pluginId)?.collection?.itemDetail;
-  title.textContent = label;
   meta.textContent = '';
   hidePager();
   try {
@@ -450,7 +474,7 @@ async function renderBrowserCollectionItem(pluginId, itemId, generation) {
     if (generation !== renderGeneration) return;
     const card = detail.render(item, host);
     if (!(card instanceof HTMLElement)) throw new TypeError('Item details are unavailable.');
-    setDocumentTitle(item.title || label);
+    updateDocumentTitle({ itemTitle: item.title || '' });
     grid.className = 'grid';
     grid.replaceChildren(card);
   } catch (error) {
@@ -481,8 +505,6 @@ function unmountBrowserPage() {
 
 async function renderBrowserPage(plugin, generation) {
   const definition = browserPluginStatus(plugin.id).browserPage;
-  title.textContent = definition.label;
-  setDocumentTitle(definition.label);
   meta.textContent = '';
   hidePager();
   empty.hidden = true;
@@ -936,7 +958,7 @@ const searchPresetDefinitions = {
 function searchPresetHref(preset, groupKey = '') {
   const definition = searchPresetDefinition(preset);
   if (!definition) return '/search';
-  const scope = ['videos', 'clips', 'playlists', 'channels'].includes(definition.kind)
+  const scope = searchScopes.includes(definition.kind)
     ? definition.kind
     : '';
   const base = scope ? `/${scope}` : '/search';
@@ -1933,7 +1955,7 @@ function searchUrl() {
   if (query) params.set('q', query);
   const definition = searchPresetDefinition(activeSearchPreset);
   const scope = activeSearchScope || (
-    ['videos', 'clips', 'playlists', 'channels'].includes(definition?.kind)
+    searchScopes.includes(definition?.kind)
       ? definition.kind
       : ''
   );
@@ -2036,13 +2058,7 @@ function applyPlaylistLocation(playlistId, params) {
 function applySearchLocation(pathname, params) {
   historyNavigationDate = '';
   pendingHistoryDate = '';
-  const scopeByPath = {
-    '/videos': 'videos',
-    '/clips': 'clips',
-    '/playlists': 'playlists',
-    '/channels': 'channels',
-  };
-  activeSearchScope = scopeByPath[pathname] || '';
+  activeSearchScope = searchScopes.find(kind => pathname === `/${kind}`) || '';
   const requestedPreset = params.get('view') || activeSearchScope;
   const requestedDefinition = searchPresetDefinition(requestedPreset);
   const invalidPreset = Boolean(
@@ -2229,7 +2245,7 @@ function selectionFromLocation() {
     && status.browserCollection?.itemDetails)) {
     return `__collection_item__:${itemPath[1]}:${itemPath[2]}`;
   }
-  if (['/', '/search', '/videos', '/clips', '/playlists', '/channels'].includes(pathname)) {
+  if (pathname === '/' || pathname === '/search' || searchScopes.includes(pathname.slice(1))) {
     applySearchLocation(pathname, params);
     return '__search__';
   }
@@ -2274,7 +2290,7 @@ function activateSearchPreset(preset, groupKey = '') {
   const definition = searchPresetDefinition(preset);
   if (!definition) return;
   selected = '__search__';
-  activeSearchScope = ['videos', 'clips', 'playlists', 'channels'].includes(definition.kind)
+  activeSearchScope = searchScopes.includes(definition.kind)
     ? definition.kind
     : '';
   if (!definition.preserveQuery) search.value = '';
@@ -3213,6 +3229,7 @@ function renderPager(pageInfo) {
     pageCount: Number(pageInfo.pageCount || 1),
     total: Number(pageInfo.total || 0),
   };
+  updateDocumentTitle({ page: renderedPageInfo.page });
   bottomPager.hidden = !pageInfo.total;
   bottomPager.innerHTML = pagerHtml(pageInfo, true);
   if (currentLocationHasPaginationParams()) updateCurrentUrl(true);
@@ -3892,7 +3909,7 @@ async function jumpToCurrentHistoryActivity() {
   };
   const commitFirstPageLocation = () => {
     updateCurrentUrl(true);
-    if (selected === '__history__') setDocumentTitle('History page 1');
+    updateDocumentTitle({ page: 1 });
     scrollResultsToTop();
   };
   if (alreadyOnFirstPage && historyActivityYearOffset > 0) {
@@ -4042,16 +4059,11 @@ async function renderHistoryResults(options) {
 }
 
 async function renderHistoryView(generation) {
-  title.textContent = 'History';
   meta.textContent = '';
   applyCardLayout('history');
   empty.hidden = true;
   await renderHistoryResults({
-    commitChrome: ({ activity, pageInfo, total }) => {
-      const historyTitleLocation = historyNavigationDate
-        ? historyDayLabel({ watch_date: historyNavigationDate })
-        : `page ${pageInfo.page}`;
-      setDocumentTitle(`History ${historyTitleLocation}`);
+    commitChrome: ({ activity, total }) => {
       meta.innerHTML = rightPanelListMetaHtml(`${total} history events`, {
         showLayout: true,
         layout: cardLayoutFor('history'),
@@ -6332,23 +6344,15 @@ function renderGroups() {
   const historyCount = historyNav?.querySelector('.count');
   if (historyCount) historyCount.textContent = counts.history || 0;
 
-  const videoSection = sectionFor('Videos');
-  videoSection.appendChild(presetLink('videos', 'Videos', counts.videos || 0));
-  appendSearchFilterCategory(
-    videoSection,
-    'videos',
-    'Videos',
-    counts.videos || 0,
-  );
-  if (Number(counts.clips || 0) > 0) {
-    videoSection.appendChild(presetLink('clips', 'Clips', counts.clips));
-    appendSearchFilterCategory(
-      videoSection,
-      'clips',
-      'Clips',
-      counts.clips,
-    );
-  }
+  const appendCategory = (kind, section = sectionFor(browserSections[kind].label)) => {
+    const { label } = browserSections[kind];
+    const count = counts[kind] || 0;
+    section.appendChild(presetLink(kind, label, count));
+    appendSearchFilterCategory(section, kind, label, count);
+    return section;
+  };
+  const videoSection = appendCategory('videos');
+  if (Number(counts.clips || 0) > 0) appendCategory('clips', videoSection);
 
   const pluginSections = new Map();
   const sectionForPlugin = plugin => {
@@ -6388,14 +6392,7 @@ function renderGroups() {
     sectionForPlugin(plugin).appendChild(link);
   }
 
-  const playlistSection = sectionFor('Playlists');
-  playlistSection.appendChild(presetLink('playlists', 'Playlists', counts.playlists || 0));
-  appendSearchFilterCategory(
-    playlistSection,
-    'playlists',
-    'Playlists',
-    counts.playlists || 0,
-  );
+  const playlistSection = appendCategory('playlists');
   appendNavigationGroupTrees(
     playlistSection,
     playlistChildren.get('') || [],
@@ -6404,14 +6401,7 @@ function renderGroups() {
     playlistChildren,
   );
 
-  const channelSection = sectionFor('Channels');
-  channelSection.appendChild(presetLink('channels', 'Channels', counts.channels || 0));
-  appendSearchFilterCategory(
-    channelSection,
-    'channels',
-    'Channels',
-    counts.channels || 0,
-  );
+  const channelSection = appendCategory('channels');
   appendNavigationGroupTrees(
     channelSection,
     channelChildren.get('') || [],
@@ -6800,6 +6790,7 @@ document.addEventListener('submit', async event => {
 
 async function renderCurrentView() {
   const generation = ++renderGeneration;
+  if (data) beginViewTitle();
   cancelAdjacentPagePrefetch();
   if (pendingPageBoundaryLanding && !document.hidden) {
     // Let the status paint before a prefetched page can replace the results.
@@ -6807,13 +6798,11 @@ async function renderCurrentView() {
     if (generation !== renderGeneration) return;
   }
   const collection = activeBrowserCollection();
-  setDocumentTitle();
   if (selected !== '__search__' && !collection && !selected.startsWith('__playlist__:')) {
     searchResultsRendered = false;
     stopSearchMetaProgress();
   }
   if (!data) {
-    title.textContent = '';
     meta.textContent = '';
     return;
   }
@@ -6874,7 +6863,6 @@ async function renderCurrentView() {
   }
   if (selected.startsWith('__clip__:')) {
     const clipId = selected.slice('__clip__:'.length);
-    title.textContent = 'Clip';
     meta.textContent = '';
     let clip;
     let pluginPanels = [];
@@ -6904,7 +6892,7 @@ async function renderCurrentView() {
       item: clip,
       pluginFacets: clip.pluginFacets || {},
     };
-    setDocumentTitle(clip.title || clipId);
+    updateDocumentTitle({ itemTitle: clip.title || clipId });
     hidePager();
     grid.className = 'grid search-grid layout-detailed';
     const card = searchResultCardFor(result);
@@ -6926,7 +6914,6 @@ async function renderCurrentView() {
   }
   if (selected.startsWith('__video__:')) {
     const videoId = selected.slice('__video__:'.length);
-    title.textContent = 'Video';
     meta.textContent = '';
     const params = new URLSearchParams(location.search);
     const focus = {query: params.get('match') || '', fields: (params.get('fields') || '').split(','),
@@ -6951,7 +6938,7 @@ async function renderCurrentView() {
     }
     if (generation !== renderGeneration) return;
     hydrateEntitySearchFilters('videos', video.video_id || videoId, generation);
-    setDocumentTitle(displayVideoTitle(video) || videoId);
+    updateDocumentTitle({ itemTitle: displayVideoTitle(video) || videoId });
     hidePager();
     grid.className = 'grid';
     const videoCard = videoDetailCardFor(video);
@@ -6996,7 +6983,6 @@ async function renderCurrentView() {
   }
   if (selected.startsWith('__channel__:')) {
     const channelReference = selected.slice('__channel__:'.length);
-    title.textContent = 'Channel';
     let channel;
     try {
       channel = await fetchViewData(
@@ -7023,7 +7009,7 @@ async function renderCurrentView() {
     const activePluginVideoTab = pluginVideoTabs.find(
       tab => tab.key === channelDetailTab,
     ) || null;
-    setDocumentTitle(channel.title || channelReference);
+    updateDocumentTitle({ itemTitle: channel.title || channelReference });
     search.placeholder = channel.title ? `Search ${channel.title}` : 'Search channel';
     setPresetLinkLabel('videos', channel.title || channelReference);
     if (!channelDetailSearchActive) {
@@ -7318,7 +7304,6 @@ async function renderCurrentView() {
     if (preserveSearchContent) {
       showSearchProgress({ preserveContent: true });
     } else {
-      title.textContent = '';
       meta.textContent = '';
       if (!collection) renderSearchMetaFilters();
       showSearchProgress();
@@ -7369,8 +7354,6 @@ async function renderCurrentView() {
     currentPage = Math.floor(Number(payload.offset || 0) / remoteLimit) + 1;
     renderedOmniSearchQuery = query;
     searchResultsRendered = true;
-    title.textContent = collection ? browserPluginStatus(collection.id).browserCollection.label : '';
-    if (collection) setDocumentTitle(title.textContent);
     if (collection && Number.isFinite(payload.catalogTotal)) {
       const count = groupsEl.querySelector(`[data-key="__collection__:${collection.id}"] .count`);
       if (count) count.textContent = filterCountText(payload.catalogTotal);
@@ -7500,7 +7483,7 @@ async function renderCurrentView() {
     }
     if (generation !== renderGeneration) return;
     stopSearchFilterProgress();
-    setDocumentTitle(playlist.title || playlistId);
+    updateDocumentTitle({ itemTitle: playlist.title || playlistId });
     viewContext.hidden = false;
     viewContext.replaceChildren(annotationEditorFor('playlist', playlist));
     const rows = payload.results || [];

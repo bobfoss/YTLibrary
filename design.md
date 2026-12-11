@@ -77,6 +77,14 @@ The main browser is also view-driven. `/api/bootstrap` returns only navigation s
 
 The browser path is the authoritative search context. `/search` can enable or disable any result category. A scoped path always searches only its category, even if query parameters are copied or edited. Default and path-implied values should be omitted from generated URLs.
 
+Core sets the tab title and toolbar heading when navigation begins. The
+initial HTML and in-app navigation use the same native section labels and
+declared plugin collection or page labels. Detail views can supply a resolved
+item name and a richer heading. The shared pager appends the confirmed page
+number to the tab title from page two onward, including on unscoped Search,
+whose heading stays empty. Dated History links use the selected day instead.
+Page numbers never appear in the heading. Admin has its own static title.
+
 The left sidebar separates search controls from navigation:
 
 - **Search in** selects searchable fields such as titles, descriptions, notes,

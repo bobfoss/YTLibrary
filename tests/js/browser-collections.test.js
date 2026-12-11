@@ -5,7 +5,14 @@ const test = require('node:test');
 const vm = require('node:vm');
 
 const source = fs.readFileSync(path.join(process.cwd(), 'yt_library/templates/index.js'), 'utf8');
+const browserSections = {
+  history: {label: 'History'},
+  videos: {label: 'Videos', detailLabel: 'Video'}, clips: {label: 'Clips', detailLabel: 'Clip'},
+  playlists: {label: 'Playlists', detailLabel: 'Playlist'}, channels: {label: 'Channels', detailLabel: 'Channel'},
+};
 function load(context, ...names) {
+  context.browserSections = browserSections;
+  context.searchScopes = Object.keys(browserSections).filter(kind => kind !== 'history');
   vm.createContext(context);
   for (const name of names) {
     const start = source.search(new RegExp(`(?:async )?function ${name}\\(`));
@@ -35,6 +42,124 @@ function setup() {
     'browserCollectionPlugins', 'activeBrowserCollection', 'browserCollectionUrl');
   return {plugin, context};
 }
+
+function titleHarness() {
+  const {context, plugin} = setup();
+  Object.assign(context, {
+    document: {}, title: {}, viewIdentity: {}, defaultDocumentTitle: 'YT Library',
+    historyNavigationDate: '', historyDayLabel: row => 'Date ' + row.watch_date,
+    bottomPager: {hidden: true, replaceChildren() {}}, pagerHtml: () => '', currentLocationHasPaginationParams: () => false,
+    finishPageBoundaryLanding() {}, pageSizeNumber: () => 10,
+  });
+  load(context, 'selectedEntityCategory', 'selectedViewLabel', 'beginViewTitle', 'updateDocumentTitle',
+    'renderPager', 'remotePageInfo', 'hidePager');
+  return {context, plugin};
+}
+
+test('all collection headings are immediate and tab numbers follow the confirmed page only', () => {
+  const {context: c} = titleHarness();
+  for (const [selected, scope, label] of [
+    ['__history__', '', 'History'], ['__search__', 'videos', 'Videos'], ['__search__', 'clips', 'Clips'],
+    ['__search__', 'playlists', 'Playlists'], ['__search__', 'channels', 'Channels'],
+    ['__collection__:example', '', 'Example'], ['__search__', '', ''],
+  ]) {
+    Object.assign(c, {selected, activeSearchScope: scope, currentPage: 99});
+    c.beginViewTitle();
+    const base = label ? 'YT Library - ' + label : 'YT Library';
+    assert.equal(c.document.title, base);
+    assert.equal(c.title.textContent, label);
+    c.renderPager(c.remotePageInfo(23, 3));
+    assert.equal(c.document.title, base + (label ? ' page 3' : ' - page 3'));
+    assert.equal(c.title.textContent, label);
+    c.beginViewTitle();
+    assert.equal(c.document.title, base);
+    c.renderPager({page: 1, total: 23});
+    assert.equal(c.document.title, base);
+    c.renderPager({total: 0});
+    assert.equal(c.document.title, base);
+  }
+});
+
+test('detail names survive pagination within the item and never leak to the next item', () => {
+  const {context: c} = titleHarness();
+  for (const [kind, label] of [['video', 'Video'], ['clip', 'Clip'], ['channel', 'Channel'], ['playlist', 'Playlist']]) {
+    c.selected = '__' + kind + '__:abc';
+    c.beginViewTitle();
+    assert.equal(c.document.title, 'YT Library - ' + label);
+    c.updateDocumentTitle({itemTitle: 'An item'});
+    assert.equal(c.document.title, 'YT Library - An item');
+    if (kind === 'playlist') {
+      c.title.textContent = 'An item with actions';
+      c.title.childElementCount = 1;
+    }
+    c.renderPager({page: 2, total: 32});
+    assert.equal(c.document.title, 'YT Library - An item page 2');
+    c.beginViewTitle();
+    assert.equal(c.document.title, 'YT Library - An item');
+    if (kind === 'playlist') assert.equal(c.title.textContent, 'An item with actions');
+    c.selected = '__' + kind + '__:other';
+    c.beginViewTitle();
+    assert.equal(c.title.textContent, label);
+    assert.equal(c.document.title, 'YT Library - ' + label);
+  }
+});
+
+test('history date replaces pagination and Today removes the date without reloading', async () => {
+  const {context: c} = titleHarness();
+  class Heatmap {}
+  Object.assign(c, {selected: '__history__', historyNavigationDate: '2026-11-24',
+    currentPage: 5, historyActivityYearOffset: 0, HTMLElement: Heatmap,
+    viewContext: {querySelector: () => new Heatmap()}, updateCurrentUrl() {},
+    scrollResultsToTop() {}, scheduleHistoryHeatmapCurrentDay() {}});
+  load(c, 'jumpToCurrentHistoryActivity');
+  c.beginViewTitle();
+  assert.equal(c.document.title, 'YT Library - History');
+  c.renderPager({page: 5, total: 100});
+  assert.equal(c.document.title, 'YT Library - History Date 2026-11-24');
+  c.currentPage = 1;
+  c.renderPager({page: 1, total: 100});
+  await c.jumpToCurrentHistoryActivity();
+  assert.equal(c.document.title, 'YT Library - History');
+});
+
+test('future plugin collection uses the shared title before fetch and rejects stale results after navigation', async () => {
+  const {context: c, plugin} = titleHarness();
+  c.data.plugins = [
+    {id: 'example', enabled: true, browserCollection: {label: 'Bookmarks', path: '/example', itemDetails: true}},
+    {id: 'analysis', enabled: true, browserPage: {label: 'Reports', path: '/reports'}},
+  ];
+  let release;
+  plugin.collection.fetch = () => new Promise(resolve => { release = resolve; });
+  Object.assign(c, {
+    renderGeneration: 0, pendingPageBoundaryLanding: '', currentPage: 2, viewTop: {classList: {toggle() {}, remove() {}}},
+    meta: {}, empty: {}, grid: {replaceChildren() {}}, viewContext: {querySelector: () => null, replaceChildren() {}},
+    searchResultsRendered: true, cancelAdjacentPagePrefetch() {}, syncSearchFiltersForSelection() {},
+    stopSearchProgress() {}, stopSearchMetaProgress() {}, unmountBrowserPage() {}, syncSidebarSelection() {},
+    scopedVideoDetailSearchActive: () => false, showSearchProgress() {}, browserPluginHost: () => ({}),
+    browserPagePlugins: () => [{id: 'analysis'}], renderBrowserPage() {}, viewDataCache: new Map(),
+    prepareBrowserSearchResultPresentations: async () => new Map(), stopSearchFilterProgress() {},
+    rightPanelListMetaHtml: () => '', searchResultsSortHtml: () => '', appendPluginSearchWarnings() {},
+    renderCollectionSearchFilters() {}, refreshBrowserFilterCounts() {}, applyCardLayout() {},
+    decorateEntityCardBatch() {}, cardLayoutFor: () => 'compact', scheduleAdjacentPagePrefetch() {},
+    searchResultCardFor: () => ({}),
+  });
+  load(c, 'browserPluginStatus', 'selectionFromLocation', 'fetchOmniSearch', 'renderCurrentView');
+  const work = c.renderCurrentView();
+  assert.equal(c.title.textContent, 'Bookmarks');
+  assert.equal(c.document.title, 'YT Library - Bookmarks');
+  release({results: [{}], total: 11, limit: 10, offset: 10});
+  await work;
+  assert.equal(c.document.title, 'YT Library - Bookmarks page 2');
+  const stale = c.renderCurrentView();
+  assert.equal(c.document.title, 'YT Library - Bookmarks');
+  c.window.location.pathname = '/reports';
+  c.selected = c.selectionFromLocation();
+  await c.renderCurrentView();
+  release({results: [], total: 0});
+  await stale;
+  assert.equal(c.title.textContent, 'Reports');
+  assert.equal(c.document.title, 'YT Library - Reports');
+});
 
 function setupSearch() {
   const {plugin, context} = setup();

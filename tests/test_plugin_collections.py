@@ -69,6 +69,26 @@ class BrowserCollectionTests(unittest.TestCase):
         self.record.configured["enabled"] = False
         self.assertFalse(handler._handle_page_get("/example/-item_123"))
 
+    def test_shell_uses_declared_labels_for_new_collections_items_and_custom_pages(self) -> None:
+        handler = object.__new__(LibraryHandler)
+        handler.plugin_manager = self.manager
+        handler.display_timezone_name = Mock(return_value="UTC")
+        handler.layout_settings = Mock(return_value={})
+        handler._send_bytes = Mock()
+        self.plugin.status = Mock(side_effect=AssertionError("Shell should not fetch plugin data"))
+        self.plugin.browser_collection = {"label": "New <records> & notes", "item_details": True}
+        for path in ("/example", "/example/item", "/reports"):
+            with self.subTest(path=path):
+                if path == "/reports":
+                    del self.plugin.browser_collection
+                    self.plugin.browser_page = {"label": "Reports", "path": path}
+                label = "Reports" if path == "/reports" else "New &lt;records&gt; &amp; notes"
+                self.assertTrue(handler._handle_page_get(path))
+                shell = handler._send_bytes.call_args.args[0].decode()
+                self.assertIn(f"<title>YT Library - {label}</title>", shell)
+                self.assertIn(f'<h2 id="view-title" class="title">{label}</h2>', shell)
+        self.plugin.status.assert_not_called()
+
     def test_renamed_page_serves_only_its_declared_route(self) -> None:
         del self.plugin.browser_collection
         self.plugin.browser_page = {"label": "Example", "path": "/reports"}

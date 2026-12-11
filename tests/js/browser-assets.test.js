@@ -508,7 +508,7 @@ test('sidebar navigation uses real links without intercepting modified clicks', 
 test('browser routes use path scope as the authoritative search context', () => {
   const indexSource = source('index.js');
 
-  assert.match(indexSource, /const scopeByPath = \{[\s\S]*?'\/videos': 'videos'[\s\S]*?'\/clips': 'clips'[\s\S]*?'\/playlists': 'playlists'[\s\S]*?'\/channels': 'channels'/);
+  assert.match(indexSource, /activeSearchScope = searchScopes\.find\(kind => pathname ===/);
   assert.match(indexSource, /const contextKind = searchContextKind\(\)[\s\S]{0,120}selectedKinds\.filter\(kind => kind === contextKind\)/);
   assert.match(indexSource, /const base = scope \? `\/\$\{scope\}` : '\/search'/);
   assert.match(indexSource, /if \(contextKind && kind !== contextKind\) return '';/);
@@ -581,7 +581,7 @@ test('channel detail search stays scoped to channel-owned videos', () => {
   assert.match(indexSource, /if \(channelDetailSearchActive\)[\s\S]{0,700}fetchChannelSearch\(channelId, query\)/);
   assert.match(indexSource, /function fetchChannelSearch[\s\S]{0,400}video_channel_id: channelId/);
   assert.match(indexSource, /setPresetLinkLabel\('videos', channel\.title \|\| channelReference\)/);
-  assert.match(indexSource, /setDocumentTitle\(channel\.title \|\| channelReference\);[\s\S]{0,140}search\.placeholder = channel\.title \? `Search \$\{channel\.title\}` : 'Search channel'/);
+  assert.match(indexSource, /updateDocumentTitle\(\{ itemTitle: channel\.title \|\| channelReference \}\);[\s\S]{0,140}search\.placeholder = channel\.title \? `Search \$\{channel\.title\}` : 'Search channel'/);
   assert.match(indexSource, /function activeSidebarCategory\(\)[\s\S]{0,180}selected\.startsWith\('__channel__:'\)[\s\S]{0,80}return 'videos'/);
   assert.match(indexSource, /function browserSearchFieldAppliesToCurrentContext\(plugin\)[\s\S]{0,220}selected\.startsWith\('__channel__:'\)[\s\S]{0,60}'videos'/);
   assert.match(indexSource, /if \(selected\.startsWith\('__channel__:'\)\)[\s\S]{0,220}const nextActive = Boolean\(search\.value\.trim\(\)\)[\s\S]{0,140}activeSearchScope = 'videos'[\s\S]{0,140}if \(nextActive\) applySearchPresetState\(activeSearchScope\)[\s\S]{0,100}updateCurrentUrl\(true\)/);
@@ -667,7 +667,7 @@ test('scroll pagination shows loading before rendering an already available page
     activeLoadingStatusTokens: new Set(), pendingPageBoundaryLanding: 'top', renderGeneration: 0,
     document: {hidden: false, createElement: () => ({setAttribute() {}})},
     window: {requestAnimationFrame: callback => frames.push(callback)},
-    cancelAdjacentPagePrefetch() {}, setDocumentTitle() {}, activeBrowserCollection: () => null,
+    cancelAdjacentPagePrefetch() {}, activeBrowserCollection: () => null,
     selected: '__search__', data: null, title: {textContent: 'Previous page'}, meta: {textContent: ''},
   };
   const indexSource = source('index.js');
@@ -686,7 +686,7 @@ test('scroll pagination shows loading before rendering an already available page
   assert.equal(status.hidden, false);
   frames.shift()();
   await rendering;
-  assert.equal(context.title.textContent, '');
+  assert.equal(context.title.textContent, 'Previous page', 'preserve the shell heading before bootstrap');
   assert.equal(status.hidden, true);
   assert.equal(status.children.length, 0);
   assert.equal(classes.has('scroll-page-loading'), false);
@@ -1846,13 +1846,8 @@ test('sidebar mounts omni and scoped facets under their category navigation', ()
   assert.match(indexSource, /const searchFilterRegion = groupsEl\.parentElement/);
   assert.match(indexSource, /function appendSearchFilterCategory[\s\S]*if \(contextKind === kind\) \{[\s\S]*container\.appendChild\(searchFilterSlot\(kind\)\)/);
   assert.doesNotMatch(indexSource, /function searchFilterMount/);
-  assert.match(indexSource, /videoSection\.appendChild\(presetLink\('videos', 'Videos',/);
-  assert.match(indexSource, /appendSearchFilterCategory\(\s+videoSection,\s+'videos'/);
-  assert.match(indexSource, /appendSearchFilterCategory\(\s+videoSection,\s+'clips'/);
-  assert.match(indexSource, /playlistSection\.appendChild\(presetLink\('playlists', 'Playlists',/);
-  assert.match(indexSource, /appendSearchFilterCategory\(\s+playlistSection,\s+'playlists'/);
-  assert.match(indexSource, /channelSection\.appendChild\(presetLink\('channels', 'Channels',/);
-  assert.match(indexSource, /appendSearchFilterCategory\(\s+channelSection,\s+'channels'/);
+  assert.match(indexSource, /section\.appendChild\(presetLink\(kind, label, count\)\)/);
+  assert.match(indexSource, /appendSearchFilterCategory\(section, kind, label, count\)/);
   assert.match(indexSource, /appendPluginSearchFilters\(sectionForPlugin\)/);
   assert.doesNotMatch(indexSource, /appendPluginSearchFilters\(searchFilterTree\)/);
   assert.match(indexSource, /data-search-filter-slot/);
@@ -1917,21 +1912,13 @@ test('history heatmap always returns to the canonical current-day view', () => {
   );
   assert.match(
     indexSource,
-    /const commitFirstPageLocation = \(\) => \{[\s\S]{0,120}updateCurrentUrl\(true\);[\s\S]{0,120}setDocumentTitle\('History page 1'\);[\s\S]{0,120}scrollResultsToTop\(\);/,
+    /const commitFirstPageLocation = \(\) => \{[\s\S]{0,120}updateCurrentUrl\(true\);[\s\S]{0,120}updateDocumentTitle\(\{ page: 1 \}\);[\s\S]{0,120}scrollResultsToTop\(\);/,
   );
   assert.match(indexSource, /if \(alreadyOnFirstPage\)[\s\S]{0,100}commitFirstPageLocation\(\);[\s\S]{0,160}return;[\s\S]{0,120}updateCurrentUrl\(false\)/);
   assert.match(indexSource, /alreadyOnFirstPage && historyActivityYearOffset > 0[\s\S]{0,520}fetchHistoryActivity\(channelId, 0\)/);
   assert.doesNotMatch(indexSource, /current\.disabled = historyActivityYearOffset === 0 && currentPage === 1/);
   assert.doesNotMatch(indexSource, /button\.dataset\.historyCurrent !== undefined/);
   assert.match(indexSource, /function restoreHistoryNavigationButtons\(container\)/);
-});
-
-test('history document title includes the active page or date', () => {
-  const indexSource = source('index.js');
-
-  assert.match(indexSource, /historyNavigationDate[\s\S]{0,120}historyDayLabel\(\{ watch_date: historyNavigationDate \}\)/);
-  assert.match(indexSource, /`page \$\{pageInfo\.page\}`/);
-  assert.match(indexSource, /setDocumentTitle\(`History \$\{historyTitleLocation\}`\)/);
 });
 
 test('channel URLs default to History and preserve explicit tabs, dates, and pages', () => {

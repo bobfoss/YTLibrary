@@ -113,6 +113,11 @@ facts, transient PIDs, or other runtime-only data here.
 
 ## Browser And Search Model
 
+- Native route labels come from `BROWSER_SECTIONS` in `server.py`. Plugins
+  supply their existing collection or page label. The HTML shell and
+  `beginViewTitle` identify the view immediately. Only the shared pager adds
+  page numbers from page two onward, with the History date taking precedence.
+
 - Search payloads provide structured match evidence for visible cards and
   History occurrences. Core paints all matches using one theme style.
   Providers can supply plain-text match segments or delimited FTS text, and

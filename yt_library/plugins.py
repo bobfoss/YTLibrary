@@ -1684,6 +1684,10 @@ class PluginManager:
         return {"events": events, "errors": errors}
 
     def has_browser_collection(self, path: str) -> bool:
+        return self.browser_route_label(path) is not None
+
+    def browser_route_label(self, path: str) -> str | None:
+        """Resolve the public label without loading status or collection data."""
         path = path.rstrip("/")
         parent, _, item = path.rpartition("/")
         for record in self._records.values():
@@ -1692,11 +1696,11 @@ class PluginManager:
             collection = _browser_collection(record.plugin_id, record.instance)
             definition = collection or _browser_page(record.plugin_id, record.instance)
             if definition and definition["path"] == path:
-                return True
+                return definition["label"]
             if (collection and collection.get("itemDetails") and collection["path"] == parent
                     and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", item)):
-                return True
-        return False
+                return collection["label"]
+        return None
 
     def library_history_snapshot(self, **kwargs: Any) -> dict[str, Any]:
         from .config import effective_display_timezone

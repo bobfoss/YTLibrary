@@ -39,6 +39,10 @@ development chat. `TODO.md` is the source for unfinished or deferred work;
 - Prefer shared UI and query helpers. Facet counts must remain stable when a
   filter is toggled, and loading must preserve existing headers, controls,
   pagination, heatmaps, and results instead of briefly blanking them.
+- Verify reported behavior independently and survey equivalent views in core
+  and plugins. Identify intentional differences, prefer a shared implementation,
+  and discuss material scope expansions before making them. Cover equivalent
+  views and future plugin compatibility in regression tests where applicable.
 - Reuse the existing filter controls, tree, state, and persistence mechanisms
   for native and plugin filters. Extend the shared implementation when needed;
   do not introduce a separate filter path unless explicitly instructed.
