@@ -157,6 +157,25 @@ class HistoryProjectionTests(unittest.TestCase):
         self.events += normalize_events('music', [self.event('repeat', '2026-11-23T01:00:00Z')])
         self.assertEqual(provider()['label'], 'Music')
 
+    def test_omni_search_recognizes_listens_when_only_the_video_description_matches(self):
+        self.conn.execute("UPDATE videos SET description='Unique phrase' WHERE video_id='abcdefghijk'")
+        events = normalize_events('example', [self.event('one', '2026-11-23T01:00:00Z', is_listen=True)])
+        options = dict(search_fields={'descriptions'}, plugin_history_events=events, grouped_match_plugins=set())
+
+        def search(**overrides):
+            page = omni_search_data(self.conn, 'Unique phrase', **{**options, **overrides})
+            self.assertEqual(page['total'], 1)
+            return page['results'][0]['item']
+
+        item = search()
+        self.assertTrue(item['has_listens'])
+        self.assertEqual(item['watch_count'], 2)
+        self.assertNotIn('history_provider', item)
+        self.assertNotIn('track_activity', item)
+        self.assertNotIn('has_listens', search(excluded_history_plugins={'example'}))
+        self.assertNotIn('has_listens', search(grouped_match_plugins=None))
+        self.assertNotIn('has_listens', search(plugin_history_events=self.events))
+
     def test_mixed_search_ranks_and_summarizes_only_actual_native_watches(self):
         watch_at = '2026-11-29T23:26:18Z'
         listen_at = '2026-11-30T16:51:53.743701Z'

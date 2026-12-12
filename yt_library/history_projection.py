@@ -45,6 +45,7 @@ def normalize_events(plugin_id: str, events: Iterable[Mapping[str, Any]]) -> lis
                 raise ValueError("History links must use HTTPS")
         result.append({**item, "event_id": provider_history_event_id(plugin_id, identity), "plugin_id": plugin_id,
                        "video_id": video_id, "watched_at": watched_at, "watch_date": watch_date,
+                       "is_listen": raw.get("is_listen") is True,
                        "ordinal": len(result)})
         seen.add(identity)
     return result

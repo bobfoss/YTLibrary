@@ -7789,11 +7789,10 @@ function playlistVideoCardFor(video, options = {}) {
 }
 
 function searchVideoCardFor(video, options = {}) {
-  const listens = (video.track_activity || []).reduce((total, activity) => total + Number(activity.count || 0), 0);
-  const activityKind = listens > Number(video.watch_count || 0) ? 'Music' : 'Video';
+  const hasListens = video.has_listens || video.track_activity?.some(activity => activity.count > 0);
   return playlistVideoCardFor(video, {
     ...options,
-    resultKind: options.resultKind || video.history_provider?.label || activityKind,
+    resultKind: options.resultKind || video.history_provider?.label || (hasListens ? 'Music' : 'Video'),
     badges: [
       ...(Array.isArray(video.plugin_badges) ? video.plugin_badges : []),
       ...(options.badges || []),

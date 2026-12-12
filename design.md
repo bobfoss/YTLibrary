@@ -1077,8 +1077,11 @@ and providers without either excerpt hook on their existing paths. For Most
 liked, a grouped video uses the largest like count among its matching results.
 Video and track results representing the same YouTube ID share a card.
 Mixed activity keeps separately formatted watch and listen dates and counts.
-The shared card is labeled Music when listens outnumber watches, with Video
-used for watch majorities and ties.
+Omni-search labels a shared card Music if it has any listens, regardless of
+watch count. A provider can mark history occurrences with `is_listen: true`
+so this label also applies when only video fields or panel content match.
+This evidence respects provider exclusion and does not add search matches,
+change facet counts or redirect video links.
 Date sorting uses the later of those dates before pagination.
 Distinct clips retain their clip IDs and detail destinations. Their optional
 source watch metadata explicitly refers to the source video.

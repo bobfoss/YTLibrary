@@ -2164,17 +2164,21 @@ test('video-card helpers escape markup and clamp watch progress', () => {
 });
 
 
-test('Search cards use the dominant playback type and retain provider and explicit labels', () => {
+test('Search cards show Music for any listen and retain provider and explicit labels', () => {
   const context = {playlistVideoCardFor: (video, options) => options};
   vm.createContext(context);
   vm.runInContext(namedFunctionSource(source('index.js'), 'searchVideoCardFor'), context);
   assert.equal(context.searchVideoCardFor({history_provider: {label: 'Music'}}).resultKind, 'Music');
   assert.equal(context.searchVideoCardFor({}).resultKind, 'Video');
   assert.equal(context.searchVideoCardFor({history_provider: {label: 'Music'}}, {resultKind: 'Custom'}).resultKind, 'Custom');
-  const track_activity = [{count: 2}];
-  for (const [watch_count, expected] of [[0, 'Music'], [1, 'Music'], [2, 'Video'], [3, 'Video']]) {
-    assert.equal(context.searchVideoCardFor({watch_count, track_activity}).resultKind, expected);
+  const track_activity = [{count: 0}, {count: 1}];
+  for (const watch_count of [0, 1, 2, 136]) {
+    assert.equal(context.searchVideoCardFor({watch_count, track_activity}).resultKind, 'Music');
   }
+  assert.equal(context.searchVideoCardFor({watch_count: 2, has_listens: true}).resultKind, 'Music');
+  assert.equal(context.searchVideoCardFor({watch_count: 2, track_activity: [{count: 0}]}).resultKind, 'Video');
+  assert.equal(context.searchVideoCardFor({watch_count: 2, uploader_category: 'Music'}).resultKind, 'Video');
+  assert.equal(context.searchVideoCardFor({history_provider: {label: 'Custom'}, track_activity}).resultKind, 'Custom');
   assert.equal(context.searchVideoCardFor({watch_count: 1, track_activity}, {resultKind: 'Comments'}).resultKind, 'Comments');
 });
 

@@ -4239,9 +4239,15 @@ def omni_search_data(
             }
     watch_zone = ZoneInfo(display_timezone or "UTC")
     _hydrate_omni_videos(conn, page, history_table=history_table, watch_zone=watch_zone)
+    ungrouped_videos = {}
     for row in page:
-        if row["kind"] == "video" and (activity := track_activity.get(row["item"]["video_id"])):
+        if row["kind"] != "video":
+            continue
+        video_id = row["item"]["video_id"]
+        if activity := track_activity.get(video_id):
             row["item"]["track_activity"] = activity
+        elif grouped_match_plugins is not None:
+            ungrouped_videos[video_id] = row["item"]
     for kind in ("video", "clip", "playlist", "channel"):
         attach_search_hits(
             conn, kind, [row["item"] for row in page if row["kind"] == kind], query, active_search_fields,
@@ -4263,6 +4269,11 @@ def omni_search_data(
         (result["pluginId"], result["item"]["video_id"]): [] for result in page if result.get("_dated_provider_track")
     }
     for event in plugin_history_events or ():
+        # A description or panel match can have listens without a matching track result.
+        if event.get("is_listen") and event["plugin_id"] not in excluded_history_plugins and (
+            item := ungrouped_videos.get(event["video_id"])
+        ):
+            item["has_listens"] = True
         dates = dated_provider_tracks.get((event["plugin_id"], event["video_id"]))
         if dates is not None and (date := _watch_calendar_date(event["watched_at"], watch_zone) or event["watch_date"]):
             dates.append(date)
