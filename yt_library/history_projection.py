@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
 from collections import defaultdict
@@ -9,6 +10,11 @@ from datetime import datetime, timezone
 from typing import Any, Iterable, Mapping
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
+
+
+WATCH_SUMMARY_SQL = """COUNT(*) AS watch_count,
+    MAX(COALESCE(watched_at, watch_date, '')) AS latest_watch_at,
+    MAX(watch_progress_percent) AS watch_progress_percent"""
 
 
 def exact_time(value: str) -> str:
@@ -140,14 +146,32 @@ def prepare_video_playback(
 ) -> tuple[str, list[dict[str, Any]]]:
     """Keep the video identity even when every native watch matches a listen."""
     matches, _ = _match_history_events(conn, listens)
+    return _history_without_events(conn, list(matches.values())), listen_summaries(listens)
+
+
+def listen_summaries(listens: list[dict[str, Any]]) -> list[dict[str, Any]]:
     by_provider: dict[str, list[str]] = defaultdict(list)
     for row in listens:
         by_provider[row["plugin_id"]].append(row["watched_at"] or row["watch_date"] or "")
-    activity = [
+    return [
         {"pluginId": plugin_id, "latest_at": max(dates), "count": len(dates)}
         for plugin_id, dates in by_provider.items()
     ]
-    return _history_without_events(conn, list(matches.values())), activity
+
+
+def watch_summaries(conn: sqlite3.Connection, listens: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Summarize only native watches left after matching a page of tracks."""
+    matches, videos = _match_history_events(conn, listens)
+    if not videos:
+        return {}
+    history_table = _history_without_events(conn, list(matches.values()))
+    rows = conn.execute(f"""
+        SELECT video_id, {WATCH_SUMMARY_SQL}
+        FROM {history_table}
+        WHERE video_id IN (SELECT value FROM json_each(?))
+        GROUP BY video_id
+    """, (json.dumps(list(videos)),))
+    return {row["video_id"]: dict(row) for row in rows}
 
 
 def _history_without_events(conn: sqlite3.Connection, excluded_ids: list[str]) -> str:

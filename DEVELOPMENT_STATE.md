@@ -218,7 +218,9 @@ facts, transient PIDs, or other runtime-only data here.
   refresh is under Admin > Advanced > Plugins > YT Music; the Music page is
   read-only. Its package is not yet published in the release catalog.
   Collection item details at `/music/<video-id>` reuse the video detail card and
-  show Music listening history. Music cards link there from Search, History,
+  retain the listen sparkline. Track cards show separate watches and listens
+  newest first. Collections use `library_watch_summaries_v1` to reconcile
+  watches once per page. Music cards link there from Search, History,
   and the collection. The detail title and external icon open YouTube Music.
 - My Activity record identity combines Google's opaque token and timestamp;
   the same token can identify different YouTube/Music occurrences. Exact watch

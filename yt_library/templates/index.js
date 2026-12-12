@@ -2965,12 +2965,19 @@ function latestWatchDateLabel(video, terms = videoWatchTerms(video)) {
 }
 
 function playbackRowsHtml(video, dateLabel = latestWatchDateLabel(video)) {
-  const watch = watchedLineHtml(video, videoWatchTerms(video), dateLabel);
-  if (!video.track_activity?.length) return watch;
+  const primary = watchedLineHtml(video, videoWatchTerms(video), dateLabel);
+  const watches = video.watch_activity;
+  if (!video.track_activity?.length && !watches?.watch_count) return primary;
 
   const listenTerms = {action: 'Listened', noun: 'play', plural: 'plays'};
-  const rows = [{date: video.latest_watch_at, html: watch}];
-  for (const activity of video.track_activity) {
+  const rows = [{date: video.latest_watch_at, html: primary}];
+  if (watches?.watch_count) {
+    rows.push({
+      date: watches.latest_watch_at,
+      html: watchedLineHtml(watches, videoWatchTerms(watches), latestWatchDateLabel(watches)),
+    });
+  }
+  for (const activity of video.track_activity || []) {
     const summary = {latest_watch_at: activity.latest_at, watch_count: activity.count};
     rows.push({
       date: activity.latest_at,
@@ -5279,6 +5286,7 @@ function browserPluginHost(pluginId) {
       createSearchVideoCard: searchVideoCardFor,
       createVideoCard: videoCardFor,
       createVideoDetailCard: videoDetailCardFor,
+      playbackRowsHtml,
       watchedLineHtml,
       escapeHtml,
       localChannelHref,
@@ -7789,7 +7797,7 @@ function playlistVideoCardFor(video, options = {}) {
 }
 
 function searchVideoCardFor(video, options = {}) {
-  const hasListens = video.has_listens || video.track_activity?.some(activity => activity.count > 0);
+  const hasListens = video.track_activity?.some(activity => activity.count > 0);
   return playlistVideoCardFor(video, {
     ...options,
     resultKind: options.resultKind || video.history_provider?.label || (hasListens ? 'Music' : 'Video'),
@@ -8040,6 +8048,7 @@ function groupedVideoCard(result, query, fields, layout, options = {}) {
     metadata_title: result.video?.metadata_title || track.title,
     latest_watch_at: track.latest_at,
     watch_count: track.count,
+    watch_activity: item.watch_activity,
     watch_progress_percent: 0,
     watch_resume_seconds: 0,
     provider_action: track.provider_action || 'Listened',

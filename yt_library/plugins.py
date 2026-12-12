@@ -47,6 +47,7 @@ PLUGIN_HOST_FEATURES = frozenset(
         "library_video_filter_metadata_v1",
         "history_occurrences_v1",
         "video_listen_occurrences_v1",
+        "library_watch_summaries_v1",
         "browser_collection_filter_groups_v1",
         "browser_result_filter_groups_v1",
         "plugin_json_mutations_v1",
@@ -304,6 +305,18 @@ class PluginContext:
     _youtube_account_identity: Callable[[], dict[str, str]] | None = None
     _youtube_browse_session_factory: Callable[[str], Any] | None = None
     _library_history_snapshot: Callable[..., dict[str, Any]] | None = None
+    _library_watch_lookup: Callable[[list[dict[str, Any]]], dict[str, dict[str, Any]]] | None = None
+
+    def library_watch_summaries(self, listens: Iterable[Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
+        """Return separate native watch summaries for the supplied listening occurrences."""
+        from .history_projection import normalize_events
+
+        if not self._library_watch_lookup:
+            return {}
+        events = normalize_events(self.plugin_id, listens)
+        if len({row["video_id"] for row in events}) > 5000:
+            raise ValueError("Watch summaries accept at most 5000 tracks")
+        return self._library_watch_lookup(events) if events else {}
 
     def library_history_snapshot(
         self, *, max_rows: int = 250_000, stop_requested: Callable[[], bool] | None = None,
@@ -370,6 +383,16 @@ class PluginContext:
         if not callable(self._youtube_account_identity):
             raise RuntimeError("YouTube account identity is unavailable")
         return self._youtube_account_identity()
+
+
+def _library_watch_summaries(db_path: Path, events: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    from .history_projection import watch_summaries
+
+    conn = connect(db_path)
+    try:
+        return watch_summaries(conn, events)
+    finally:
+        conn.close()
 
 
 def _library_videos_by_id(
@@ -1604,6 +1627,7 @@ class PluginManager:
                 _my_activity_session_factory=self._my_activity_session_factory,
                 _youtube_browse_session_factory=self._youtube_browse_session_factory,
                 _library_history_snapshot=self.library_history_snapshot if self._db_path is not None else None,
+                _library_watch_lookup=partial(_library_watch_summaries, self._db_path) if self._db_path else None,
             )
             instance.start(context)
             record.instance = instance

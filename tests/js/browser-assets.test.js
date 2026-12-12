@@ -2175,7 +2175,6 @@ test('Search cards show Music for any listen and retain provider and explicit la
   for (const watch_count of [0, 1, 2, 136]) {
     assert.equal(context.searchVideoCardFor({watch_count, track_activity}).resultKind, 'Music');
   }
-  assert.equal(context.searchVideoCardFor({watch_count: 2, has_listens: true}).resultKind, 'Music');
   assert.equal(context.searchVideoCardFor({watch_count: 2, track_activity: [{count: 0}]}).resultKind, 'Video');
   assert.equal(context.searchVideoCardFor({watch_count: 2, uploader_category: 'Music'}).resultKind, 'Video');
   assert.equal(context.searchVideoCardFor({history_provider: {label: 'Custom'}, track_activity}).resultKind, 'Custom');
@@ -2318,6 +2317,14 @@ test('mixed playback lines show newer activity first and undated activity last',
   assert.deepEqual(labels('2026-11-25', '2026-11-26T01:00:00Z'), ['2 watches', '1 play']);
   assert.deepEqual(labels('2026-11-25', '2026-11-26T10:00:00Z'), ['1 play', '2 watches']);
   assert.deepEqual(labels('2026-11-25', ''), ['2 watches', '1 play']);
+  const track = (listened, watched) => context.playbackRowsHtml({
+    provider_label: 'Music', provider_action: 'Listened', latest_watch_at: listened, watch_count: 1,
+    watch_activity: watched && {latest_watch_at: watched, watch_progress_percent: 75, watch_count: 2},
+  }, listened ? undefined : 'Last week');
+  assert.match(track('2026-11-24', '2026-11-25'), /Last watched.*75%.*2 watches.*Last listened.*1 play/);
+  assert.match(track('2026-11-25', '2026-11-24'), /Last listened.*1 play.*Last watched.*2 watches/);
+  assert.match(track('', '2026-11-24'), /2 watches.*Last week.*1 play/);
+  assert.doesNotMatch(track('2026-11-25', ''), /watched-date.*Last watched|watches/);
 });
 
 test('History labels provider listens and keeps undated feed groups explicit', () => {

@@ -1999,6 +1999,17 @@ through this projection. The shared card orders watch and listen rows by most
 recent activity, with undated counts last. This lookup never requests a
 provider's entire history or changes an existing video into a track.
 
+For track cards, hosts offering `library_watch_summaries_v1` expose
+`context.library_watch_summaries(listens)`. Pass listening occurrences for
+the requested page in the same format as History, up to 5,000 video IDs and
+250,000 occurrences. Core matches the supplied listens once and returns a
+map by video ID with the latest native watch, watch count and completion.
+IDs with no remaining watches are omitted. A track can pass its summary as
+`watch_activity` to `ui.playbackRowsHtml` or the shared detail card. Track
+details reuse the canonical video response when it contains a matching
+listen summary. The primary playback data and sparkline still represent
+listens. History continues to show individual occurrences.
+
 A request-local indexed SQLite table merges native and provider occurrences.
 Shared activity IDs take precedence; exact video/time overlaps match one-to-one.
 Matched rows retain native progress and metadata. Repeated plays at other times,

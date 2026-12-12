@@ -168,13 +168,39 @@ class HistoryProjectionTests(unittest.TestCase):
             return page['results'][0]['item']
 
         item = search()
-        self.assertTrue(item['has_listens'])
+        self.assertEqual(item['track_activity'], [
+            {'pluginId': 'example', 'latest_at': '2026-11-23T01:00:00.000000Z', 'count': 1},
+        ])
         self.assertEqual(item['watch_count'], 2)
         self.assertNotIn('history_provider', item)
-        self.assertNotIn('track_activity', item)
-        self.assertNotIn('has_listens', search(excluded_history_plugins={'example'}))
-        self.assertNotIn('has_listens', search(grouped_match_plugins=None))
-        self.assertNotIn('has_listens', search(plugin_history_events=self.events))
+        self.assertNotIn('track_activity', search(excluded_history_plugins={'example'}))
+        self.assertNotIn('track_activity', search(grouped_match_plugins=None))
+        self.assertNotIn('track_activity', search(plugin_history_events=self.events))
+
+    def test_track_provider_can_batch_native_watches_without_duplicate_listens(self):
+        self.conn.execute("UPDATE history_events SET watch_progress_percent=65 WHERE event_id='later'")
+        self.conn.execute("UPDATE history_events SET watch_progress_percent=100 WHERE event_id='existing'")
+        self.conn.execute("INSERT INTO videos(video_id, title) VALUES ('12345678901', 'Only listens')")
+        self.conn.execute("""INSERT INTO history_events(event_id, video_id, watched_at, time_precision)
+            VALUES ('only', '12345678901', '2026-11-23T02:00:00Z', 'exact')""")
+        self.conn.commit()
+        plugin = FakePlugin()
+        PluginManager({'plugins': {'subtitles': {'enabled': True}}},
+                      db_path=Path(self.temp.name) / 'test.sqlite3', entry_points=[FakeEntryPoint(lambda: plugin)])
+        self.assertIn('library_watch_summaries_v1', plugin.context.host_features)
+        watches = plugin.context.library_watch_summaries([
+            self.event('one', '2026-11-23T01:00:00.000000Z'),
+            self.event('two', '2026-11-23T02:00:00Z', video_id='12345678901'),
+            self.event('unknown', video_id='unindexed01'),
+        ])
+        self.assertEqual(watches, {'abcdefghijk': {
+            'video_id': 'abcdefghijk', 'watch_count': 2, 'latest_watch_at': '2026-11-23T03:00:00Z',
+            'watch_progress_percent': 65,
+        }})
+        self.assertEqual(plugin.context.library_watch_summaries([]), {})
+        with self.assertRaises(ValueError):
+            plugin.context.library_watch_summaries([self.event('bad', video_id='invalid')])
+        self.assertEqual(self.conn.execute('SELECT COUNT(*) FROM history_events').fetchone()[0], 4)
 
     def test_mixed_search_ranks_and_summarizes_only_actual_native_watches(self):
         watch_at = '2026-11-29T23:26:18Z'

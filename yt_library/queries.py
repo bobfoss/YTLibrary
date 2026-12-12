@@ -21,7 +21,8 @@ from .annotations import (
 )
 from .broadcasts import display_broadcast_status_sql, effective_broadcast_status
 from .history_projection import (
-    apply_history_metadata, history_video_metadata, prepare_history, prepare_search_history,
+    WATCH_SUMMARY_SQL, apply_history_metadata, history_video_metadata, listen_summaries, prepare_history,
+    prepare_search_history,
 )
 from .core import (
     archivarix_media_url,
@@ -2371,10 +2372,8 @@ def _hydrate_omni_videos(
         ),
         history_stats AS (
           SELECT video_id,
-                 COUNT(*) AS watch_count,
+                 {WATCH_SUMMARY_SQL},
                  GROUP_CONCAT(COALESCE(NULLIF(watch_date, ''), {watch_day_sql}), '|') AS watch_dates,
-                 MAX(COALESCE(watched_at, watch_date)) AS latest_watch_at,
-                 MAX(watch_progress_percent) AS watch_progress_percent,
                  MAX(watch_resume_seconds) AS watch_resume_seconds
           FROM {history_table}
           WHERE video_id IN ({placeholders})
@@ -2681,9 +2680,7 @@ def _omni_video_sql_data(
         f"""
         CREATE TEMP TABLE omni_history_stats AS
         SELECT video_id,
-               COUNT(*) AS watch_count,
-               MAX(COALESCE(watched_at, watch_date, '')) AS latest_watch_at,
-               MAX(watch_progress_percent) AS watch_progress_percent,
+               {WATCH_SUMMARY_SQL},
                COALESCE(
                  9223372036854775807 - CAST(
                    substr(
@@ -4246,7 +4243,7 @@ def omni_search_data(
         video_id = row["item"]["video_id"]
         if activity := track_activity.get(video_id):
             row["item"]["track_activity"] = activity
-        elif grouped_match_plugins is not None:
+        elif grouped_match_plugins is not None and video_id not in exclusive_providers:
             ungrouped_videos[video_id] = row["item"]
     for kind in ("video", "clip", "playlist", "channel"):
         attach_search_hits(
@@ -4268,15 +4265,17 @@ def omni_search_data(
     dated_provider_tracks = {
         (result["pluginId"], result["item"]["video_id"]): [] for result in page if result.get("_dated_provider_track")
     }
+    other_listens: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for event in plugin_history_events or ():
         # A description or panel match can have listens without a matching track result.
-        if event.get("is_listen") and event["plugin_id"] not in excluded_history_plugins and (
-            item := ungrouped_videos.get(event["video_id"])
-        ):
-            item["has_listens"] = True
+        if (event["video_id"] in ungrouped_videos and event.get("is_listen")
+                and event["plugin_id"] not in excluded_history_plugins):
+            other_listens[event["video_id"]].append(event)
         dates = dated_provider_tracks.get((event["plugin_id"], event["video_id"]))
         if dates is not None and (date := _watch_calendar_date(event["watched_at"], watch_zone) or event["watch_date"]):
             dates.append(date)
+    for video_id, listens in other_listens.items():
+        ungrouped_videos[video_id]["track_activity"] = listen_summaries(listens)
     for result in page:
         if query and result["kind"] == "video":
             video_id = result["item"].get("video_id")
