@@ -478,10 +478,7 @@ test('history keeps search fields focused on occurrence results without showing 
   assert.match(indexHtml, /\.filters\[hidden\] \{ display: none; \}/);
   assert.match(indexHtml, /id="search-in-fields"[^>]*>\s*<label[^>]*><input[^>]*data-search-field="channel_names"[^>]*> Channels<\/label>/);
   assert.match(indexHtml, /data-search-field="descriptions"[^>]*> Descriptions<\/label>\s*<label[^>]*><input[^>]*data-search-field="ids"[^>]*> IDs<\/label>/);
-  assert.match(
-    indexSource,
-    /function syncSearchFiltersForSelection\(\)[\s\S]*?searchFilters\.hidden = false[\s\S]{0,80}searchFilterTree\.hidden = historySelected/,
-  );
+  assert.match(indexHtml, /id="search-filters"[^>]* hidden>/);
   assert.match(
     indexSource,
     /search\.placeholder = selected === '__history__'[\s\S]{0,50}'Search history'/,
@@ -541,11 +538,7 @@ test('entity details enter their scoped category context', () => {
   assert.match(indexSource, /function activeSidebarCategory\(\)[\s\S]{0,260}return selectedEntityCategory\(\)/);
   assert.match(indexSource, /function activateSearchFromSelection[\s\S]{0,240}const scope = searchContextKind\(\)[\s\S]{0,160}activeSearchScope = scope/);
   assert.match(indexSource, /search\.placeholder = selected === '__history__'[\s\S]{0,320}selected\.startsWith\('__playlist__:'\)[\s\S]{0,180}selected\.startsWith\('__channel__:'\)[\s\S]{0,120}placeholders\[contextKind\]/);
-  assert.match(indexSource, /async function fetchEntitySearchFilters\(category, entityId\)[\s\S]{0,480}q: entityId[\s\S]{0,220}limit: '1'/);
-  assert.match(indexSource, /function hydrateEntitySearchFilters\(category, entityId, generation\)[\s\S]{0,300}fetchEntitySearchFilters\(category, entityId\)[\s\S]{0,180}renderSearchMetaFilters\(payload\)/);
-  assert.match(indexSource, /hydrateEntitySearchFilters\('videos', video\.video_id \|\| videoId, generation\)/);
-  assert.match(indexSource, /hydrateEntitySearchFilters\('clips', clip\.clip_id \|\| clipId, generation\)/);
-  assert.doesNotMatch(indexSource, /hydrateEntitySearchFilters\('channels', channelId, generation\)/);
+  assert.doesNotMatch(indexSource, /fetchEntitySearchFilters|hydrateEntitySearchFilters/);
 });
 
 test('playlist detail reuses the sidebar video search facets', () => {
@@ -622,7 +615,7 @@ test('video facets open and refresh an empty-query search on the current channel
   vm.createContext(context);
   for (const name of [
     'channelDetailParams', 'hrefForCurrentSelection', 'updateCurrentUrl',
-    'activateSearchFromSelection', 'scopedVideoDetailSearchActive', 'refreshSearchAfterFilterChange',
+    'usesSearchFacets', 'activateSearchFromSelection', 'scopedVideoDetailSearchActive', 'refreshSearchAfterFilterChange',
   ]) vm.runInContext(namedFunctionSource(indexSource, name), context);
   assert.equal(context.activateSearchFromSelection(), false);
   context.refreshSearchAfterFilterChange('reactions', false);

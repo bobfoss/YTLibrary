@@ -495,7 +495,7 @@ test('collection shows only its provider sidebar options and restores native con
   load(context, 'browserSearchFilterGroups', 'browserSearchFilterOptionsHtml', 'renderCollectionSearchFilters',
     'registerMetaFilterTreeGroup', 'metaFilterControlsHtml', 'metaFilterChildrenHtml', 'visibleMetaFilterDefinitions',
     'metaFilterCount', 'filterCountText',
-    'syncSearchFiltersForSelection', 'appendSearchFilterCategory', 'appendPluginSearchFilters');
+    'usesSearchFacets', 'syncSearchFiltersForSelection');
   context.syncSearchFiltersForSelection();
   assert.equal(context.searchFilters.hidden, true);
   assert.equal(context.searchFilterTree.hidden, true);
@@ -504,8 +504,11 @@ test('collection shows only its provider sidebar options and restores native con
   assert.match(context.collectionSearchFilters.innerHTML, /data-meta-child-filter="search-options-example-0"/);
   assert.doesNotMatch(context.collectionSearchFilters.innerHTML, /data-meta-all-filter|data-search-kind-filter/);
   assert.equal(context.search.placeholder, 'Search example');
-  context.appendSearchFilterCategory(null, 'videos', 'Videos', 1);
-  context.appendPluginSearchFilters(null);
+  context.selected = '__collection_item__:example:track';
+  context.syncSearchFiltersForSelection();
+  assert.equal(context.collectionSearchFilters.hidden, true);
+  assert.equal(context.collectionSearchFilters.innerHTML, '');
+  assert.equal(context.searchFilters.hidden, true);
   context.selected = '__search__';
   context.syncSearchFiltersForSelection();
   assert.equal(context.searchFilters.hidden, false);
@@ -687,32 +690,47 @@ test('collections share default Meta or declare another section between Videos a
     sectionFor: name => { const section = node(); sections.push({name, section}); return section; },
     presetLink: node, searchFilterMount: () => ({}), appendSearchFilterCategory() {},
     appendNavigationGroupTrees() {}, appendPluginSearchFilters() {}, syncSidebarSelection() {},
-    activeBrowserCollection: () => ({}), playlistChildren: new Map(), channelChildren: new Map(),
+    selected: '__collection__:first', activeBrowserCollection: () => ({}), playlistChildren: new Map(), channelChildren: new Map(),
     playlistMemberships: [], channelMemberships: [], document: {createElement: node},
     browserCollectionPlugins: () => ['first', 'second', 'third'].map(id => ({id, search: {catalogCount: () => 2}})),
     browserPagePlugins: () => [],
     browserPluginStatus: id => ({browserCollection: {label: id, path: `/${id}`, ...(id === 'third' ? {section: 'Custom'} : {})}}),
     escapeHtml: text => text, filterCountText: String,
   };
-  load(context, 'renderGroups');
+  load(context, 'usesSearchFacets', 'renderGroups');
   context.renderGroups();
   assert.deepEqual(sections.map(item => item.name), ['Videos', 'Meta', 'Custom', 'Playlists', 'Channels']);
   assert.equal(sections[1].section.children.length, 2);
   assert.equal(sections[2].section.children[0].href, '/third');
 });
 
-test('omni filters mount once in their navigation sections and scoped views retain only their tree', () => {
-  for (const scope of ['', 'videos', 'playlists', 'channels', 'history', 'collection', 'page']) {
+test('sidebar mounts filters only for searchable lists and keeps navigation on playable details', () => {
+  for (const [selected, activeSearchScope, expected] of [
+    ['__search__', '', ['videos', 'clips', 'playlists', 'channels', 'example']],
+    ['__search__', 'videos', ['videos']],
+    ['__search__', 'clips', ['clips']],
+    ['__search__', 'playlists', ['playlists']],
+    ['__search__', 'channels', ['channels']],
+    ['__playlist__:list', '', ['videos']],
+    ['__channel__:creator', '', ['videos']],
+    ['__video__:video', 'videos', []],
+    ['__clip__:clip', 'clips', []],
+    ['__collection_item__:example:track', '', []],
+    ['__history__', '', []],
+    ['__collection__:example', '', []],
+    ['__page__:example', '', []],
+  ]) {
     const sections = new Map();
     const node = () => ({children: [], dataset: {}, replaceChildren() { this.children = []; },
       addEventListener() {}, appendChild(child) { this.children.push(child); }});
     const provider = {id: 'example', search: {label: 'Example', catalogCount: () => 2}};
     const context = {
       data: {counts: {videos: 10, clips: 2, playlists: 3, channels: 4}},
-      selected: scope === 'page' ? '__page__:example' : scope === 'history' ? '__history__' : '__search__',
-      groupsEl: node(), searchFilterTree: node(), historyNav: null, collectionSearchFilters: node(),
-      searchContextKind: () => ['history', 'collection'].includes(scope) ? '' : scope,
-      activeBrowserCollection: () => scope === 'collection' ? provider : null,
+      selected, activeSearchScope, search: {}, searchFilters: {}, searchFilterTree: node(),
+      groupsEl: node(), historyNav: null, collectionSearchFilters: node(),
+      activeBrowserCollection: () => selected === '__collection__:example' ? provider : null,
+      syncSearchFieldVisibility() {}, renderCollectionSearchFilters() {}, clearSearchMetaVisibility() {},
+      renderedSearchFilterContext: '',
       sectionFor: label => { const section = node(); sections.set(label, section); return section; },
       presetLink: node, appendNavigationGroupTrees() {}, syncSidebarSelection() {},
       renderSearchMetaFilters() {}, renderedSearchFilterPayload: {},
@@ -725,16 +743,24 @@ test('omni filters mount once in their navigation sections and scoped views reta
       searchFilterTreeToggleHtml: () => '', parentFilterCheckboxHtml: () => '',
       searchFilterTreeChildrenId: id => id,
     };
-    load(context, 'searchFilterSlot', 'appendSearchFilterCategory', 'appendPluginSearchFilters', 'renderGroups');
+    load(context, 'selectedEntityCategory', 'searchContextKind', 'usesSearchFacets', 'syncSearchFiltersForSelection',
+      'searchFilterSlot', 'appendSearchFilterCategory', 'appendPluginSearchFilters', 'renderGroups');
     context.renderGroups();
+    context.syncSearchFiltersForSelection();
     const slots = element => element.children.flatMap(child => [child.dataset.searchFilterSlot, ...slots(child)]).filter(Boolean);
+    assert.equal(context.searchFilters.hidden, !expected.length && selected !== '__history__', selected);
+    assert.equal(context.searchFilterTree.hidden, !expected.length, selected);
     assert.deepEqual(slots(context.searchFilterTree), []);
-    assert.deepEqual(slots(sections.get('Videos')), scope === '' ? ['videos', 'clips'] : scope === 'videos' ? ['videos'] : []);
-    assert.deepEqual(slots(sections.get('Playlists')), ['', 'playlists'].includes(scope) ? ['playlists'] : []);
-    assert.deepEqual(slots(sections.get('Channels')), ['', 'channels'].includes(scope) ? ['channels'] : []);
-    assert.deepEqual(slots(sections.get('Custom')), scope === '' ? ['example'] : []);
-    assert.equal(sections.get('Custom').children.includes(context.collectionSearchFilters), scope === 'collection');
-    if (scope === 'collection') assert.equal(sections.get('Custom').children[1], context.collectionSearchFilters);
+    for (const [label, kinds] of Object.entries({
+      Videos: ['videos', 'clips'], Playlists: ['playlists'], Channels: ['channels'], Custom: ['example'],
+    })) {
+      const section = sections.get(label);
+      assert.deepEqual(slots(section), kinds.filter(kind => expected.includes(kind)), selected);
+      assert.ok(section.children.length >= kinds.length, selected);
+    }
+    const custom = sections.get('Custom').children;
+    assert.equal(custom.includes(context.collectionSearchFilters), selected === '__collection__:example');
+    if (selected === '__collection__:example') assert.equal(custom[1], context.collectionSearchFilters);
   }
 });
 
@@ -893,7 +919,7 @@ test('collection options move below the active link when switching sections and 
   const providers = ['music', 'comments'].map(id => ({id, search: {catalogCount: () => 3}}));
   const context = {
     data: {counts: {}}, groupsEl: node(), searchFilterTree: node(), historyNav: null,
-    collectionSearchFilters: node(), activeBrowserCollection: () => providers[0],
+    selected: '__collection__:music', collectionSearchFilters: node(), activeBrowserCollection: () => providers[0],
     sectionFor: name => { const section = node(); sections.set(name, section); return section; },
     presetLink: node, appendSearchFilterCategory() {}, appendNavigationGroupTrees() {},
     appendPluginSearchFilters() {}, syncSidebarSelection() {}, renderSearchMetaFilters() {}, renderedSearchFilterPayload: {},
@@ -902,8 +928,9 @@ test('collection options move below the active link when switching sections and 
     browserPluginStatus: id => ({browserCollection: {label: id, path: `/${id}`, section: id === 'music' ? 'Music' : 'Meta'}}),
     escapeHtml: String, filterCountText: String,
   };
-  load(context, 'renderGroups');
+  load(context, 'usesSearchFacets', 'renderGroups');
   for (const active of [providers[0], providers[0], providers[1], null, providers[0]]) {
+    context.selected = active ? `__collection__:${active.id}` : '__search__';
     context.activeBrowserCollection = () => active;
     context.renderGroups();
     const mounts = [...sections].filter(([, section]) => section.children.includes(context.collectionSearchFilters));

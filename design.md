@@ -112,10 +112,15 @@ facets beneath Videos, removes inapplicable playlist-membership filtering, and
 uses **Search this playlist**. This shared mount keeps broad and scoped filters
 on one rendering, event, and query path.
 
-History hides **Search in** and all facets while retaining the search box and
-the full category navigation. Entering a query returns to `/search`. Detail
-navigation retains the last omni-search URL in session state so returning to
-Search restores the prior query, counts, filters, sort, and page.
+Video, clip, and plugin collection item details (including tracks) hide
+**Search in** and omit all sidebar facets. Navigation remains available.
+The video and clip search boxes start a search in their respective categories.
+Opening an individual item requires no extra search to populate facet counts.
+
+History keeps its own **Search in** fields and searches occurrences without
+showing category facets. Detail navigation retains the last omni-search URL in
+session state so returning to Search restores the prior query, counts, filters,
+sort, and page.
 
 The old named shortcuts such as Liked, Playlisted, Subscribed, and Terminated
 are not separate views or navigation entries. Their behavior is expressed by

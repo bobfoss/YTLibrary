@@ -1903,6 +1903,10 @@ function selectedEntityCategory() {
   return '';
 }
 
+function usesSearchFacets() {
+  return selected === '__search__' || selected.startsWith('__playlist__:') || selected.startsWith('__channel__:');
+}
+
 function searchContextKind() {
   if (selected.startsWith('__playlist__:')) return 'videos';
   if (selected.startsWith('__channel__:')) return 'videos';
@@ -2315,7 +2319,7 @@ function activateSearchPreset(preset, groupKey = '') {
 }
 
 function activateSearchFromSelection({ resetMetaVisibility = false } = {}) {
-  if (selected === '__search__' || selected.startsWith('__playlist__:') || selected.startsWith('__channel__:')) return false;
+  if (usesSearchFacets()) return false;
   const scope = searchContextKind();
   selected = '__search__';
   activeSearchPreset = '';
@@ -4748,25 +4752,19 @@ function toggleSearchFilterTreeNode(nodeId) {
 
 function syncSearchFiltersForSelection() {
   const collection = activeBrowserCollection();
-  const page = selected.startsWith('__page__:') || selected.startsWith('__collection_item__:');
-  search.hidden = page;
+  const showFacets = usesSearchFacets();
+  const historySelected = selected === '__history__';
+  const alreadyHidden = searchFilterTree.hidden;
+  search.hidden = selected.startsWith('__page__:') || selected.startsWith('__collection_item__:');
+  searchFilters.hidden = !showFacets && !historySelected;
+  searchFilterTree.hidden = !showFacets;
   renderCollectionSearchFilters(collection);
-  if (page) {
-    searchFilters.hidden = true;
-    searchFilterTree.hidden = true;
-    return;
-  }
+  if (search.hidden) return;
   if (collection) {
-    searchFilters.hidden = true;
-    searchFilterTree.hidden = true;
     search.placeholder = `Search ${browserPluginStatus(collection.id).browserCollection.label.toLowerCase()}`;
     return;
   }
-  const historySelected = selected === '__history__';
   const contextKind = searchContextKind();
-  const alreadyHidden = searchFilterTree.hidden;
-  searchFilters.hidden = false;
-  searchFilterTree.hidden = historySelected;
   syncSearchFieldVisibility();
   const placeholders = {
     videos: 'Search videos',
@@ -4785,7 +4783,7 @@ function syncSearchFiltersForSelection() {
             : (placeholders[contextKind] || 'Search everything')
         )
     );
-  if (!historySelected && renderedSearchFilterContext !== contextKind) {
+  if (showFacets && renderedSearchFilterContext !== contextKind) {
     renderSearchMetaFilters();
   }
   if (!historySelected || alreadyHidden) return;
@@ -5729,42 +5727,6 @@ async function fetchOmniSearch(query, page = currentPage) {
   }, adjacentPageCacheLimit);
 }
 
-async function fetchEntitySearchFilters(category, entityId) {
-  const resultKind = {
-    videos: 'video',
-    clips: 'clip',
-    channels: 'channel',
-  }[category];
-  if (!resultKind || !entityId) return null;
-  const params = new URLSearchParams({
-    q: entityId,
-    search_fields: 'ids',
-    kinds: resultKind,
-    limit: '1',
-    offset: '0',
-  });
-  for (const plugin of category === 'videos'
-    ? browserVideoFilterPlugins()
-    : (category === 'clips' ? browserClipFilterPlugins() : [])) {
-    params.append(category === 'videos' ? 'video_facet_plugin' : 'clip_facet_plugin', plugin.id);
-  }
-  params.append('video_search_plugin', '__none__');
-  params.append('clip_search_plugin', '__none__');
-  const response = await fetch(`/api/search?${params}`, { cache: 'no-store' });
-  if (!response.ok) throw new Error(`Selected item filters failed: ${response.status}`);
-  return response.json();
-}
-
-function hydrateEntitySearchFilters(category, entityId, generation) {
-  void withLoadingStatus(() => fetchEntitySearchFilters(category, entityId)).then(payload => {
-    if (!payload) return;
-    if (generation !== renderGeneration || selectedEntityCategory() !== category) return;
-    renderSearchMetaFilters(payload);
-  }).catch(() => {
-    // A failed facet request must not block the entity detail itself.
-  });
-}
-
 async function fetchVideoCollection({
   scope = 'playlist',
   playlistId = '',
@@ -6251,10 +6213,8 @@ function searchFilterSlot(kind, className = 'search-filter-slot') {
 }
 
 function appendSearchFilterCategory(container, kind, label, count) {
-  if (activeBrowserCollection() || selected.startsWith('__page__:')) return;
   const contextKind = searchContextKind();
-  const filtersVisible = selected !== '__history__' && (!contextKind || contextKind === kind);
-  if (!filtersVisible) return;
+  if (contextKind && contextKind !== kind) return;
   if (contextKind === kind) {
     container.appendChild(searchFilterSlot(kind));
     return;
@@ -6284,10 +6244,8 @@ function appendSearchFilterCategory(container, kind, label, count) {
 }
 
 function appendPluginSearchFilters(sectionForPlugin) {
-  if (activeBrowserCollection() || selected.startsWith('__page__:')) return;
-  const plugins = browserResultSearchPlugins();
-  if (!plugins.length || selected === '__history__' || searchContextKind()) return;
-  for (const plugin of plugins) {
+  if (searchContextKind()) return;
+  for (const plugin of browserResultSearchPlugins()) {
     const kind = plugin.id;
     const label = plugin.search.label || kind;
     appendSearchFilterCategory(sectionForPlugin(plugin), kind, label,
@@ -6349,6 +6307,7 @@ function syncSidebarSelection() {
 
 function renderGroups() {
   if (!data) return;
+  const showFacets = usesSearchFacets();
   searchFilterTree.replaceChildren();
   groupsEl.replaceChildren();
   navigationGroupTreeDomId = 0;
@@ -6360,7 +6319,7 @@ function renderGroups() {
     const { label } = browserSections[kind];
     const count = counts[kind] || 0;
     section.appendChild(presetLink(kind, label, count));
-    appendSearchFilterCategory(section, kind, label, count);
+    if (showFacets) appendSearchFilterCategory(section, kind, label, count);
     return section;
   };
   const videoSection = appendCategory('videos');
@@ -6391,7 +6350,7 @@ function renderGroups() {
       }
     }
   }
-  appendPluginSearchFilters(sectionForPlugin);
+  if (showFacets) appendPluginSearchFilters(sectionForPlugin);
 
   for (const plugin of browserPagePlugins()) {
     const definition = browserPluginStatus(plugin.id).browserPage;
@@ -6421,7 +6380,7 @@ function renderGroups() {
     channelMemberships,
     channelChildren,
   );
-  if (!activeBrowserCollection()) renderSearchMetaFilters(renderedSearchFilterPayload);
+  if (showFacets) renderSearchMetaFilters(renderedSearchFilterPayload);
   syncSidebarSelection();
 }
 
@@ -6899,7 +6858,6 @@ async function renderCurrentView() {
       return;
     }
     if (generation !== renderGeneration) return;
-    hydrateEntitySearchFilters('clips', clip.clip_id || clipId, generation);
     const result = {
       kind: 'clip',
       item: clip,
@@ -6950,7 +6908,6 @@ async function renderCurrentView() {
       return;
     }
     if (generation !== renderGeneration) return;
-    hydrateEntitySearchFilters('videos', video.video_id || videoId, generation);
     updateDocumentTitle({ itemTitle: displayVideoTitle(video) || videoId });
     hidePager();
     grid.className = 'grid';

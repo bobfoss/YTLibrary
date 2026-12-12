@@ -138,7 +138,8 @@ facts, transient PIDs, or other runtime-only data here.
   option and covers creator names, channel names and aliases. Titles matches
   item titles, and IDs is a separate field below Descriptions. The Channels
   list omits Titles. Searching inside a channel offers video titles and omits
-  Channels because the channel is already fixed.
+  Channels because the channel is already fixed. Video, clip, and plugin item
+  details (including tracks) hide all sidebar filters and keep navigation links.
 - History is a separate occurrence view with repeated watches, its activity
   heatmap, and chronological paging. It is not another canonical-video search
   preset. Optional `history_occurrences_v1` providers join this read model before
