@@ -6468,7 +6468,8 @@ function videoDetailCardFor(video, options = {}) {
     progressVideo: video,
     title: titleText, videoId: video.video_id, titleHref: watchUrl,
     titleClass: 'video-title playlist-title', titleTarget: '_blank',
-    externalUrl: watchUrl, externalLabel: options.externalLabel, showExternalLinkWithTitle: true,
+    externalUrl: watchUrl, externalLabel: options.externalLabel, externalIconHtml: options.externalIconHtml,
+    showExternalLinkWithTitle: true,
     movieMetadataHtml: movieMetadataHtml(video),
     contentWarningHtml: contentWarningHtml(video),
     badges: [
@@ -7721,14 +7722,15 @@ function cleanPlaylistOwnerName(value) {
 }
 
 function videoCardFor(options) {
-  return VideoCard.create({ ...options, externalIconHtml: externalLinkSvg() });
+  return VideoCard.create({ ...options, externalIconHtml: options.externalIconHtml || externalLinkSvg() });
 }
 
 function playlistVideoCardFor(video, options = {}) {
-  const watchUrl = youtubeWatchUrl(video);
+  const externalUrl = options.externalUrl === undefined ? (video.provider_url || youtubeWatchUrl(video)) : options.externalUrl;
   const providerId = video.plugin_id || video.history_provider?.id;
   const providerHref = providerId ? localCollectionItemHref(providerId, video.video_id) : '';
-  const providerDetail = providerHref ? browserPlugins.get(providerId)?.collection?.itemDetail : null;
+  const providerDetail = providerHref && externalUrl === video.provider_url
+    ? browserPlugins.get(providerId)?.collection?.itemDetail : null;
   const channelName = displayVideoChannel(video);
   const channelUrl = displayVideoChannelLocalUrl(video);
   const terms = videoWatchTerms(video);
@@ -7753,8 +7755,9 @@ function playlistVideoCardFor(video, options = {}) {
     titleHref: options.titleHref,
     titleTarget: options.titleTarget,
     localUrl: options.localUrl ?? (providerHref || (video.video_id ? localVideoHref(video.video_id) : '')),
-    externalUrl: options.externalUrl === undefined ? (video.provider_url || watchUrl) : options.externalUrl,
+    externalUrl,
     externalLabel: providerDetail?.externalLabel,
+    externalIconHtml: providerDetail?.externalIconHtml,
     detailLabel: providerHref ? browserPluginStatus(providerId).browserCollection.label.toLowerCase() : undefined,
     badges: [
       { label: wasRemovedByMeFromPlaylist(video) ? 'Removed' : '' },

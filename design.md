@@ -676,6 +676,10 @@ with `browser_collection.item_details` and `collection.itemDetail.fetch` and
 `render` callbacks. The host serves `/<collection>/<item-id>`, provides local
 item links, and exposes the shared video detail card and canonical video reader.
 The provider owns item lookup, provider-specific history and outbound URLs.
+The shared card helpers accept `externalLabel` and optional `externalIconHtml`
+alongside `externalUrl`. A collection can register the same label and static
+SVG on `collection.itemDetail` for History and Search cards linking to its
+provider URL. Native YouTube links retain the default external arrow.
 `browser_result_filter_groups_v1` extends the same options to standalone home
 Search providers. Their `search.fetch` receives `sort` and a `filters` snapshot
 alongside query/pagination, and may return stable `filterCounts`. Registration

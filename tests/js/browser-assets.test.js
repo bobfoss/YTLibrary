@@ -293,6 +293,22 @@ test('single-video detail uses a bare YouTube watch URL', () => {
   );
 });
 
+test('shared video cards use the supplied provider icon and default to the external arrow', () => {
+  const indexSource = source('index.js');
+  const context = {VideoCard: {create: videoCardHelpers().titleRowHtml}};
+  vm.runInNewContext(['externalLinkSvg', 'videoCardFor'].map(name => namedFunctionSource(indexSource, name)).join('\n'), context);
+  const externalIconHtml = '<svg aria-hidden="true" data-provider="example"></svg>';
+  const provider = context.videoCardFor({
+    title: 'Sample', externalUrl: 'https://example.org/play', externalLabel: 'Example', externalIconHtml,
+  });
+  assert.ok(provider.includes(externalIconHtml));
+  assert.ok(!provider.includes(context.externalLinkSvg()));
+  assert.match(provider, /aria-label="Open Sample on Example"/);
+  const native = context.videoCardFor({title: 'Sample', externalUrl: 'https://www.youtube.com/watch?v=abcdefghijk'});
+  assert.ok(native.includes(context.externalLinkSvg()));
+  assert.match(native, /aria-label="Open Sample on YouTube"/);
+});
+
 test('playlist cards render observed and temporary YouTube update dates', () => {
   const indexSource = source('index.js');
   const context = {
