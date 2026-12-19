@@ -17,6 +17,8 @@ permissions:
 
 jobs:
   verify:
+    permissions:
+      contents: read
     runs-on: windows-latest
     timeout-minutes: 25
     env:
@@ -89,8 +91,13 @@ jobs:
           [[ "$sha" == "$GITHUB_SHA" ]]
           jq -e --arg sha "$sha" --arg tag "$tag" --arg repo "$GITHUB_REPOSITORY" \
             '.commit == $sha and .tag == $tag and .repository == $repo' candidate/candidate.json
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name' > previous-tags
+          if grep -Fxq "$tag" previous-tags; then
+            echo "A release or draft already exists for $tag. Inspect it before retrying."
+            exit 1
+          fi
           assets=()
-          if [[ -d candidate/dist ]]; then
+          if jq -e '.plugin_id != ""' candidate/candidate.json; then
             assets=(candidate/dist/*.whl candidate/dist/*.tar.gz candidate/dist/release.json)
             [[ ${#assets[@]} == 3 ]]
             for file in "${assets[@]}"; do test -f "$file"; done

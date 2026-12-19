@@ -2,11 +2,14 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
 from scripts import release
+from scripts.smoke_plugin_wheel import PROBE
 from yt_library import plugin_packages as packages
 
 
@@ -107,3 +110,32 @@ class ReleaseChecks(unittest.TestCase):
         caller = release.caller("b" * 40)
         self.assertEqual(caller.count("b" * 40), 2)
         self.assertNotIn("secrets: inherit", caller)
+
+    def test_installed_provider_receives_real_host_context_without_credentials(self):
+        dist = self.root / "example-0.1.0.dist-info"
+        dist.mkdir()
+        (dist / "METADATA").write_text("Name: example\nVersion: 0.1.0\nLicense-Expression: GPL-3.0-or-later\n")
+        (dist / "entry_points.txt").write_text("[yt_library.plugins]\nexample = example.plugin:Example\n")
+        package = self.root / "example"
+        (package / "ytl-plugin.json").write_text(json.dumps({
+            "id": "example", "config_template": {}, "plugin_api_version": 2, "browser_api_version": None,
+            "required_host_features": ["youtube_account_identity_v1"],
+        }))
+        (package / "plugin.py").write_text("""
+class Example:
+    plugin_id = "example"
+    plugin_version = "0.1.0"
+    plugin_api_version = 2
+    required_host_features = {"youtube_account_identity_v1"}
+    def start(self, context):
+        self.identity = context.youtube_account_identity
+        self.marker = context.resolve_path("shutdown.txt")
+    def status(self):
+        return {"state": "ready"}
+    def shutdown(self):
+        self.marker.write_text("done")
+""")
+        with tempfile.TemporaryDirectory() as data:
+            subprocess.run([sys.executable, "-I", "-B", "-c", PROBE, self.root, data, packages.ROOT],
+                           cwd=data, check=True, capture_output=True)
+            self.assertEqual((Path(data) / "shutdown.txt").read_text(), "done")
