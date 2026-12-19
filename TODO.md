@@ -42,11 +42,11 @@ separate from saved Search results.
 - Persist scheduled Update last-run and failure status across service restarts;
   hourly and daily scheduling and next-run status are available now.
 - Make parent-child relationships in hierarchical filters more visually obvious, including enabled, disabled, selected, and partially selected states.
-- Automate GitHub publication for YTL's versioned releases. The application now
-  has a canonical application version and `CHANGELOG.md`; future releases should update
-  the version and user-facing change/compatibility notes together.
-- Automate plugin release builds/publication in CI and define catalog review and
-  release-retention policy. Five initial verified wheel/sdist releases are now
+- Validate the [shared release automation](RELEASING.md) on GitHub after
+  review. Check the first hosted builds, tag-to-draft runs, approved publication
+  and downloaded artifacts before merging a separate catalog change. Decide
+  whether to backfill the missing historical 1.1.0 tag at its original commit.
+- Five initial verified wheel/sdist releases are now
   approved in `plugins/catalog.json`; Windows Advanced Admin supports install,
   update, enable/disable, and code-only removal through serialized service
   maintenance. Editable installs and plugin data remain protected. Further work:

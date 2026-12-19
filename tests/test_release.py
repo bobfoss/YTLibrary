@@ -1,0 +1,109 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from scripts import release
+from yt_library import plugin_packages as packages
+
+
+class ReleaseChecks(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.metadata = self.root / "pyproject.toml"
+        self.metadata.write_text('[project]\nversion = "0.1.0"\n'
+                                 '[project.entry-points."yt_library.plugins"]\nexample = "example.plugin:create"\n')
+        (self.root / "example").mkdir()
+        (self.root / "example/__init__.py").write_text('__version__ = "0.1.0"\n')
+        self.changelog = self.root / "CHANGELOG.md"
+
+    def test_bump_plugin_and_core_preserves_historical_notes(self):
+        with patch.object(release, "clean_commit"):
+            release.set_version(self.root, "0.1.0", "First release.")
+            release.set_version(self.root, "0.2.0", "New capability.")
+            self.assertEqual(release.version_info(self.root), ("example", "0.2.0"))
+            self.assertEqual(release.release_notes(self.root, "0.2.0"), "New capability.\n")
+            with self.assertRaises(ValueError):
+                release.set_version(self.root, "0.2.0", "Overwrite.")
+            self.assertIn("First release.", self.changelog.read_text())
+            self.metadata.write_text("[tool.ruff]\n")
+            (self.root / "example").rename(self.root / "yt_library")
+            (self.root / "README.md").write_text("Current version: **0.2.0**\n")
+            release.set_version(self.root, "1.0.0", "Upgrade instructions.")
+            self.assertEqual(release.version_info(self.root), ("", "1.0.0"))
+
+    def test_reject_drift_missing_notes_and_dirty_worktree(self):
+        self.changelog.write_text("# Changelog\n\n## 0.1.0\n")
+        for version in ("0.2.0", "0.1.0"):
+            with self.assertRaises(ValueError):
+                release.release_notes(self.root, version)
+        (self.root / "example/__init__.py").write_text('__version__ = "0.1.1"\n')
+        with self.assertRaises(ValueError):
+            release.version_info(self.root)
+        with patch.object(release, "git", side_effect=[str(self.root), " M README.md"]):
+            with self.assertRaisesRegex(ValueError, "isolate"):
+                release.clean_commit(self.root)
+
+    def test_never_reuse_move_or_implicitly_create_tags(self):
+        with patch.object(release, "git", return_value="v1.0.0"):
+            for tag in ("", "v1.1.0", "v1.0.0"):
+                with self.assertRaises(ValueError):
+                    release.validate_tag(self.root, "1.0.0", tag, "a" * 40)
+        with patch.object(release, "git", return_value=""):
+            with self.assertRaises(ValueError):
+                release.validate_tag(self.root, "1.0.0", "v1.0.0", "a" * 40)
+        with patch.object(release, "git", side_effect=["v1.0.0", "a" * 40, "v1.0.0"]), \
+                patch.object(release.subprocess, "run") as run:
+            release.validate_tag(self.root, "1.0.0", "v1.0.0", "a" * 40)
+            run.assert_called_once_with(["git", "merge-base", "--is-ancestor", "a" * 40, "origin/main"],
+                                        cwd=self.root, check=True)
+
+    def test_review_fails_closed_before_writing_or_fetching(self):
+        with self.assertRaisesRegex(ValueError, "new file"):
+            with patch.object(release, "clean_commit"):
+                release.review_catalog([], self.metadata, published=False, previous="HEAD")
+        catalog = packages.read_json(packages.CATALOG)
+        plugin = catalog["plugins"][0]
+        record = plugin["releases"][0]
+        plugin["releases"] = [record]
+        repo = plugin["repository_url"].split("github.com/")[1]
+        candidate = {"plugin_id": plugin["id"], "repository": repo,
+                     **{k: record[k] for k in ("tag", "commit", "version")}}
+        (self.root / "candidate.json").write_text(json.dumps(candidate))
+        packages.write_json(self.root / "catalog-candidate.json", {"schema_version": 1, "plugins": [plugin]})
+        with patch.object(release.subprocess, "check_output", return_value="b" * 40), \
+                patch.object(release.subprocess, "run") as download:
+            with self.assertRaisesRegex(ValueError, "another commit"):
+                release.verify_candidate(self.root, published=True)
+            download.assert_not_called()
+        with patch.object(release.subprocess, "check_output") as gh:
+            (self.root / "dist").mkdir()
+            (self.root / "dist/release.json").write_text("{}")
+            with self.assertRaisesRegex(ValueError, "metadata"):
+                release.verify_candidate(self.root, published=False)
+            gh.assert_not_called()
+
+    def test_rehearsal_retains_previous_records_and_requires_current_selection(self):
+        fixture = packages.read_json(packages.CATALOG)["plugins"][0]
+        plugin = dict(fixture, releases=fixture["releases"][:1])
+        previous = {"selected": {plugin["id"]: plugin["releases"][0]["version"]}}
+        unsupported = {"selected": {}}
+        dest = self.root / "preview.json"
+        with patch.object(release, "clean_commit"), patch.object(release, "verify_candidate", return_value=plugin):
+            for selection in [(unsupported, previous, previous), (previous, unsupported, previous)]:
+                with patch.object(release, "selections", side_effect=selection), self.assertRaises(ValueError):
+                    release.review_catalog([self.root], dest, published=False, previous="HEAD")
+                self.assertFalse(dest.exists())
+            with patch.object(release, "selections", return_value=previous):
+                release.review_catalog([self.root], dest, published=False, previous="HEAD")
+            self.assertEqual(packages.read_json(dest), packages.read_json(packages.CATALOG))
+
+    def test_caller_pins_workflow_and_host_to_same_revision(self):
+        caller = release.caller("b" * 40)
+        self.assertEqual(caller.count("b" * 40), 2)
+        self.assertNotIn("secrets: inherit", caller)

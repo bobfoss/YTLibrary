@@ -244,7 +244,7 @@ an authentication-only check; do not run it just to test the reference token:
 ### GitHub CLI And API Access
 
 This development machine has authenticated GitHub CLI/API access as `bobfoss`
-(verified 2026-10-03), including administrative access to YTL and the five plugin
+(verified 2026-10-03), including administrative access to YTL and the plugin
 repositories. Use `C:\Program Files\GitHub CLI\gh.exe` for repository inspection,
 GitHub API requests, and explicitly authorized publishing/administration. This
 is maintainer tooling, not an application dependency or end-user setup step.
@@ -258,7 +258,9 @@ this access; do not print, copy, or commit authentication tokens.
 
 The canonical repositories are `bobfoss/YTLibrary`, `bobfoss/YT-comments`,
 `bobfoss/YT-live-chat`, `bobfoss/YT-pockettube`, `bobfoss/YT-subtitles`, and
-`bobfoss/YT-llm`. Local origins use these names. Python distribution names and
+`bobfoss/YT-llm`, plus `bobfoss/YT-music` and `bobfoss/YT-insights` (local folder
+`YT Data Mining`). See [RELEASING.md](RELEASING.md) before release work.
+Local origins use these names. Python distribution names and
 plugin IDs have not changed. Existing immutable plugin catalog release URLs
 retain their working lowercase spelling for cache compatibility; do not rewrite
 published release records or artifact bytes just to change repository casing.

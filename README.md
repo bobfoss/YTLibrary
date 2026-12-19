@@ -484,6 +484,11 @@ See [the architecture](design.md#plugin-distribution-and-management).
 
 ### Plugin packaging and installation preflight
 
+For maintainer CI, release rehearsals, tags and catalog review, see
+[Releasing YT Library and plugins](RELEASING.md). The Admin catalog is
+independent of GitHub repository visibility. [Music](https://github.com/bobfoss/YT-music)
+and [Insights](https://github.com/bobfoss/YT-insights) also have public source.
+
 Maintainer tools run from the YTL repository and require `requirements-dev.txt`.
 They do not stop the service, change plugin activation, or replace installed
 plugins. Start with the read-only inventory and catalog validation:
@@ -502,13 +507,14 @@ Build a release candidate from a clean, committed plugin checkout:
 
 ```powershell
 .\.venv\Scripts\python.exe scripts/build_plugin_release.py "..\YT Comments" comments --destination ".codex\plugin-release-candidates\comments"
-.\.venv\Scripts\python.exe scripts/smoke_plugin_wheel.py ".codex\plugin-release-candidates\comments\yt_comments-0.1.0-py3-none-any.whl"
+$wheel = Get-Item ".codex\plugin-release-candidates\comments\*.whl"
+.\.venv\Scripts\python.exe scripts/smoke_plugin_wheel.py $wheel.FullName
 ```
 
 The builder uses `git archive`, builds a source tarball and then a wheel from
 that tarball, and produces `release.json` plus `catalog-candidate.json` with
 the exact source commit, compatibility declarations, sizes, and SHA-256 hashes.
-Existing output directories are never overwritten. These are **candidates**:
+The version must be new. Existing output directories are never overwritten. These are **candidates**:
 the generated GitHub release URLs do not exist until explicitly published.
 Publish the exact tested files against a matching version tag/commit, verify
 their downloaded hashes, and only then approve the release in the bundled

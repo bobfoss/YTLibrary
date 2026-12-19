@@ -489,8 +489,10 @@ The existing `scripts/plugin_packages.py` remains its CLI shim.
 `scripts/smoke_plugin_wheel.py` executes a trusted wheel with fresh external
 configuration and verifies entry points, declarations, and assets. Only publish
 tested bytes against their exact source commit, then download and verify the
-published hashes before updating the catalog. CI publication automation remains
-deferred; the first releases were published with this verified manual procedure.
+published hashes before updating the catalog. The [release workflow](RELEASING.md)
+shares these tools across repositories. Only verified version tags can stage a
+GitHub draft. Publication and catalog approval are separate maintainer actions.
+Keep all approved release records and their artifacts available for older hosts.
 
 Validation checks exact catalog repository/tag URLs, size, SHA-256, identity,
 license, Python/platform support, both plugin APIs, host features, and dependency

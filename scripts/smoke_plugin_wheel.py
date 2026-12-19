@@ -25,7 +25,7 @@ import sys
 from types import SimpleNamespace
 
 target, data = map(Path, sys.argv[1:3])
-sys.path.insert(0, str(target))
+sys.path[:0] = [str(target), sys.argv[3]]
 dist, = importlib.metadata.distributions(path=[str(target)])
 entry, = [e for e in dist.entry_points if e.group == "yt_library.plugins"]
 plugin = entry.load()()
@@ -73,7 +73,9 @@ def smoke_wheel(path: Path) -> None:
         # -I removes the checkout/PYTHONPATH, while -B avoids package bytecode writes.
         # Dependencies come from the maintainer environment; the plugin itself
         # must load from the temporary wheel target, verified in the probe.
-        subprocess.run([sys.executable, "-I", "-B", "-c", PROBE, str(target), str(data)], cwd=root, check=True)
+        host = Path(__file__).resolve().parents[1]
+        subprocess.run([sys.executable, "-I", "-B", "-c", PROBE, str(target), str(data), str(host)],
+                       cwd=root, check=True)
 
 
 def main() -> int:

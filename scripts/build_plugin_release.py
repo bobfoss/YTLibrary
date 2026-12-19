@@ -19,10 +19,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from yt_library.plugin_packages import ROOT, inspect_wheel, pip_network_arguments, read_json, sha256, validate_catalog, write_json  # noqa: E402
 
 
-def build_release(repository: Path, catalog_path: Path, plugin_id: str, destination: Path) -> dict:
+def build_release(repository: Path, catalog_path: Path, plugin_id: str, destination: Path,
+                  *, repository_url: str = "", test_only: bool = False) -> dict:
     repository = repository.resolve()
     catalog = validate_catalog(read_json(catalog_path))
-    plugin = next(p for p in catalog["plugins"] if p["id"] == plugin_id)
+    plugin = next((p for p in catalog["plugins"] if p["id"] == plugin_id), None)
     if subprocess.check_output(["git", "status", "--porcelain"], cwd=repository).strip():
         raise ValueError("Commit or isolate changes before building a release candidate")
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repository, text=True).strip()
@@ -46,9 +47,18 @@ def build_release(repository: Path, catalog_path: Path, plugin_id: str, destinat
             zipped.extractall(source)
         pyproject = tomllib.loads((source / "pyproject.toml").read_text(encoding="utf-8"))
         project = pyproject["project"]
+        if plugin is None:
+            plugin = {"id": plugin_id, "name": pyproject["tool"]["ytl"]["name"],
+                      "description": project["description"], "distribution": project["name"],
+                      "repository_url": repository_url, "releases": []}
+            validate_catalog({**catalog, "plugins": [*catalog["plugins"], plugin]})
+        if repository_url and plugin["repository_url"].casefold() != repository_url.casefold():
+            raise ValueError("Repository differs from the approved catalog identity")
         if project["name"] != plugin["distribution"]:
             raise ValueError("Project distribution differs from the catalog")
         version = project["version"]
+        if not test_only and any(r["version"] == version for r in plugin["releases"]):
+            raise ValueError(f"Already approved {plugin_id} {version}; choose a new version")
         output = root / "dist"
         sys.path.insert(0, str(ROOT)) if str(ROOT) not in sys.path else None
         from yt_library.config import configured_proxy
@@ -80,6 +90,10 @@ def build_release(repository: Path, catalog_path: Path, plugin_id: str, destinat
             names = source_archive.getnames()
             if not any(n.endswith("/LICENSE") for n in names) or not any(n.endswith("/ytl-plugin.json") for n in names):
                 raise ValueError("Source distribution is missing license or installation metadata")
+        if test_only:
+            destination.mkdir(parents=True)
+            shutil.copy2(wheel, destination)
+            return details
         record = {key: details[key] for key in (
             "version", "license", "requires_python", "dependencies", "plugin_api_version",
             "browser_api_version", "required_host_features",
