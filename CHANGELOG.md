@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.2.0
+
+### Search and playback
+
+- Search and channel results collect matching titles, descriptions, notes, tags, subtitles, comments and live chat on one card per playable. Open a matched conversation or transcript at the highlighted passage. Clips remain separate.
+- Search channel names and IDs independently of titles. Filters appear beside their collections. Changing a video filter on a channel keeps you on that channel.
+- Cards share thumbnails, channel identity, playback details, publication dates and copyable IDs. Timestamp links in notes open the corresponding playback position. History retains individual visits.
+- With Music enabled, combined results label tracks with listening activity as Music. Watches and listens stay separate, with the latest activity first. Insights can display estimated viewing time and coverage.
+
+### Channels and collection reliability
+
+- Open channels on History, sort channels by subscription date, and filter by notification setting.
+- Admin saves settings as they change and retains the last successful cookie check. Proxy address edits wait five seconds before validation.
+- Queue processing stops on a YouTube cookie rejection, bot challenge or HTTP 429. Resolve the problem before restarting the queue. Recently ended broadcasts support scheduled checks for delayed captions and recorded chat.
+- A failed optional search provider can report partial results without blocking unrelated searches.
+
+### Upgrade and compatibility
+
+- Back up the library database, plugin data and configuration before upgrading. Install the updated requirements, including yt-dlp 2026.11.23 or later, then restart YTL. Normal startup upgrades the database in place.
+- Schema 39 stores last-valid cookie checks. Schema 40 distinguishes worker outcomes by scope. Neither change requires reimporting history.
+- Python and browser plugin APIs remain at version 2. Newer plugin packages can require additional host features. Upgrade YTL before installing those packages. Existing plugins and their data remain independently managed.
+
 ## 1.1.0 — 2026-10-23
 
 ### Playlist membership and dates

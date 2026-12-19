@@ -1977,8 +1977,8 @@ expiry. No token values, client secrets, raw parser errors, refresh requests or
 YouTube requests are exposed or triggered. Ready means locally unexpired, not
 remote validation; an expired refreshable token is distinguished from missing
 credentials or required sign-in. Disabled API collection does not read the grant.
-Unsaved enabling shows Save to enable; the existing explicit Save action still
-controls runtime API use.
+Changing the checkbox immediately requests a settings save. The persisted
+value controls runtime API use.
 
 API playlist-item IDs currently encode `playlist_id.set_video_id` as base64url.
 Fresh API/web comparisons matched every occurrence in 2026 Summer sets (22)

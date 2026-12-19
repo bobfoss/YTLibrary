@@ -1,6 +1,6 @@
 # YT Library Manager
 
-Current version: **1.1.0**. See [CHANGELOG.md](CHANGELOG.md) for release notes.
+Current version: **1.2.0**. See [CHANGELOG.md](CHANGELOG.md) for release notes.
 Run `.\.venv\Scripts\python.exe yt_library_manager.py --version` to identify
 your checkout; the browser header and service status API report the same version.
 Starting with 1.0, changes to browser URLs preserve existing links or provide
@@ -371,7 +371,8 @@ The first command opens Google's OAuth consent flow and saves the refreshable
 token locally. The second explicitly imports the broad account snapshot; normal
 Update does not do so merely because credentials exist. To collect missing
 playlist-member added dates automatically, enable **Use YouTube Data API for
-playlist dates** in Advanced Admin and Save. This defaults off. Successful member
+playlist dates** in Advanced Admin. It saves automatically and defaults off.
+Successful member
 scans try the configured API grant when enabled, then authenticated Music web
 evidence for unresolved dates. Missing/rejected credentials fall back safely;
 no consent window opens during background work. Takeout's Playlist Video Creation
@@ -386,7 +387,7 @@ When the API option is checked, Admin shows **OAuth** beside the cookie statuses
 This reports local credential readiness and access-token expiry (in parentheses),
 not live Google verification. An expired access token with a refresh token shows
 **refresh on next use**; status polling never refreshes credentials or calls the
-API. The checkbox still requires **Save** to change collection behavior.
+API.
 
 Grid and detailed playlist-member cards show **Date added**, or **First seen**
 when only that is known.
