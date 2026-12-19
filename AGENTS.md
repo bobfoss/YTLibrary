@@ -1,21 +1,86 @@
 # Repository Guidelines
 
-Read this file, `TODO.md`, and `DEVELOPMENT_STATE.md` at the start of every
-development chat. `TODO.md` is the source for unfinished or deferred work;
-`DEVELOPMENT_STATE.md` is the concise implementation-and-decision handoff.
+Start every development chat with `git status --short --branch`. Read this
+file, [TODO.md](TODO.md), [DEVELOPMENT_STATE.md](DEVELOPMENT_STATE.md), and
+the [design principles](design.md#design-principles) before proposing changes.
+Read the relevant contract and tests before editing. Check for local
+`AGENTS.md` and `ENVIRONMENT.md` in each repository, including this one.
+
+## How to approach a change
+
+**Treat the reported example as the starting point for investigation, not
+necessarily the boundary of the fix.** Do not make the user enumerate every
+affected view. Investigate broadly; change only what the request warrants.
+
+1. **Verify the report.** Follow the actual path from input to result. For a
+   UI symptom, compare rendered behavior with the API payload and underlying
+   records or a local fixture. Check the current checkout, not just an earlier
+   explanation. State any uncertainty you cannot resolve.
+2. **Find equivalent paths.** Look across core and affected plugins for the
+   same responsibility, including other layouts, scoped views, manual and
+   automatic jobs, and failure paths. Compare state, side effects, caching,
+   ordering and error handling, not just similar text. Look for fixes that
+   reached one path but missed another.
+3. **Identify the owner and the exceptions.** State what should be shared and
+   what must stay different. For example, Search and History share card
+   rendering, but only History repeats every watch. A request about Live Chat
+   checkboxes calls for checking the recursive filter tree, not writing a
+   second handler that imitates it.
+4. **Respect scope before editing.** A fix in a shared owner can legitimately
+   reach several views. Discuss material expansion first, such as a different
+   product policy, breaking API, unrelated plugin rewrite or live data repair.
+   If asked for analysis or a proposal, report findings and stop.
+5. **Fix the owner.** If the issue is local, keep the fix local. Otherwise
+   reuse or extend the shared implementation and route equivalent callers
+   through it. Keep intentional differences in data, declarations or
+   small adapters. Before removing old code, check read and write paths,
+   API and template consumers, tests, supported migrations and local operations.
+   Avoid speculative frameworks and flags that hide two implementations
+   behind one name.
+6. **Prove convergence.** For significant changes add regressions through each
+   formerly independent entry point, including intentional differences. Test
+   the relevant transitions (failure, retry, cancellation, stale response,
+   reload). For host changes use a generic fake provider, including absent or
+   failing cases; never make core tests depend on installed plugins. Report
+   the shared path changed, exceptions preserved and any verification gaps.
+
+## Shared design rules
+
+- **One owner per fact.** Use current canonical data for current state, not
+  scan counters or cached copies. Distinguish unknown from confirmed absence;
+  allow authoritative observations to clear obsolete values. Keep source
+  evidence and operational logs distinct from current classifications.
+- **One implementation per shared behavior.** Use the common card builders,
+  playback rows, highlighting, filter tree, preferences, loading and pagination.
+  Extend the shared filter path for native and plugin options; do not fork it
+  unless explicitly instructed. Reuse established decorator typography, size
+  and spacing; vary glyphs and colors only to convey meaning.
+- **One result model per context.** Search groups matching playables before
+  sorting and paging; History preserves occurrences. Use the same eligibility
+  rules for counts and rows, keeping facet counts stable as options toggle.
+  Preserve controls, heatmaps and results while loading; reject stale work.
+- **Generic host, optional plugins.** Check the
+  [reuse guide](design.md#choosing-a-plugin-extension) first. Core owns shared
+  services and presentation; plugins own domain policy, data and contributions.
+  Use bounded, versioned contracts, not private imports, cross-database reads,
+  plugin-specific core branches or duplicate queues and credential handling.
+- **Prefer the simplest supported design.** Batch lookups and hydrate visible
+  rows. Justify new persistence, caching or background work with a concrete
+  need; define freshness, failure and recovery behavior. Preserve public
+  browser links from 1.0 onward or provide redirects.
 
 ## Working Agreement
 
-- Start from evidence: read the owning code and correlate UI reports with the
-  API and database before diagnosing or changing behavior.
-- Unless the user is explicitly exploring or asking only for an explanation,
-  carry work through implementation, verification, live QA, and commit.
-- Inspect `git status` first. Preserve unrelated tracked and untracked work,
-  isolate intended hunks when staging, and never commit personal runtime data.
+- For implementation requests, carry the work through verification, live QA
+  where applicable, and commit. Follow explicit limits on scope or actions.
+- Preserve unrelated tracked and untracked work, isolate intended hunks when
+  staging, and never commit personal runtime data.
 - Commit every coherent change after it passes verification unless asked not to.
   Use a substantive commit body. Push only when explicitly requested.
-- Use the configured host and port. Runtime work is complete only after a live
-  status or smoke check succeeds; include the PID when reporting a restart.
+- Before runtime changes, record the configured listener, PID, queue intent,
+  count and any hold with `scripts\service.ps1 status`. Verify readiness on
+  the configured host and port, check queue preservation after a restart and
+  report the new PID.
 - Use `scripts\service.ps1` for Windows service status, start, restart, and stop
   operations. Its comment-based help is the source of truth for process and
   queue handling; do not assemble an ad hoc replacement, call SCM directly, or
@@ -33,25 +98,11 @@ development chat. `TODO.md` is the source for unfinished or deferred work;
 - Store exact timestamps in UTC and present them in the configured display
   timezone. When discussing the user's data, convert times to Pacific unless
   the configured timezone says otherwise.
-- Search is the default landing view; History remains a separate occurrence
-  view with repeated watches and the daily heatmap. Keep detail and admin views.
-  Use the order Videos, Playlists, Channels where applicable.
-- Prefer shared UI and query helpers. Facet counts must remain stable when a
-  filter is toggled, and loading must preserve existing headers, controls,
-  pagination, heatmaps, and results instead of briefly blanking them.
-- Verify reported behavior independently and survey equivalent views in core
-  and plugins. Identify intentional differences, prefer a shared implementation,
-  and discuss material scope expansions before making them. Cover equivalent
-  views and future plugin compatibility in regression tests where applicable.
-- Reuse the existing filter controls, tree, state, and persistence mechanisms
-  for native and plugin filters. Extend the shared implementation when needed;
-  do not introduce a separate filter path unless explicitly instructed.
-- Unless explicitly directed otherwise, metadata decorators must reuse the
-  established shared typography, sizing, and spacing. Vary glyphs and colors
-  only where they communicate a distinct meaning.
+- Search is the default landing view. Keep History's daily heatmap, detail
+  views and Admin. Use Videos, Playlists, Channels order where applicable.
 - Watch completion belongs to history occurrences; manual metadata scans do not
-  assign it. Leave missing titles blank, and derive channel `first_seen` from
-  the earliest library evidence rather than the metadata-fetch date.
+  assign it. Leave missing titles blank, and derive channel `first_seen_at` from
+  the earliest applicable library evidence rather than the metadata-fetch date.
 - Fetch YouTube metadata by direct ID or URL, not search fallback. Continuously
   validate configured authentication during long runs. A configured proxy is
   general and applies to all outbound services.
@@ -59,29 +110,18 @@ development chat. `TODO.md` is the source for unfinished or deferred work;
   members-only, unlisted, private, removed, and unknown states distinct when
   evidence supports the distinction; do not invent missing rows or metadata.
 
-## Project Structure & Module Organization
+## Where to make changes
 
-This repository is a Python web app for browsing, enriching, and reconciling a personal YouTube library.
-
-- `yt_library_manager.py` is the compatibility CLI shim; keep existing commands routed through it.
-- `yt_library/core.py` contains importers, parsers, metadata fetchers, and reconciliation logic.
-- `yt_library/database.py` contains SQLite connection, schema bootstrap, and migrations.
-- `yt_library/server.py` contains HTTP routing and local API endpoints.
-- `yt_library/workers.py` contains background worker orchestration.
-- `yt_library/worker_runs.py` contains typed persistence transitions shared by
-  all worker run families.
-- `yt_library/plugins.py` contains the versioned optional plugin host. Plugins
-  depend on this API; the core application must not depend on plugin packages.
-- `yt_library/queries.py` contains paginated browser list/detail read models, unified omni-search, and history search.
-- `yt_library/schema.sql` is the SQLite schema, loaded by `yt_library/schema.py`.
-- `yt_library/templates/` contains the browser and admin HTML plus their served
-  JavaScript assets.
-- `tests/` contains the standard-library `unittest` suite for helpers, schema bootstrap, and read models.
-- `TODO.md` is the canonical project TODO and deferred-decisions list. Treat references to the TODO, TODO list, cleanup findings, or future work as references to this file.
-- `DEVELOPMENT_STATE.md` summarizes the current implementation, durable
-  decisions, and new-chat startup checklist. Keep it aligned when a change
-  materially alters the development handoff, but do not duplicate the full
-  architecture or TODO there.
+- [design.md](design.md#system-shape) maps implementation owners and defines
+  the architecture and plugin contract. Update it with changes to those rules.
+- [README.md](README.md) owns setup and user-facing operation.
+  [DEVELOPMENT_STATE.md](DEVELOPMENT_STATE.md) is the concise handoff, not
+  another specification. [TODO.md](TODO.md) owns unfinished and deferred work.
+  Keep affected documents aligned in the same change. Write durable rules and
+  examples, not a transcript of how a bug was discovered.
+- Preserve `yt_library_manager.py` as the compatibility CLI shim. Prefer Python
+  in the owning module. Keep browser interaction in `yt_library/templates/`
+  and local regression coverage in `tests/`.
 - `requirements.txt` lists Python dependencies, including `yt-dlp`.
 - `yt_library.sqlite3`, cookie files, thumbnail folders, and Takeout zip exports are local runtime data and should not be committed.
 - Put rollback copies, pre-repair SQLite snapshots, retired databases, and
@@ -92,22 +132,21 @@ This repository is a Python web app for browsing, enriching, and reconciling a p
 
 ## Build, Test, and Development Commands
 
-Use the repository root as the working directory.
+Use the repository root as the working directory. These are setup and CLI
+examples, not a startup sequence. Use the service controller for the running
+installation. Do not run migrations or imports as diagnostic checks.
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
-$files = @("yt_library_manager.py") + (Get-ChildItem yt_library -Filter *.py | ForEach-Object { $_.FullName }) + (Get-ChildItem tests -Filter *.py | ForEach-Object { $_.FullName })
-.\.venv\Scripts\python.exe -m py_compile @files
-.\.venv\Scripts\python.exe -m unittest discover -s tests -v
-.\.venv\Scripts\python.exe yt_library_manager.py
+.\scripts\service.ps1 status
 .\.venv\Scripts\python.exe yt_library_manager.py migrate
 .\.venv\Scripts\python.exe yt_library_manager.py import-history
 ```
 
 - Run the service from `.venv`; a standalone `yt-dlp.exe` on `PATH` does not
   provide the `yt_dlp` Python module imported by the application.
-- `py_compile` catches syntax errors without running workers.
+- Run the [verification commands](#testing-guidelines) below for changes.
 - The Python virtual environment does not provide Node.js, and bare `node` is
   not on this machine's PowerShell `PATH`. Run browser JavaScript checks with
   `C:\Users\michael.keenan\.cache\codex-runtimes\codex-primary-runtime\dependencies\node\bin\node.exe`.
@@ -258,21 +297,25 @@ Current tests cover pure helpers, Takeout watch-history parsing, fresh temporary
 
 For schema, import, or worker changes, also verify a fresh temporary database initializes from `schema.sql` and every supported prior schema upgrades in place without data loss. Treat failures against supported older schemas as migration bugs; do not require a rebuild or re-import as a workaround. Smoke test `/api/admin/status` and `/api/history/search?limit=1`.
 
-Restart the local service when necessary, not automatically after every action. Restart after server code, served HTML/JS, config, schema/bootstrap, or worker behavior changes so the running app picks them up. A database-only update usually does not need a restart because API requests read SQLite fresh; verify with an endpoint instead.
+For UI changes, exercise the reported case and representative sibling views
+in a browser, including rapid changes, reload persistence and console errors.
+For docs-only work, check links and examples against the current contract;
+no service restart or live-data change is needed.
 
 ## Data Modeling Notes
 
-The database is a current-state model, not a metadata archive. `videos` owns canonical metadata and current playability. `playlist_items` and `history_events` link to videos and store only membership or event facts. New scans replace superseded metadata; failed or unavailable responses must not erase the last useful identity.
+Follow the [storage model](design.md#storage-model) and
+[observation rules](design.md#source-authority-and-derived-state). In particular:
 
-For hidden or memory-holed playlist videos, keep uncertainty visible. Preserve badges that distinguish `Unavailable`, `restored from Takeout`, `Takeout candidate`, and Archivarix statuses such as `DELETED_FULL_META` or `NOT_FOUND`. Avoid forcing ambiguous hidden-slot matches; show candidates when counts or positions do not support a confident mapping.
-
-Video reaction state is stored on `videos.reaction` using YouTube's raw
-`LIKE`, `DISLIKE`, or `INDIFFERENT` status. Empty means the response did not
-contain a reliable reaction entity, so metadata upserts preserve the prior
-value. The `Liked videos` browser view is derived from canonical videos instead
-of being stored as a normal playlist.
-
-Store exact timestamps as ISO 8601 UTC with `Z`. Date-only live-history observations keep `watched_at` null and use `watch_date` plus ordinal order. Generate stable YouTube and Archivarix URLs from IDs and capture timestamps instead of storing them.
+- Use `video_availability_category()` and its SQL counterpart for current
+  availability. Never substitute `not is_playable`, retained membership,
+  a scan-time count or an Archivarix result. Distinguish an unavailable slot,
+  a Takeout candidate, a confirmed Takeout restoration and an Archivarix badge.
+  Do not force an ambiguous match.
+- Preserve raw YouTube reactions (`LIKE`, `DISLIKE`, `INDIFFERENT`). Missing
+  reaction evidence on a metadata fetch is not an explicit removal of a like.
+- Store exact instants as ISO 8601 UTC with `Z`. Keep date-only watches as
+  dates with ordinal order. Generate stable URLs from IDs and capture times.
 
 ## Commit & Pull Request Guidelines
 

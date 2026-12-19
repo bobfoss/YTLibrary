@@ -1,14 +1,49 @@
-# YT Library Manager Design Notes
+# YT Library Manager Design
 
-For the maintained implementation snapshot and new-chat handoff, see
-`DEVELOPMENT_STATE.md`. This file remains authoritative for architecture and
-the optional-plugin contract.
+This is the architecture and plugin contract. [AGENTS.md](AGENTS.md) defines
+how to make and verify changes. See [DEVELOPMENT_STATE.md](DEVELOPMENT_STATE.md)
+for the implementation handoff, [README.md](README.md) for operation and
+[TODO.md](TODO.md) for future work. A planned feature is not a contract.
+
+## Design principles
+
+**One owner for each fact, one implementation for each shared behavior.**
+A single reported symptom is a reason to inspect the whole workflow, not a
+reason to assume either that the defect is local or that every view should
+behave identically.
+
+- **Trace the responsibility, not the wording.** Compare entry points through
+  validation, storage, selection, presentation and failure recovery. Two paths
+  can duplicate a decision without sharing any text. Fix the decision where it
+  belongs and test the callers, not just the extracted helper.
+- **Share mechanics; preserve meaning.** A history occurrence and a search
+  result can use the same card without sharing an identity or count. A manual
+  scan can bypass a cooldown without needing another acquisition pipeline.
+  Put the difference at the boundary as data, a policy or a small adapter.
+- **Prefer the simplest design that meets the requirement.** Reuse an existing
+  owner before introducing another layer. Do not add a table, background poll,
+  compatibility branch or framework merely because it might be useful later.
+  Remove replaced paths once supported callers and stored data are covered.
+- **Make uncertainty visible.** A check is not a change. Missing evidence is
+  not confirmed absence. Use the same classification in queries, facets,
+  labels and actions. Keep historical evidence explicitly labeled.
+- **Make common behavior available through the host.** A plugin declares what
+  it contributes; core provides the reusable behavior. New providers should
+  not require edits to a switch over plugin names. See the
+  [extension guide](#choosing-a-plugin-extension).
+- **Scale by bounding work.** Filter, group, sort and page before expensive
+  hydration; batch by stable ID and load long content on demand. Measure before
+  adding a cache. Identify its source, invalidation, completeness and recovery
+  rules; a failed refresh must not replace complete data with partial results.
 
 ## Product Direction
 
 YT Library Manager is a local-first tool for understanding and managing a personal YouTube library. It mirrors playlist structure, enriches videos with metadata and cached images, reconciles hidden or deleted videos from Takeout and Archivarix evidence, and exposes searchable history and playlist views through a small web UI.
 
-The project intentionally favors YouTube web-interface data where practical, using cookies from the local project directory. The YouTube API or third-party libraries should be fallback tools when the web surface cannot provide the needed data.
+Prefer authenticated web evidence when practical. Use direct IDs or URLs,
+not YouTube search, for metadata. Choose the extractor appropriate to the
+surface: for example, playlist scans normally start with yt-dlp. The Data API
+is opt-in for playlist dates; broad account collection is an explicit action.
 
 The core product goal is not to become a downloader or media server. It is a personal library-management layer that makes YouTube account state easier to inspect, search, preserve, and reconcile. Downloading may be adjacent later, but the current center of gravity is metadata, organization, history, and evidence.
 
@@ -19,19 +54,20 @@ breaking plugin-contract changes require the owning API version to change.
 
 ## System Shape
 
-The app is intentionally compact but no longer single-file. `yt_library_manager.py` is the compatibility CLI shim, while the application code is split across a small Python package:
+The compatibility CLI shim is `yt_library_manager.py`. Use these owners in
+`yt_library/` rather than creating a second implementation in a route or view:
 
-- `yt_library/cli.py` defines CLI commands and keeps existing command names stable.
-- `yt_library/database.py` owns SQLite connection, schema bootstrap, and
-  versioned migrations. `yt_library/core.py` owns importers, parsers, metadata
-  fetchers, queue helpers, and reconciliation logic.
-- `yt_library/server.py` owns HTTP routing and local API endpoints.
-- `yt_library/workers.py` owns in-process worker orchestration.
-- `yt_library/queries.py` owns read models for browser and history views.
-- `yt_library/schema.sql` is the canonical SQLite schema for fresh local databases.
-- `yt_library/templates/` contains the browser and admin HTML plus shared
-  browser-side modules for timezone, card rendering, History workflow state,
-  and Admin request transport.
+| Responsibility | Implementation |
+| --- | --- |
+| Commands, settings and shared preference writes | `cli.py`, `config.py` |
+| Fresh SQLite schema and in-place upgrades | `schema.sql`, `schema.py`, `database.py` |
+| Acquisition, source merges, canonical classification and queue planning | `core.py`, `broadcasts.py`, `my_activity.py`, `youtube_data_api.py` |
+| Membership identity and date enrichment | `playlist_membership.py`, `playlist_dates.py` |
+| History identities, merged occurrences and playback summaries | `history.py`, `history_projection.py` |
+| HTTP routing, read models, annotations and match evidence | `server.py`, `queries.py`, `annotations.py`, `search_hits.py` |
+| Dispatch, run persistence, network policy and pacing | `workers.py`, `worker_runs.py`, `network.py`, `request_pacing.py` |
+| Optional integrations and package management | `plugins.py`, `plugin_transport.py`, `plugin_history.py`, `plugin_packages.py`, `plugin_installation.py` |
+| Browser, Admin and shared rendering | `templates/`; see [shared presentation](#shared-presentation) |
 
 On Windows, service lifecycle has two layers. `scripts/service.ps1` is the
 authoritative controller for queue intent, serialized start/stop/restart,
@@ -56,14 +92,20 @@ Primary surfaces:
 - `/videos/{id}`, `/clips/{id}`, `/playlists/{id}`, and `/channels/{id}` are detail views. Playlist details reuse the video facet model for their member list. Channel details open on History, the leftmost tab, followed by Playlisted videos, Playlists, and any plugin tabs.
 - `/admin`: status dashboard and worker control plane for metadata, playlist scans, placeholder recovery, and history.
 
-YT Library is version 1.1.0; `yt_library.__version__` owns the application
-version independently of schema and plugin API versions. The CLI, browser/Admin
-headers, and status API expose that same value. `CHANGELOG.md` records releases.
+`yt_library.__version__` owns the application version independently of the
+schema and plugin API versions. The CLI, browser/Admin headers and status API
+expose that value. [CHANGELOG.md](CHANGELOG.md) records releases.
 Starting with the 1.0 baseline, route or parameter changes must preserve public
 browser links or provide redirects. Previously retired pre-1.0 hash routes and
 obsolete named-view URLs do not gain compatibility aliases retroactively.
 
-Omni-search uses `/api/search` as its single read model. The server applies title/description and source filters, folds playlist and history evidence into one canonical video result, includes unresolved unavailable memberships, globally sorts and counts videos, clips, playlists, and channels, and only then returns the requested page. The browser does not merge a separate history result set.
+Omni-search uses `/api/search` for canonical results and server-integrated
+providers. The server applies the requested scope, fields and facets, folds
+playlist and history evidence into distinct videos, retains unresolved slots,
+and groups eligible provider matches **before** sorting and pagination.
+The browser never merges a second History result set. Independent plugin
+collections and the older browser-only result contract are described in
+[search integration](#search-facets-cards-and-virtual-videos).
 
 Clip date sorting uses an exact `clipped_at` value when available. Otherwise it
 derives a coarse sortable date from YouTube's relative `clipped_at_text` and the
@@ -87,8 +129,10 @@ Page numbers never appear in the heading. Admin has its own static title.
 
 The left sidebar separates search controls from navigation:
 
-- **Search in** selects searchable fields such as titles, descriptions, notes,
-  tags, and plugin-provided text fields.
+- **Search in** separates Channels (creator names and aliases), Titles,
+  Descriptions, IDs, Notes, Tags and provider fields. Show only applicable
+  fields: the Channels list omits Titles; searching within one channel omits
+  Channels. A text field and a presence facet answer different questions.
 - `/search` renders each facet tree below its category link in the matching
   navigation section. Videos and Clips share the Videos section; Playlists
   and Channels have their own sections. Result-kind parent checkboxes remain
@@ -127,21 +171,23 @@ are not separate views or navigation entries. Their behavior is expressed by
 the applicable category facets. Playlist and channel group trees remain real
 scoped navigation because they carry user-defined membership context.
 
-Facet trees use disclosure chevrons and parent/child checkboxes. Their expanded
-state is saved in `yt_library.config.json`. Before server counts arrive, render
-only checked kind and facet parents; do not synthesize leaf rows or reserve
-empty child space. Populate leaves from the response, and when **Hide empty
-filters** is enabled omit zero-count leaves from omni-search and playlist
-filters. Facet counts describe the current search universe and remain stable
-while a leaf is toggled. Filter changes preserve the current results and
-controls while loading, then apply disabled/dimmed parent state only after the
-replacement response arrives.
+Use the same recursive tree, controls, event handling and preference store
+for native and plugin filters. Toggling a parent cascades through descendants;
+partial selection, disabled state, disclosure and restored expansion must work
+at every depth. A change to one branch's mechanics belongs in the tree.
+Hide inapplicable options immediately. Do not invent leaf counts while loading.
+**Hide empty filters** hides known zeros, not unknown counts.
 
-Grid, compact, and detailed card selectors are available on supported list
-views, with layout saved separately for Search, playlist detail, History,
-channel playlists, and channel History. Defaults are grid for Search, playlist
-detail, and channel playlists; compact for History; and detailed for channel
-History. Sort choices and page size are also saved as user preferences rather
+Facet counts describe eligible candidates in the current context, not the
+visible page. Use the same predicates and counting unit as the matching rows,
+but do not narrow a facet's own counts by its current selection. Overlapping
+options need not sum to the total. Stable counts must not mask a scope or query
+change. Keep unknown or incomplete results distinguishable from zero matches.
+
+Card layouts persist independently for Search, playlist detail, History,
+channel playlists, channel playlisted videos and channel History. Defaults are
+compact for History, detailed for channel History and grid for the others.
+Sort choices and page size are also saved as user preferences rather
 than encoded as permanent layout state in every URL. Native video, clip,
 playlist, and channel IDs are displayed on detailed cards only; grid and
 compact cards favor descriptive metadata. Detailed cards and entity detail views
@@ -155,10 +201,44 @@ transaction boundary for heatmap year, Today, and Sync changes so a failed or
 superseded transition restores the complete prior date, page, and sync state.
 While global History is selected, the sidebar search box filters History's
 occurrence rows in place and persists the query on `/history`; it does not
-activate canonical omni-search. Its Titles and Descriptions field selectors are
-also persisted on the History URL. The heatmap applies the same query and field
-selection so its daily counts and page offsets remain aligned with the filtered
-occurrence list.
+activate canonical omni-search. Its Channels, Descriptions, IDs and Titles
+selectors are persisted on the History URL. The heatmap applies the same query
+and fields so daily counts and page offsets agree with the occurrence list.
+
+### Shared presentation
+
+Use one card structure with compact, grid and detailed layouts, not three
+independent renderers. In `yt_library/templates/`, `video-card.js` owns
+`createBase`, title/ID and decorator slots, common playable rows and escaped
+highlighting. `collection-card.js` composes that base for collection entities.
+Adapters in `index.js` supply data and context, including playlist positions,
+clip bounds, playback summaries and occurrence dates. They must not reproduce
+the card shell. Keep optional slots empty when evidence is missing.
+
+- Share thumbnail, identity, publication, duration, watch/listen and annotation
+  treatments wherever applicable. Preserve the distinction between a clip
+  and its source. Use the same decorator type, size and spacing; vary glyphs
+  or colors for meaning. Place native decorators before ordered plugin slots.
+- Emit match evidence for visible results; use the same highlighting for
+  cards, History and provider content. Highlight visible fields in place or
+  show a labeled excerpt. Group related matches by playable and type: compact
+  shows one line per type, grid up to three, detailed all, with an overflow
+  indicator when truncated. A provider link opens the relevant detail panel
+  in context. See [match contracts](#search-facets-cards-and-virtual-videos).
+- In omni-search, a video and a track with the same YouTube ID share a card.
+  Any included listen makes it Music, not whichever activity has the larger
+  count. Show watches and listens separately, newest first. Date ordering uses
+  the most recent of the two. History keeps individual reconciled events.
+  A clip keeps its own ID and destination even when its source matches.
+- Personal notes and tags belong to the entity, not each watch. Protect
+  unsaved edits across failed saves and navigation. Link timestamps only in
+  rendered playable notes, preserving highlights; the editor remains plain
+  text. Clip offsets are relative to a known source and clip start.
+- Signal loading immediately through the shared loading status. Do not clear
+  headers, controls, results, heatmaps or pagination while awaiting a replacement.
+  Reject stale completions, including late plugin work. Show explicit errors
+  rather than presenting stale data as a successful new search. Ordinary lists
+  share pagination; incremental queue and log streams have different semantics.
 
 Admin actions that send URL-parameter POST requests share one JSON/error
 transport. Callers continue to own their distinct user-interface policy:
@@ -183,10 +263,10 @@ reference plugins in the same development slice as either change.
 
 Additive Python services are feature-negotiated. A plugin may declare
 `required_host_features`; the host refuses to activate it when any named
-feature is unavailable. The current feature set includes
-`library_video_lookup_v1`, `plugin_json_mutations_v1`,
-`youtube_watch_session_v1`, and `youtube_ytdlp_v1`. Activated plugins receive
-the immutable set as `context.host_features`.
+feature is unavailable. Check `PLUGIN_HOST_FEATURES` in `yt_library/plugins.py`
+and the separate `window.YTLibraryBrowserPlugins.features` in `index.js`.
+Activated plugins receive the immutable Python set as `context.host_features`.
+Do not infer capabilities from the application version or a plugin name.
 
 This section is the handoff for designing and implementing another plugin. The
 authoritative implementation is `yt_library/plugins.py`; HTTP integration lives
@@ -204,8 +284,9 @@ The plugin system must preserve these properties:
 - A plugin is its own project and owns its domain data, schema, migrations,
   configuration, caches, and source artifacts. It must not add domain tables to
   the YTL database or ask YTL to migrate or write its database.
-- YTL owns only host operational state: plugin activation, common queue rows,
-  worker runs, worker logs, lifecycle dispatch, and generic UI placement.
+- YTL owns activation, host queue rows, worker runs and logs, lifecycle
+  dispatch, shared network policy, generic UI and query composition. It does
+  not take ownership of plugin records or domain rules.
 - Integration uses stable identifiers and bounded data returned through the
   contract. Video-oriented plugins join by YouTube video ID; playlist-oriented
   plugins join by YouTube playlist ID.
@@ -258,6 +339,29 @@ filters, projections, and caches must therefore be inexpensive, deterministic,
 and thread-safe. Expensive scans should be materialized in the plugin's own
 store or cached behind a revision marker rather than repeated per request.
 
+### Choosing a plugin extension
+
+Start with the responsibility, then select the narrowest public contract.
+Use existing host services **in code**, not just as visual examples. If the
+contract lacks a shared behavior, extend it generically and negotiate the new
+feature. If only the domain meaning differs, keep that decision in the plugin.
+Do not import host internals, reach into host DOM or copy a renderer.
+
+| Need | Reuse from YTL | Keep in the plugin |
+| --- | --- | --- |
+| Current video facts | [Activated context](#packaging-discovery-and-activation): `library_videos(ids)` with `library_video_lookup_v1` and `library_video_filter_metadata_v1` | Which explicit IDs to request; interpretation of domain data |
+| History and playback | [History projections](#optional-history-occurrences), [bounded snapshot](#additional-collection-and-authenticated-browse-services) | Occurrence evidence, provenance and analysis |
+| Search and filters | [Facets and matching](#search-facets-cards-and-virtual-videos), `search.filters`, host tree, scoped counts, sorting and paging | Options, labels, presence and match sets, stable provider counts and targets |
+| Cards and details | [Host UI helpers](#browser-assets-and-browser-api-version-2), [entity slots](#native-entity-card-extensions), shared highlights and playback rows | Batched custom metadata, actions and panel content |
+| Navigation | [Group projections](#navigation-group-projections), [collections and pages](#additional-collection-and-authenticated-browse-services) | Hierarchy, membership, labels and genuinely custom page content |
+| HTTP and acquisition | [Namespaced routes](#namespaced-backend-http-api), host sessions, authenticated browse, proxy and request pacing | Bounded parameters, domain extraction and validation |
+| Scheduled or manual work | [Queue and runtime](#host-owned-worker-queue), [lifecycle hooks](#lifecycle-hooks), Admin actions and metrics | Deterministic task identity, eligibility, outcomes and retry policy |
+
+For example, a provider can define overlapping **Own** and **Others** options.
+It supplies the relevant ID sets; core handles recursive selection and filtering
+of native results. A plugin that projects groups can define a catch-all group;
+core must not retain that group when the provider is disabled.
+
 ### Packaging, discovery, and activation
 
 Plugins are discovered through the `yt_library.plugins` Python entry-point
@@ -294,22 +398,6 @@ invoking a separate plugin environment:
 $python = "C:\Users\michael.keenan\personal\YT Library\.venv\Scripts\python.exe"
 & $python -m pip install -e "C:\path\to\YT Example"
 ```
-
-With `admin_select_settings_v1`, a plugin can declare single-value selects via
-`admin_select_settings()`. Return objects with `id`, `label`, `value`,
-`options` (a list of value/label objects), and an optional `description`.
-Advanced Admin posts JSON `{id, value}` to the plugin's `admin-settings`
-route. The host validates the option, then calls
-`save_admin_select_setting(id, value)`; the plugin persists and applies it
-and returns the saved value. Saving does not dispatch any tasks.
-
-With `worker_outcome_scopes_v1`, planned tasks may include `outcome_scope`
-(an opaque string, up to 80 characters). YTL copies it to each run. For
-independent variants of the same subject, include the variant in `task_id`
-to scope queue deduplication without changing the visible `subject_id`. Call
-`latest_worker_outcomes(worker_id, scope=...)` to filter before selecting
-the latest result for each subject. `include_unscoped=True` also considers
-preexisting unscoped history when the plugin knows it belongs to that scope.
 
 YTL configuration is keyed by plugin ID. The host interprets `enabled`; all
 other fields are opaque plugin configuration copied into `PluginContext`:
@@ -384,10 +472,10 @@ plugin access to Admin DOM.
 
 ### Plugin distribution and management
 
-The five implemented plugins have versioned GitHub Releases containing an exact
-wheel, source tarball, and checksum/commit metadata. `plugins/catalog.json`
-selects approved immutable releases; YT Download remains design-only. All five
-and YTL are licensed `GPL-3.0-or-later`.
+The five catalogued plugins have versioned GitHub Releases containing an exact
+wheel, source tarball and checksum/commit metadata. `plugins/catalog.json`
+selects approved immutable releases; it is not an inventory of development
+plugins. The catalogued plugins and YTL are licensed `GPL-3.0-or-later`.
 
 Each wheel carries `ytl-plugin.json` schema 1 beside its Python package: plugin
 ID, Python API version, nullable browser API version, sorted required host
@@ -617,7 +705,10 @@ are bounded by the common plugin task limit, and video filters apply to the
 associated source videos. Core merges descriptors into the common ordering before
 pagination and calls `hydrate_search_results(ids, query)` only for that page;
 it must return a mapping from requested IDs to plugin-owned card payloads.
-No plugin schema or package is imported by the host.
+The query layer does not import a provider package or read its schema.
+For grouped matches the host instead calls the provider's
+[playable excerpt hook](#search-facets-cards-and-virtual-videos) for the
+selected page. Do not emit a second card for the same evidence.
 
 `standalone_search_cards_v1` extends that ordering and hydration pipeline to
 independent collections. Browser providers declare `search.serverCollectionResults`
@@ -657,9 +748,10 @@ Generated Search URLs omit these text-matching options when the query is blank;
 saved preferences still restore them, and existing explicit URL options still
 override preferences. Nonblank searches and collection URLs retain the options.
 With `browser_collection_filter_groups_v1`, options may declare a `group` label.
-Collections may return `filterCounts`, keyed by option key, for occurrence counts
-shown beside the options. Counts remain visible during refresh; the provider owns
-query matching and stable counts independent of filter selection.
+Collections may return `filterCounts`, keyed by option key. Use the same
+unit as the collection (for example, distinct tracks, not listen occurrences).
+Counts remain visible during refresh; the provider owns query matching and
+stable counts independent of filter selection.
 Video providers may also declare browser `search.fetchFilterCounts({query}, host)`
 for collection counts and a Python `video_search_option_memberships(query)`
 method mapping declared option keys to video IDs. For video facets, the host
@@ -686,12 +778,12 @@ alongside `externalUrl`. A collection can register the same label and static
 SVG on `collection.itemDetail` for History and Search cards linking to its
 provider URL. Native YouTube links retain the default external arrow.
 `browser_result_filter_groups_v1` extends the same options to standalone home
-Search providers. Their `search.fetch` receives `sort` and a `filters` snapshot
-alongside query/pagination, and may return stable `filterCounts`. Registration
-with `search.fetch` mounts the provider's controls in its declared sidebar section;
-`fetchEmptyQuery` enables blank home Search browsing. Music shares its collection
-query and filters with server-side Search cards, with independent inclusion
-through its Music checkbox.
+Search providers. Prefer `search.serverCollectionResults` and
+`standalone_search_cards_v1` when results participate in global sorting.
+Browser-only providers receive `sort`, `filters`, query and pagination in
+`search.fetch`. Both routes can supply stable `filterCounts` and opt into
+blank queries with `fetchEmptyQuery`. Use the same provider query and option
+keys for a collection and its equivalent Search results.
 Grouped options use the same `searchFacetHtml` and `metaFilterChildrenHtml`
 renderers as native facets, including collapsed branches, tri-state group
 selection, zero-count hiding and stable saved expansion state. Standalone plugin
@@ -704,8 +796,10 @@ remain plugin-owned. Global search retains valid presence constraints, skips
 that provider's result descriptors, and continues native and other providers.
 A wholly failed optional video provider is omitted. If its explicit include or
 exclude constraint cannot be established, search instead returns 503 with an
-explanation; it never ignores that constraint. Scoped video routes remain
-fail-closed. Descriptor and hydration failures are also reported through
+explanation; it never ignores that constraint. Scoped playlist and channel
+video searches also retain valid native matches on optional failure, but
+explicit restrictions that cannot be resolved still fail closed.
+Descriptor and hydration failures are also reported through
 `pluginErrors`, `resultsIncomplete`, `countsAreExact: false`, and
 `totalIsExact: false`. Counts describe only the available subset, not a complete
 answer. The browser qualifies totals/pagination, marks filter counts unknown,
@@ -807,10 +901,19 @@ The browser `host` object passed to extension functions contains:
   the host batches requests in groups of 100 and returns a `Map` keyed by ID.
 - `libraryChannels(channelIds)`: bounded lookup of canonical YTL channel rows;
   the host batches requests in groups of 100 and returns a `Map` keyed by ID.
-- `ui.createSearchVideoCard(video, options)` and
-  `ui.createVideoCard(video, options)`: shared card construction.
-- `ui.escapeHtml(value)`, `ui.localVideoHref(videoId)`, and
-  `ui.localChannelHref(channelId)`.
+- `libraryVideoDetail(videoId)`: canonical detail lookup; a missing video
+  returns `null`. Use batch lookup for lists.
+- `refreshSearch()`: invalidate the Search cache and render page one.
+- `enqueueWorker(processId)`: enqueue a declared process for this plugin.
+- `ui.createSearchVideoCard(video, options)`, `ui.createVideoCard(options)`
+  and `ui.createVideoDetailCard(video, options)`: shared card construction.
+- `ui.playbackRowsHtml(video, dateLabel)` and `ui.watchedLineHtml(video, terms, dateLabel)`:
+  shared activity rows and single-line formatting.
+- `ui.formatTime(value)` and `ui.dateKey(value)`: shared display timezone.
+- `ui.offerEarlierRows(container, start, pageSize, fetchRows)`: prepend earlier
+  detail rows on demand, with retry. Supply `fetchRows(offset, limit)`.
+- `ui.escapeHtml(value)`, `ui.localVideoHref(videoId)`,
+  `ui.localChannelHref(channelId)` and `ui.localCollectionItemHref(itemId)`.
 - `ui.searchHighlight.textHtml(text, query)`: escaped full text with matches.
 - `ui.searchHighlight.excerptHtml(text, query, options)`: escaped excerpt
   centered on the first match; `before` and `after` are optional lengths.
@@ -972,7 +1075,7 @@ api.register({
 
 `searchField` adds a checkbox under **Search in**. Its key follows the plugin ID
 syntax and must be unique. `defaultEnabled: false` starts the field unchecked
-on fresh searches and presets. Explicit `in` URL selections override defaults
+on fresh searches and scoped lists. Explicit `in` URL selections override defaults
 and survive reloads, including when every field is checked.
 Use `homeDefaultEnabled` to override the default only on broad home Search.
 An optional nonempty `appliesToKinds` array limits
@@ -991,7 +1094,11 @@ Saved keys must follow YTL's plugin preference namespaces:
 `plugins.{plugin_id}.search` or
 `plugins.{plugin_id}.filters.{lowercase_key}`. A separate, non-facet plugin
 search kind starts disabled unless its valid `preferenceKey` is enabled in YTL
-filter preferences.
+filter preferences or it declares `search.defaultEnabled: true`. Explicit
+URL selections override these defaults. When a standalone History provider
+is excluded, `exclude_history_plugin` omits its exclusively classified canonical
+videos before Search counts and paging. Scoped Videos uses the same mechanism.
+This does not remove underlying watch records.
 
 The matching backend method is:
 
@@ -1100,10 +1207,12 @@ reveal the normal context and return the element to scroll to. A plugin can
 also supply `search.renderContent(item, host)` for its standalone cards. Core
 batches parent video metadata, renders the shared header and applies decorators.
 
-The second pattern is a separate result type. Use it only when results are not
-best represented as canonical host entities. Omit both `videoFacet` and
-`clipFacet`, implement
-`search.fetch({query, limit, offset}, host)`, and return:
+The second pattern is an independent result type. Use it only when the result
+is not best represented by an existing entity. For global ordering, use the
+[server descriptor contract](#browser-assets-and-browser-api-version-2).
+The browser-only alternative is for independently ordered results. Omit both
+`videoFacet` and `clipFacet`, implement
+`search.fetch({query, limit, offset, sort, filters}, host)`, and return:
 
 ```javascript
 {
@@ -1131,8 +1240,10 @@ A plugin may combine `videoFacet` with `separateResults: true` and the same
 `fetch`/`renderResult` contract (`video_facet_result_cards_v1`). Its selector
 stays nested under Videos; separate cards are fetched only while Videos and
 the facet's present child are enabled. Its Search in field should apply to
-`videos`. `filter_videos` supplies video presence and search matches for the
-shared native filters and counts, while plugin results remain separate cards.
+`videos`. `filter_videos` supplies presence and search matches for shared native
+filters and counts. Separate result cards are not a requirement to duplicate
+a grouped playable: when a provider supplies a supported excerpt hook, the
+grouped search path uses that contribution on the matching playable instead.
 
 A video-oriented plugin may expose read-only virtual videos for IDs absent from
 YTL:
@@ -1264,7 +1375,67 @@ both the container label and its adjacent chevron operate the same disclosure
 node. Only collapsed node IDs are saved in config, so new groups are expanded
 by default and no plugin-specific state enters the core contract.
 
+### Optional History Occurrences
+
+`history_occurrences_v1` lets an enabled plugin implement `history_occurrences()`.
+Return at most 250,000 events with stable, unique, nonempty `id` values.
+Supply `video_id` when known; an absent ID must not be invented. Optional
+fields include UTC `watched_at`, date-only `watch_date`, shared Google
+`activity_id`, `is_listen`, `title`, `channel`, `duration`, HTTPS
+`url`/`thumbnail_url`, `label`, `action` and the raw `played_label`.
+This is a read-only projection, not an import.
+The host validates each provider atomically and reports provider errors alongside
+remaining History data. Disabling a plugin removes its contribution.
+
+For video details, the optional `video_listen_occurrences_v1` hook
+`video_listen_occurrences(video_id)` supplies just that video's listens in
+the same occurrence format. The host validates each provider's entire response
+against the requested ID. It matches listens to native history using the same
+one-to-one rules as History and Search. Only unmatched watches contribute to
+watch time, count, progress and the watch sparkline, even when every watch
+matches a listen. Each provider supplies a separate `track_activity` summary
+through this projection. The shared card orders watch and listen rows by most
+recent activity, with undated counts last. This lookup never requests a
+provider's entire history or changes an existing video into a track.
+
+For track cards, hosts offering `library_watch_summaries_v1` expose
+`context.library_watch_summaries(listens)`. Pass listening occurrences for
+the requested page in the same format as History, up to 5,000 video IDs and
+250,000 occurrences. Core matches the supplied listens once and returns a
+map by video ID with the latest native watch, watch count and completion.
+IDs with no remaining watches are omitted. A track can pass its summary as
+`watch_activity` to `ui.playbackRowsHtml` or the shared detail card. Track
+details reuse the canonical video response when it contains a matching
+listen summary. The primary playback data and sparkline still represent
+listens. History continues to show individual occurrences.
+
+A request-local indexed SQLite table merges native and provider occurrences.
+Shared activity IDs take precedence; exact video/time overlaps match one-to-one.
+Matched rows retain native progress and metadata. Repeated plays at other times,
+or distinct unmatched events at the same instant, remain separate. Missing core
+metadata uses supplied identity without creating canonical video rows.
+
+History list, search, totals, channel filters, bootstrap counts and heatmap use
+this same merged universe. Within each local day, native live-history ordinals
+remain authoritative. Exact timestamps anchor additional listens into that
+sequence; date-only rows remain after their preceding anchor, with leading
+date-only rows before timed entries. Conflicting native timestamps use monotonic
+sorting anchors to preserve known watch order, without changing displayed or
+stored timestamps. Entries without a reliable day sort last, retain raw date-group
+labels, and do not enter daily heatmap counts. No midnight time is fabricated.
+
+Music contributes saved exact listens even while its standalone page uses the
+feed backup after cookie expiry; otherwise dated history would disappear on an
+authentication failure. With no saved exact listens, it contributes the feed as
+undated observations. Music page filters do not constrain the History page.
+
 ### Additional collection and authenticated browse services
+
+With `browser_collections_v1`, declare `browser_collection = {"label": "..."}`
+and register `collection.fetch` to serve a provider's searchable list at
+`/<plugin_id>`. Reuse the host search box, query URL, sort selector, pager,
+layouts and provider filter tree. Do not build another list controller.
+Declare a page instead for a genuinely different interaction, such as analytics.
 
 `browser_pages_v1` supports a plugin-owned page without a search collection.
 Declare `browser_page = {"label": "...", "section": "..."}` (section defaults
@@ -1436,8 +1607,16 @@ task.
   `source_video_id`, `source_title`, `start_ms`, `end_ms`, and `availability`,
   ordered by clip ID.
 - `context.latest_worker_outcomes(worker_id)` returns the most recent run per
-  nonempty subject for that plugin and worker, including `outcome`, `status`,
-  `finished_at`, and `message`.
+  nonempty subject, including `outcome`, `status`, `finished_at`, `message` and
+  `outcome_scope`. Pass `subject_ids` to limit the read to candidates.
+
+With `worker_outcome_scopes_v1`, planned tasks may include `outcome_scope`
+(an opaque string, up to 80 characters). YTL copies it to each run. For
+independent variants of the same subject, include the variant in `task_id`
+to scope queue deduplication without changing the visible `subject_id`. Call
+`latest_worker_outcomes(worker_id, scope=...)` to filter before selecting
+the latest result for each subject. `include_unscoped=True` also considers
+preexisting unscoped history when the plugin knows it belongs to that scope.
 
 Planning must return an iterable of task dictionaries. The host accepts at most
 250,000 tasks from one plan. Each normalized task has:
@@ -1446,6 +1625,7 @@ Planning must return an iterable of task dictionaries. The host accepts at most
   by the host to 500 characters;
 - optional `subject_id`, defaulting to `task_id`, for logs and outcome history,
   truncated to 500 characters;
+- optional `outcome_scope` as described above, empty by default;
 - optional `video_id`, truncated to 500 characters, and `title`, truncated to
   2,000 characters, for common queue display;
 - optional JSON-object `payload`, limited to 64 KiB encoded UTF-8;
@@ -1468,6 +1648,7 @@ timestamps or random values in it unless repeat work really must coexist.
     "video_id": "...",
     "title": "...",
     "payload": {},
+    "outcome_scope": "",
 }
 ```
 
@@ -1527,11 +1708,6 @@ Additive host features for acquisition plugins:
   canonical rows and watch occurrences are unchanged. Requests are limited to
   1,000 explicitly validated video IDs.
 
-The browser host also provides `refreshSearch()` to invalidate the current
-search cache and render page one after plugin preference changes, plus
-`ui.formatTime()` using the configured display timezone. Separate plugin result
-types respect their declared **Search in** checkbox when a query is present.
-
 Processes opt into hooks by listing their IDs in `hooks`. The current host
 events are:
 
@@ -1573,6 +1749,14 @@ name, an **Enabled** switch, state/message, and any plugin-placement actions.
 The panel is Advanced-only unless at least one loaded plugin declares a Basic
 action. Video-placement actions appear in the existing Videos panel.
 
+With `admin_select_settings_v1`, a plugin can declare single-value selects via
+`admin_select_settings()`. Return objects with `id`, `label`, `value`,
+`options` (a list of value/label objects), and an optional `description`.
+Advanced Admin posts JSON `{id, value}` to the plugin's `admin-settings`
+route. The host validates the option, then calls
+`save_admin_select_setting(id, value)`; the plugin persists and applies it
+and returns the saved value. Saving does not dispatch any tasks.
+
 The state endpoint is:
 
 ```text
@@ -1612,7 +1796,25 @@ unavailable until re-enabled.
 
 ### Development and verification checklist
 
-Use this sequence when creating or extending a plugin:
+For an existing integration, audit the affected paths before writing code:
+
+1. Compare the manifest, entry point, runtime capabilities, host features and
+   browser registration. Identify existing native and plugin consumers of
+   each responsibility using the [extension guide](#choosing-a-plugin-extension).
+2. Trace a representative request from the UI or queue through the host,
+   plugin, storage and response. Check what happens on retry, cancellation,
+   partial failure and disablement. Look for duplicate selection, network,
+   presentation and persistence logic, not just copied text.
+3. For each overlap, choose the existing public service, propose a generic
+   extension, or explain why the policy belongs in the plugin. A standalone
+   CLI may need independent setup; its hosted path still uses host services.
+4. Test the contract with an unrelated fake provider in core. Prove the real
+   plugin's declarations, filters, counts, links and packaging in its own suite.
+   Check that no plugin-specific behavior survives disablement. For releases
+   verify the built wheel, not just the editable checkout.
+
+For a new plugin, build incrementally. Apply the relevant verification steps
+to changes to an existing one as well:
 
 1. Create a separate repository and package with its own README, design notes,
    config example, tests, and ignored runtime data.
@@ -1639,11 +1841,10 @@ Use this sequence when creating or extending a plugin:
 10. Commit coherent changes separately in the YTL and plugin repositories.
     Never commit either project's runtime database or private configuration.
 
-Useful YTL contract tests live in `tests/test_plugins.py`, `tests/test_server.py`,
-`tests/test_templates.py`, and `tests/js/browser-assets.test.js`. A host change
-must remain generic and should add a fake-plugin contract test. Plugin-specific
-behavior belongs in the plugin repository's tests. As a standing guard, YTL's
-core query module and browser templates must not acquire plugin-domain terms.
+Start with `tests/test_plugins.py`, `tests/test_plugin_search_cards.py`,
+`tests/test_plugin_collections.py`, `tests/test_server.py` and
+`tests/js/browser-plugins.test.js`. Include failure and compatibility
+fixtures, not just the requesting plugin's happy path.
 
 ## Data Sources
 
@@ -1651,43 +1852,39 @@ Source parsers provide evidence for one best-known current state:
 
 - Current YouTube playlist web state: playlist membership, ordering, visible videos, hidden placeholders, playlist metadata, and scan status.
 - YouTube live history web state: recent/history ordering, date-level labels, and account-specific thumbnail progress state.
-- Takeout history zips: authoritative exported watch timestamps.
-- The newest Takeout export: current playlist membership, subscriptions, exact history timestamps, and recovery input.
-- YouTube's Liked videos system playlist: full current per-video like state during initialization or an explicit all-playlist scan.
-- Archivarix: recovery evidence for deleted or memory-holed videos, including thumbnails, titles, descriptions, channel evidence, archive links, and not-found/deleted status.
-- YouTube watch and channel pages: enriched video/channel metadata, thumbnails, channel avatars, watch progress, and raw `LIKE`, `DISLIKE`, or `INDIFFERENT` reaction state when the direct page exposes it. A missing reaction entity does not overwrite prior state.
-
-Each source has different reliability. Takeout is best for exact watch timestamps, current YouTube scans are best for present playlist and metadata state, and Archivarix is best-effort recovery evidence. Source fields are consumed during import instead of being retained as parallel metadata histories.
-
-The optional YT PocketTube plugin owns PocketTube exports, its database, and its
-import lifecycle. When separately installed and enabled, it contributes a
-read-only playlist- and channel-group hierarchy joined by YouTube playlist or
-channel ID. YT Library does not write the plugin database or ingest unmatched
-references. The plugin's playlist projection owns the derived `Uncategorized`
-rule for canonical YTL playlists absent from every explicit PocketTube group;
-YTL owns no PocketTube-specific navigation records. The generic navigation host
-nests projected roots beneath a count-free
-plugin label in each applicable section. Plugin parents and their descendant
-branches use separate disclosure nodes whose collapsed IDs persist through the
-normal YTL configuration preference endpoint. A plugin parent label toggles the
-same disclosure node as its adjacent chevron because the parent itself does not
-represent a searchable group.
+- Takeout supplies exported watch times, playlist and subscription evidence
+  and recovery input. It can seed membership and enrich existing dates; it
+  does not replace newer confirmed membership merely because it was imported later.
+- My Activity supplies exact watch and subscription records. Reconcile matching
+  live and exported events instead of counting the same occurrence twice.
+- Opt-in YouTube Data API access supplies playlist dates and occurrence IDs.
+  A broad subscription and playlist snapshot requires explicit collection.
+- Liked videos supplies positive like evidence during initialization and
+  explicit Scan all. A replacing scan resets earlier likes before applying
+  the identified set. It is not an ordinary stored playlist.
+- Watch and channel pages supply current metadata. A watch page can provide
+  a raw reaction but cannot identify an individual watch for completion.
+- Archivarix supplies independent recovery, capture and media evidence.
+- Optional providers own their source records. Use [group projections](#navigation-group-projections)
+  for organization and [occurrences](#optional-history-occurrences) for playback,
+  not direct access to another database.
 
 ## Storage Model
 
 The database models the best-known current state of YouTube. Imports and scans replace superseded metadata rather than preserving revisions. When content becomes unavailable, the last known useful state is retained so removed content remains identifiable.
 
-- `videos` owns canonical video metadata, current playability, availability, reaction, progress, and fetch state.
-- `channels` owns canonical channel metadata and subscription state.
-- `playlists`, `groups`, and `group_playlists` model the current library
-  organization. `playlists.last_changed_at` records the latest defensible
-  locally observed playlist-change evidence,
-  `playlists.youtube_updated_date` separately stores YouTube's displayed
-  date-only update evidence, and `playlists.updated_at` remains persistence
-  bookkeeping.
-- `playlist_items` links playlists to videos and retains only membership, position, unavailable-slot, and reconciliation facts.
-- `history_events` stores watch events. Exact Takeout timestamps and date-only live observations share this table without fabricating precision.
-- `video_recovery` stores only current Archivarix recovery status, capture time, media availability, and errors.
+- `videos` owns video identity, metadata, availability, playability, reaction
+  and fetch state. `clips` owns clip identity, bounds and source-video links.
+- `channels` owns current channel metadata, subscription and status.
+- `playlists` owns playlist metadata and change evidence. `groups` and
+  `group_playlists` represent native organization, not plugin projections.
+- `playlist_items` owns membership, position, dates and unavailable-slot
+  evidence. `playlist_scans` records what a scan observed.
+- `history_events` owns watch occurrences, precision, ordering and progress.
+  `my_activity_watch_events` and `my_activity_subscription_events` retain
+  source evidence for reconciliation, not a second editable library.
+- `video_recovery` owns Archivarix status, channel and capture evidence, media
+  availability and the latest search outcome. It never owns YouTube state.
 - Canonical `videos`, `clips`, `playlists`, and `channels` own their user-authored
   note. `tags` owns normalized reusable names, and the four entity-tag mapping
   tables attach tags without duplicating them. `entity_note_fts` indexes note
@@ -1697,7 +1894,39 @@ The database models the best-known current state of YouTube. Imports and scans r
   recovery, and plugin tasks. Queue events and worker-specific run/log tables
   provide operational history.
 
-Parsers may use titles, channels, descriptions, and URLs transiently to update canonical entities, then discard those source copies. Metadata revisions and complete historical playlist snapshots are intentionally not retained.
+Use a null video ID and explicit unavailable state for unknown playlist slots.
+Generate YouTube links from IDs and Wayback links from the ID and capture time.
+Parsers may use source copies transiently to update canonical entities. Do not
+retain metadata revisions or complete historical playlist snapshots.
+
+Runtime settings live in `yt_library.config.json`, not in SQLite. An empty
+display timezone is treated as UTC by the server until the browser detects
+an IANA timezone and saves it through the settings endpoint.
+
+### Source authority and derived state
+
+Authority applies to a **field**, not to whichever request finished last.
+An atomic write prevents a partial update; it cannot make an unrelated or
+inconclusive source authoritative. Test both arrival orders and changes in
+both directions.
+
+| Observation | Write and read rule |
+| --- | --- |
+| YouTube availability | Use `video_availability_category()` and `video_availability_category_sql()` in `core.py`. Keep them equivalent. Return `availability_category` to consumers. Non-playable does not necessarily mean unavailable: members-only is distinct, as is accessible private content. |
+| Playlist state | Membership removal is not video unavailability. Count distinct unavailable video IDs and explicit unresolved slots using current collection classifications. Retained membership and `playlist_scans.unavailable_count` cannot decide current availability or automatic playlist recovery eligibility. |
+| Recovery | A playlist recovery candidate needs an ID and canonical `unavailable` state. Apply terminal-result suppression separately. Preserve explicit manual, thumbnail and metadata-worker policies. `DELETED_*` and `NOT_FOUND` are Archivarix evidence, not YouTube verdicts. Recovery may fill missing identity under source-priority rules. |
+| Archive media | A full `found` result sets `media_available` to 1 or 0 based on a nonblank URL. No authoritative check means preserve prior evidence or leave it null, including on errors, thumbnail-only work and `not_found`. |
+| Channel status | On a matching active channel observation, clear both status and reason. Explicit termination sets both. Propagate observation authority through fallback merging and write both together; an empty active status is not the same as an inconclusive response. Incidental video/playlist metadata must not clear it. |
+| Video reaction | Store YouTube's `LIKE`, `DISLIKE` or `INDIFFERENT`. The last is explicit; a missing reaction in a metadata fetch preserves the previous value. |
+| Dates | Distinguish source dates, first observation, check time, change time and storage bookkeeping. Use evidence at its actual precision. Do not present a metadata backfill as the first time a channel was seen. |
+
+Derive current summaries from their owners. If a measured need justifies a
+stored projection, specify the counting unit, update or invalidation path,
+rebuild strategy and failure behavior. Test a source change **without** another
+import or playlist scan. Compare the result, count, sort key, card, detail and
+eligible action where applicable. Label historical counters as observations.
+
+### Playlist membership and dates
 
 Membership reconciliation preserves surviving SQLite rows. It matches stable
 YouTube `set_video_id` occurrences first, then unambiguous video IDs or unchanged
@@ -1813,12 +2042,14 @@ enqueuing member metadata and placeholder-recovery work. It records the check in
 advances `last_changed_at`: a header refresh alone has no comparable playlist
 state observation that proves when a change occurred.
 
-Nullable categorical and text video features use a deliberate three-way state.
-`NULL` means the feature has not been authoritatively observed, an empty string
-means a successful scan observed the ordinary or absent state, and a named value
-means the feature was present. Numeric observations such as maximum video height
-are either `NULL` or the measured value. Failed or unavailable scans preserve
-prior observations instead of collapsing unknown and absent into the same value.
+### Video disclosures and other observations
+
+For nullable categorical features that use an empty string for observed
+absence, `NULL` means unobserved and a named value means present. Do not
+apply this encoding to fields with different contracts, such as reactions.
+Numeric observations such as maximum video height are either `NULL` or the
+measured value. Failed scans preserve prior observations.
+
 YouTube's `howThisWasMadeSectionViewModel` is a container for distinct source
 disclosures rather than proof of one category. Only its explicit **Made with
 AI** header or canonical altered/generated sounds-or-visuals text sets
@@ -1833,13 +2064,11 @@ AI text do not establish auto dubbing. The shared native card decorator shows
 **Auto-dubbed** when present, meaning generated tracks are available rather than
 claiming which track the viewer is currently hearing.
 
-Runtime settings, including the display timezone, request launch intervals, concurrency limits, cookie paths, and bind address, live in `yt_library.config.json`, not in SQLite. An empty display timezone is treated as UTC by the server until the browser detects an IANA timezone and saves it through the settings endpoint.
-
-Unknown playlist slots use `NULL` video IDs and structured unavailable state. Stable YouTube video, playlist, and channel URLs are generated from IDs. Wayback links are generated from a video ID plus the retained capture timestamp.
-
 ## Worker Model
 
-Long-running and rate-sensitive tasks run as in-process background workers with persistent queue rows, run records, and logs. The unified dispatcher selects the next eligible `worker_queue` row by priority before each launch:
+Long-running tasks use in-process workers with persistent queue rows, run
+records and logs. The dispatcher reads the next eligible `worker_queue` row
+by priority before each launch.
 
 `yt_library/worker_runs.py` owns the common persistence transitions for every
 host run family. Workers provide only their validated family-specific fields;
@@ -1851,14 +2080,25 @@ logs, retry policy, and error classification remain owned by each worker.
 - Metadata tasks fetch channel pages directly when keyed by channel and watch pages directly when keyed by video. They never use YouTube's search interface as a metadata fallback.
 - An HTTP 429 during queued work stops the current dispatch run and is logged. The interrupted job stays queued, and the next regular queue start can retry it. Cookie validity is tracked separately.
 - A YouTube account cookie rejection, expiry, or explicit bot challenge places the entire worker queue on hold. The host records cookie rejections from its yt-dlp service and keeps the last successful check time. A bot challenge alone leaves the cookie verdict intact. Interrupted work stays queued. The hold survives scheduled updates and service restarts until the operator chooses **Start queue** in Admin (`POST /api/admin/queue/resume`). Automatic starts use `POST /api/admin/queue/start` and respect the hold.
-- Playlist tasks scan playlists with yt-dlp first and fall back to the web
-  parser when needed. They record reported, exposed, and unavailable counts
-  without replacing a fuller scan with a short result, and compare successful
-  authoritative results with the prior baseline to detect playlist changes.
-- Placeholder tasks query Archivarix for deleted/private/unavailable video IDs, persist each recovery attempt and its run-linked logs, and preserve rate-limited tasks for a later retry. A completed recovery suppresses later automatic handoffs from repeated inconclusive YouTube metadata checks, while an explicit manual recovery can still refresh it. Transient attempts update the latest search outcome without erasing previously recovered Archivarix status, channel, capture, or media evidence. A default-on Advanced setting clears only a persisted daily-quota hold after the UTC date rolls over, records the automatic retry in the queue log, and resumes the dispatcher; authentication, proxy, timeout, and request failures remain manual recovery decisions.
+- Playlist tasks normally start with yt-dlp and fall back to the web parser.
+  Compare the exposed rows to the page header before replacing a fuller scan.
+  For a foreign playlist, preserve the best nonzero visible set and log the
+  discrepancy. A count gap alone never proves missing members unavailable.
+  Compare authoritative results with the prior baseline to detect changes.
+- Placeholder workers persist attempts and run-linked logs. Completed recovery
+  suppresses repeated automatic handoffs after inconclusive YouTube checks.
+  Errors preserve recovered evidence; explicit manual refresh remains available.
+  Distinguish HTTP 429 from an Archivarix-specific daily quota block. Only
+  the latter is eligible for the optional automatic retry after UTC rollover.
 - History tasks support recent fetch and full verification modes, fetching YouTube history in batches and reconciling after each batch.
 
-YouTube metadata and Archivarix recovery have independent launch intervals and `max_in_flight` limits from the config file, so a slow request to one site does not stall the other site's cadence. Playlist and history tasks remain worker-specific and run through the same prioritized queue. The dispatcher checks SQLite again before each launch, so priority changes and newly queued work can affect later dispatches without rebuilding an in-memory batch.
+Use one dispatcher and the shared request pacer. In `delay` mode a global
+interval spaces job launches. In `throttle` mode a shared randomized gate
+paces outbound requests, including yt-dlp, instead. YouTube and Archivarix
+retain independent concurrency caps. Priority changes affect future launches;
+active jobs keep their inputs. Account, History and playlist work wait for
+active jobs to finish when next in line; do not starve them by filling slots
+with lower-priority jobs.
 
 Initialize, Update, and Rebuild use one declarative library queue planner.
 Initialize selects a full playlist scan including Liked videos, full History
@@ -1923,43 +2163,19 @@ Most similar projects are archive or download oriented:
 
 These overlap with pieces of this project, but none appear to target the same combination of account-library mirroring, unavailable-video reconciliation, Archivarix recovery, Takeout/live-history reconciliation, and local metadata browsing without making downloading the center of the workflow.
 
-## Watch Progress Discovery
-
-YouTube exposes thumbnail watch status as card-renderer metadata, not as ordinary watch-page metadata.
-
-Observed test video:
-
-- URL: `https://www.youtube.com/watch?v=6RTNO-nMGBc`
-- Title: `AT&T Fiber Without the Gateway (It Actually Works)`
-- Exact-ID search result exposed `thumbnailOverlayResumePlaybackRenderer.percentDurationWatched = 10`.
-- History feed lockup exposed `thumbnailOverlayProgressBarViewModel.startPercent = 10`.
-- Direct watch page did not expose those progress fields in the useful metadata path.
-
-The same card also included `watchEndpoint.startTimeSeconds = 7`, but that does not line up cleanly with 10% of an 11:34 video. Treat the thumbnail progress percentage as the authoritative display signal until proven otherwise.
-
 ## Watch Progress Design
 
-Watch progress is account-specific, volatile state. It should be captured as enrichment, not treated as equivalent to history evidence.
+The live History feed can expose a percentage through
+`thumbnailOverlayResumePlaybackRenderer.percentDurationWatched` or
+`thumbnailOverlayProgressBarViewModel.startPercent`. Store it on the matched
+`history_events` occurrence. A manual video fetch cannot assign completion.
+`watchEndpoint.startTimeSeconds` is a resume hint, not a reliable substitute
+for the percentage or proof of time watched.
 
-Progress belongs to the `history_events` occurrence where it was observed:
-
-- `watch_progress_percent`
-- `watch_resume_seconds`
-
-Known extraction shapes:
-
-   - Classic renderer: `thumbnailOverlayResumePlaybackRenderer.percentDurationWatched`
-   - New lockup renderer: `thumbnailOverlayProgressBarViewModel.startPercent`
-   - Resume candidates: `watchEndpoint.startTimeSeconds`
-
-Canonical video and playlist cards derive their displayed completion from the
-greatest observed history occurrence rather than storing a second progress
-value on `videos`. A manual metadata refresh does not assign completion because
-it cannot identify the corresponding watch occurrence. History cards retain
-their per-occurrence value. Cards render known progress as a thin red thumbnail
-bar plus a `Watched N%` line.
-
-Open question: `startTimeSeconds` may be useful, but it did not match the observed progress percentage in the first test case. Continue treating percentage as the authoritative UI signal until more examples clarify the resume semantics.
+History cards retain per-occurrence progress. Canonical watch summaries derive
+the maximum observed progress over applicable watches, not a second writable
+value on `videos`. Do not apply that maximum to each occurrence in analytics.
+See [Insights metric rules](YTI_PLAN.md#metric-rules) for evidence coverage.
 
 ## Time And Data Principles
 
@@ -1967,70 +2183,21 @@ Open question: `startTimeSeconds` may be useful, but it did not match the observ
 - Store date-only YouTube history as `watch_date` with `watched_at = NULL`; ordinal preserves relative feed order.
 - Detect the browser IANA timezone only when no saved value exists. Admin may override it.
 - Convert exact timestamps for display, but never timezone-shift a date-only observation.
-- Current YouTube metadata supersedes Takeout and Archivarix metadata. Empty or failed responses never erase useful values.
+- Apply [field-specific authority](#source-authority-and-derived-state).
+  Preserve reliable identity on failure; an authoritative negative can still
+  clear a previously positive observation.
 - When a video becomes unavailable, update playability and availability while retaining its last useful identity.
 - When evidence is uncertain, preserve that uncertainty in membership or match fields instead of inventing an identity or timestamp.
 
 ## Operational Principles
 
-- Prefer web-interface extraction and local cookies before API usage.
+- Use host-managed credentials, general proxy and pacing. Do not rely on a
+  live network request for local browsing when only optional data needs it.
 - Be polite with remote services: batch, delay, expose limits, and make workers stoppable.
-- Do not require server restarts for data-only changes; API reads should refresh from SQLite. Restart only when code, served HTML/JS, schema/bootstrap, or worker behavior changes.
+- Follow the [working agreement](AGENTS.md#working-agreement) for service
+  lifecycle and verification. Data-only changes normally need no restart.
 - Treat `schema.sql` as the canonical fresh-install schema and preserve supported
   existing databases through ordered migrations in `database.py`. Every schema
   change must update `SCHEMA_VERSION`, provide a data-preserving migration, and
   include both fresh-bootstrap and upgrade-path tests.
 - Keep personal artifacts out of Git: cookies, Takeout zips, SQLite databases, logs, and cached images.
-
-
-### Optional History Occurrences
-
-`history_occurrences_v1` lets an enabled plugin implement `history_occurrences()`
-to yield bounded occurrence dictionaries: stable `id`, `video_id`, optional UTC
-`watched_at` or date-only `watch_date`, optional shared Google `activity_id`,
-`title`, `channel`, `duration`, HTTPS `url`/`thumbnail_url`, `label`, `action`,
-and an optional raw `played_label`. This is read-only projection, not import.
-The host validates each provider atomically and reports provider errors alongside
-remaining History data. Disabling a plugin removes its contribution.
-
-For video details, the optional `video_listen_occurrences_v1` hook
-`video_listen_occurrences(video_id)` supplies just that video's listens in
-the same occurrence format. The host validates each provider's entire response
-against the requested ID. It matches listens to native history using the same
-one-to-one rules as History and Search. Only unmatched watches contribute to
-watch time, count, progress and the watch sparkline, even when every watch
-matches a listen. Each provider supplies a separate `track_activity` summary
-through this projection. The shared card orders watch and listen rows by most
-recent activity, with undated counts last. This lookup never requests a
-provider's entire history or changes an existing video into a track.
-
-For track cards, hosts offering `library_watch_summaries_v1` expose
-`context.library_watch_summaries(listens)`. Pass listening occurrences for
-the requested page in the same format as History, up to 5,000 video IDs and
-250,000 occurrences. Core matches the supplied listens once and returns a
-map by video ID with the latest native watch, watch count and completion.
-IDs with no remaining watches are omitted. A track can pass its summary as
-`watch_activity` to `ui.playbackRowsHtml` or the shared detail card. Track
-details reuse the canonical video response when it contains a matching
-listen summary. The primary playback data and sparkline still represent
-listens. History continues to show individual occurrences.
-
-A request-local indexed SQLite table merges native and provider occurrences.
-Shared activity IDs take precedence; exact video/time overlaps match one-to-one.
-Matched rows retain native progress and metadata. Repeated plays at other times,
-or distinct unmatched events at the same instant, remain separate. Missing core
-metadata uses supplied identity without creating canonical video rows.
-
-History list, search, totals, channel filters, bootstrap counts and heatmap use
-this same merged universe. Within each local day, native live-history ordinals
-remain authoritative. Exact timestamps anchor additional listens into that
-sequence; date-only rows remain after their preceding anchor, with leading
-date-only rows before timed entries. Conflicting native timestamps use monotonic
-sorting anchors to preserve known watch order, without changing displayed or
-stored timestamps. Entries without a reliable day sort last, retain raw date-group
-labels, and do not enter daily heatmap counts. No midnight time is fabricated.
-
-Music contributes saved exact listens even while its standalone page uses the
-feed backup after cookie expiry; otherwise dated history would disappear on an
-authentication failure. With no saved exact listens, it contributes the feed as
-undated observations. Music page filters do not constrain the History page.

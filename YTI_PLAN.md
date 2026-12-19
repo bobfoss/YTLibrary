@@ -1,9 +1,9 @@
-# YTI Initial Implementation Plan
+# YT Insights design and metric rules
 
-Status: initial implementation completed locally, 2026-12-01. The independent
-`YT Insights` plugin supplies `/insights`; core supplies generic history
-snapshots, page lifecycle, and namespaced preferences. `TODO.md` remains the
-canonical unfinished-work list. This document records the agreed design.
+The initial implementation shipped locally on 2026-12-01. The independent
+YT Insights plugin supplies `/insights`. This document owns the metric definitions
+and acceptance examples. See the [host contract](design.md#choosing-a-plugin-extension)
+for shared mechanisms and [TODO.md](TODO.md) for unfinished work.
 
 ## Product Scope
 
@@ -166,19 +166,21 @@ batched channel-card decorations remain shared services. YTI adds consumption
 of history and a free-form page lifecycle alongside `history_occurrences_v1`,
 which supplies history to the host, and search-oriented collection pages.
 
-Two additive, feature-negotiated host capabilities have generic fake-plugin
-tests and no YTI-specific semantics in core:
+Use the existing feature-negotiated host services. Keep them domain-neutral
+and exercise them with generic provider fixtures in core:
 
-1. A bounded read-only occurrence snapshot service. Return stable occurrence
-   and canonical identities, time precision, progress and observation evidence,
+1. `library_history_snapshot_v1`: a bounded, read-only occurrence snapshot.
+   Return stable occurrence and canonical identities, time precision,
+   progress and observation evidence,
    effective duration with provenance, channel metadata, video type, and
    provider classification from shared History reconciliation. Include analysis
    time, completeness, provider errors, and a source revision/fingerprint.
    Export in bounded chunks from a consistent snapshot; close the SQLite read
    transaction before expensive plugin work. Enforce cancellation, a total-row
    limit, and an explicit incomplete result rather than silent truncation.
-2. Generic plugin pages within the existing shell: namespaced route declaration,
-   navigation placement, isolated mount/unmount lifecycle, shared preferences
+2. `browser_pages_v1` and `browser_page_paths_v1`: a plugin page in the
+   existing shell, with a validated path, navigation placement, isolated
+   mount/unmount lifecycle, shared preferences
    and request transport, and error/loading containment. Reuse collection
    registration/route validation where appropriate without forcing analytics
    into a search-results header or allowing host-DOM mutation.
@@ -195,24 +197,19 @@ per five minutes by default; its Refresh analysis button forces that local
 refresh without starting other queued work. Admin and Update use the common
 worker lifecycle for rebuilds. Do not poll YouTube independently.
 
-## Implementation Sequence and Acceptance
+## Regression and acceptance checks
 
-1. Implement and test the two generic host capabilities. Existing plugin
-   collections/cards and the ordinary History page must behave identically with
-   the new plugin absent, disabled, or failing.
-2. Create the independent Python package, cache schema/migrations, occurrence
-   reducer, period calculator, and local refresh worker. First deliver activity,
-   estimated time, coverage, and channel shares; then supporting channel metrics.
-3. Build the dedicated page and drill-down, followed by the small optional card
-   summary/popover using the established batched entity-card extension.
-4. Run required full checks in the affected repositories. Exercise a fresh cache
-   and supported cache migrations, then restart through `scripts/service.ps1`,
-   retaining queue intent and verifying live API readiness and service PID.
-5. Live browser QA covers timezone boundaries, rapid-input stale-response
-   rejection, URL/reload persistence, narrow layouts, keyboard/touch drill-down,
-   disabled/failing plugin behavior, and Music overlap. Commit each validated
-   coherent change; publishing, pushing, and GitHub repository creation are
-   outside this planning milestone.
+Follow the [development workflow](AGENTS.md#how-to-approach-a-change) in core
+and the plugin's own verification instructions in its repository.
+
+- Exercise the shared History projection with overlapping Music listens and
+  with an absent, disabled or failing provider. A missing Insights plugin must
+  not affect History, other collections or cards.
+- In the plugin, cover fresh cache creation, migrations, partial exports,
+  cancellation, invalidation and atomic publication. Compare totals across
+  the page, drill-downs and batched channel-card summaries.
+- For UI changes check timezone boundaries, rapid input, stale responses,
+  URL/reload persistence, narrow layouts and keyboard/touch drill-down.
 
 Required calculation fixtures include:
 
@@ -234,9 +231,8 @@ Required calculation fixtures include:
 - Period totals equal bucket totals plus explicitly undated time where applicable;
   channel contributions sum to the same total before display rounding.
 
-## Later Milestones
+## Deferred scope
 
-Collect channel upload inventories to support honest release coverage and
-missed-release lists. Evaluate richer progress observation histories or playback
-telemetry only after the initial estimates are useful. Consider AI analysis,
-OpenAI subscription sign-in, and discovery separately after the basics work.
+Evaluate the current metrics before considering upload inventories or richer
+playback telemetry. AI analysis, OpenAI subscription sign-in and discovery
+remain deferred. See [TODO.md](TODO.md) for the decision points.

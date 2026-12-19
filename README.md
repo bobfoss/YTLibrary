@@ -15,45 +15,42 @@ YT Library Manager is a local Python web app for browsing, enriching, and reconc
 
 ## Features
 
-- Browse current playlists, canonical videos, and retained unavailable videos.
+- Start in Search or narrow it to Videos, Playlists or Channels. A matching
+  video can show multiple reasons for a match on one card.
+- Browse playlist members, including unavailable entries retained as evidence.
 - See the last known playlist change on playlist cards without treating a
   routine scan as a change.
 - Add searchable notes and reusable tags to videos, clips, playlists, and channels.
   On video and track cards, click a note timestamp such as `12:36` or `1:02:03`
   to open YouTube at that point. Clip note timestamps count from the start of
   the clip when its source video and start time are known.
-- Search watch history with paginated results across titles, channels, IDs, and fetched metadata descriptions.
+- Browse History by occurrence, including repeat watches, with a daily heatmap
+  and filters independent of Search.
 - Import YouTube Takeout history zip files without extracting them first.
 - Collect exact YouTube watch and channel-subscription timestamps from Google My Activity directly into SQLite.
 - Collect subscription, owned-playlist creation, and playlist-item-added timestamps through the YouTube Data API.
 - Reconcile date-only live YouTube history observations with precise Takeout watch timestamps.
 - Cache video thumbnails and creator channel avatars locally.
 - Show YouTube's Auto-dubbed audio disclosure on video cards and details.
-- Capture YouTube `LIKE`, `DISLIKE`, and `INDIFFERENT` reaction state during metadata fetches and expose a derived Liked videos view.
+- Filter videos by YouTube reaction, including Likes, without maintaining a
+  second copy of the Liked videos playlist.
 - Monitor and control the persistent queue for playlist scans, metadata fetches, history verification, and unavailable-video recovery from the admin page.
 
-## Project Layout
+## Project layout
 
-- `yt_library_manager.py` is a compatibility CLI shim; keep using it for commands.
-- `yt_library/core.py` contains importers, parsers, metadata fetchers, and reconciliation logic.
-- `yt_library/database.py` contains SQLite connection, schema bootstrap, and migrations.
-- `yt_library/server.py` contains HTTP routing and local API endpoints.
-- `yt_library/workers.py` contains background worker orchestration.
-- `yt_library/queries.py` contains read models for the library and history views.
-- `yt_library/schema.sql` is the SQLite schema, loaded by `yt_library/schema.py`.
-- `yt_library/templates/` contains the browser and admin HTML plus their served JavaScript assets.
-- `tests/` contains focused `unittest` modules for helpers, schema, configuration, server routes, workers, templates, JavaScript behavior, and read models.
+Use `yt_library_manager.py` for commands. The browser loads navigation first,
+then requests paged results and details as needed. Optional plugins are
+installed separately and enabled explicitly. The library works without them.
 
-The browser loads a small navigation bootstrap, then requests playlists, videos, channels, details, search results, and history as separate server-paginated read models. It does not preload the complete video and channel catalog.
-- `requirements.txt` lists runtime dependencies; `requirements-dev.txt` adds development-only static analysis.
-- `yt_library.config.json` is the local runtime configuration file, generated on first setup or serve.
-- `DEVELOPMENT_STATE.md` is the maintained implementation-and-decision handoff
-  for starting a focused development chat without replaying older chat history.
-- Optional plugins are installed separately and activated explicitly through
-  the `plugins` object in `yt_library.config.json`; disabled or missing plugins
-  must not prevent the base service from starting.
-- `AGENTS.md` contains contributor guidance.
-- Runtime data such as `yt_library.sqlite3`, cookie files, Takeout zip exports, thumbnail folders, and logs should stay local and uncommitted.
+- [Setup](#setup) and [optional plugins](#optional-plugins): local operation.
+- [Contributor workflow](AGENTS.md): how to investigate, scope and verify a change.
+- [Design guide](design.md#design-principles): ownership, shared behavior,
+  [module map](design.md#system-shape) and plugin contracts.
+- [Development state](DEVELOPMENT_STATE.md): current implementation and caveats.
+- [TODO](TODO.md): outstanding work and deferred decisions.
+
+Keep the generated `yt_library.config.json`, database, cookies, credentials,
+Takeout exports, cached assets and logs local and uncommitted.
 
 ## Setup
 
@@ -160,8 +157,8 @@ read-only and never needs elevation:
 ```
 
 With no command, the app creates `yt_library.config.json` if needed, initializes
-or migrates `yt_library.sqlite3`, and serves the local UI. Defaults can be edited
-in the generated config file:
+or migrates `yt_library.sqlite3`, and serves the local UI. Selected defaults
+from the generated configuration:
 
 ```json
 {
@@ -184,6 +181,7 @@ in the generated config file:
   "playlist_card_layout": "grid",
   "history_card_layout": "compact",
   "channel_playlist_card_layout": "grid",
+  "channel_playlisted_video_card_layout": "grid",
   "channel_history_card_layout": "detailed",
   "sort_preferences": {},
   "search_filter_tree_expanded": [
@@ -191,7 +189,8 @@ in the generated config file:
     "kind:playlists",
     "kind:channels"
   ],
-  "update_daily": false,
+  "update_frequency": "off",
+  "update_hour_minute": 0,
   "update_time": "03:00",
   "use_proxy": false,
   "proxy": "",
@@ -237,11 +236,11 @@ If `display_timezone` is empty, the browser detects an IANA timezone on first
 load and saves it to the config file.
 `week_start` controls whether history heatmaps place Sunday or Monday in the
 top row.
-Card selectors save independent layouts for search, playlist detail, main
-history, channel playlists, and channel history immediately without changing
-the current URL.
-Sort selectors save independent preferences for unscoped search, each sidebar
-preset, and playlist-detail video lists in `sort_preferences`.
+Card selectors save independent layouts for Search, playlist detail, History,
+channel playlists, channel playlisted videos and channel history immediately
+without changing the current URL.
+Sort selectors save independent preferences for broad Search, scoped
+categories and playlist-detail video lists in `sort_preferences`.
 Playlist and channel groups with children have independent disclosure controls.
 Collapsed branches persist in `navigation_group_tree_collapsed`; newly imported
 groups remain expanded until the user collapses them.
@@ -250,10 +249,9 @@ history, rescans playlists that are new, failed, or have a reported-count
 mismatch, and enriches metadata that has never been fetched. Metadata requested
 for new History events also refreshes reaction state. The expensive Liked videos
 system-playlist scan is reserved for Initialize and the explicit **Scan all
-playlists** action. `update_daily` and `update_time` attach
-the daily schedule to that complete Update workflow; the configured time uses
-the display timezone. Existing `history_fetch_daily` and `history_fetch_time`
-settings are migrated when an older config is loaded.
+playlists** action. Set `update_frequency` to `off`, `hourly` (at
+`update_hour_minute`) or `daily` (at `update_time`) in the display timezone.
+Older daily schedule settings are migrated when the configuration is loaded.
 Set `use_proxy` to `true` and `proxy` to a URL such as
 `socks5h://127.0.0.1:1080` to route every outbound YouTube and Archivarix page,
 API, stream, thumbnail, and yt-dlp request through a SOCKS5 proxy. Use `socks5h`
@@ -278,10 +276,11 @@ The Admin worker queue exposes the two policies as stacked **Dispatch mode**
 radio choices, along with both in-flight caps. Changes are saved to the config
 file and update an active dispatcher and request pacer without restarting the
 service.
-When YouTube rejects an authenticated request, the worker stops its YouTube task
-group and records one cached, low-volume yt-dlp authentication probe in the debug
-log. Public-only yt-dlp clients are diagnostic only and are not used to complete
-authenticated metadata tasks that require private access or reaction state.
+YouTube authentication failures and bot challenges put the queue on hold.
+Correct the problem and use **Start queue** to resume; scheduled Updates do not
+release the hold. HTTP 429 stops the current run and retains interrupted work
+for retry. Public-only yt-dlp clients are diagnostic, not a substitute for
+authenticated metadata or reaction state.
 Legacy per-site dispatch and jitter settings are migrated automatically: the
 largest prior site delay becomes the global job delay, and the largest prior
 minimum and maximum become the shared throttle range.
@@ -389,7 +388,8 @@ not live Google verification. An expired access token with a refresh token shows
 **refresh on next use**; status polling never refreshes credentials or calls the
 API. The checkbox still requires **Save** to change collection behavior.
 
-Playlist cards show **Date added**, or **First seen** when only that is known.
+Grid and detailed playlist-member cards show **Date added**, or **First seen**
+when only that is known.
 First seen is recorded for new members after an established complete scan, not
 backfilled onto every existing member. Neither date is fabricated for baseline
 members. Member date sorts use the same displayed value, with unknowns last.
@@ -421,16 +421,18 @@ key or OAuth setup.
 
 ## Testing
 
-The test suite uses the Python standard library `unittest` runner, so there is no separate test dependency. Current coverage focuses on stable, local behavior: date/time normalization, reaction extraction, Takeout and My Activity watch-history parsing and reconciliation, fresh SQLite schema bootstrap, bootstrap/list/detail read models, and omni/history search filtering, deduplication, sorting, and paging. Tests must not use real cookies, network requests, or personal runtime databases.
+See [Testing guidelines](AGENTS.md#testing-guidelines) for the full commands.
+The Python `unittest` suite includes browser JavaScript checks using Node.js.
+Tests use local fixtures, never real cookies, network requests or personal data.
 
 ## Data Notes
 
 Takeout remains the historical seed for exact watch times until a My Activity
 continuation backfill reaches the end. My Activity is the prospective exact-time
 source. Live YouTube history is useful for recent observations and ordering, but
-it may only provide date-level data. Reconciled history rows use compact
-`source_type`, `match_type`, and `time_quality` values so fetch time is not
-mistaken for watch time.
+it may only provide date-level data. Stored `time_precision` distinguishes
+exact times from dates. History exposes `time_quality` without treating fetch
+time as watch time. Watch progress belongs to an occurrence, not the video.
 
 Recent history fetches use 200-entry batches and stop after two consecutive complete days have the same per-video occurrence counts as the prior YouTube observation. Full history verification retains 1,000-entry batches and scans to the end. A live watch occurrence is reused by video ID, local watch date, and occurrence number within that video/day group; `youtube_ordinal` records current display order and is not event identity.
 
@@ -438,8 +440,7 @@ The database stores canonical video metadata once in `videos`; playlist membersh
 
 ## Optional plugins
 
-The known plugin source repositories are listed in
-[`plugins/catalog.json`](plugins/catalog.json):
+The [release catalog](plugins/catalog.json) covers these plugins:
 [YT Comments](https://github.com/bobfoss/YT-comments),
 [YT Live Chat](https://github.com/bobfoss/YT-live-chat),
 [YT PocketTube](https://github.com/bobfoss/YT-pockettube),
@@ -548,81 +549,30 @@ Configured plugin order is preserved when browser assets are loaded and when
 multiple plugins contribute decorators to the same card slot. Native YT Library
 decorators remain ahead of that ordered plugin contribution slot.
 
-Plugin API version 2 adds optional worker processes without giving plugins
-direct access to the YT Library database. A plugin declares validated process
-metadata, plans bounded tasks from a read-only library-video projection, and
-runs one task at a time through the common persistent queue. YT Library owns
-the operational run rows and logs, applies global YouTube or Archivarix
-capacity limits, retains interrupted queue items, and exposes generic Basic or
-Advanced Admin buttons. Plugins may opt into the `library_initialize`,
-`library_update`, and `video_scan` lifecycle hooks; no hook runs unless the
-plugin declares it. `video_scan` is emitted only for an individual video target
-accepted by Admin and forwards that exact ID as the `video_id` process
-parameter. Hook planners also receive the lifecycle name as `hook`.
-Hook planning failures are isolated per process, roll back any partial tasks,
-and are written to the common plugin log without cancelling the host action.
-Admin actions use
-`POST /api/admin/plugins/{plugin_id}/processes/{worker_id}/enqueue`, and plugin
-logs appear in the common log view under a `plugin:{plugin_id}` source.
-Process-specific query parameters are forwarded to the plugin planner;
-repeated parameter names remain ordered value lists.
-Processes may also declare validated `adminActions`. An action can remain in
-its plugin workstream or use the generic `videos` placement, and can describe
-required text inputs whose values are sent as process query parameters. YTL
-renders and submits these controls without knowing their plugin semantics.
-Browser plugins receive a generic `host.ui.searchHighlight` helper. Its
-`textHtml` method safely highlights a literal query in plain text, while
-`excerptHtml` centers a word-bounded excerpt on the first literal match and
-`snippetHtml` escapes a server-generated snippet while admitting only its
-exact `<mark>` delimiters. Highlight styling and HTML safety therefore remain
-owned by YT Library rather than individual plugins.
+### Developing a plugin
+
+Start with [choosing a plugin extension](design.md#choosing-a-plugin-extension).
+Use the host's [browser services](design.md#browser-assets-and-browser-api-version-2),
+[worker queue](design.md#host-owned-worker-queue) and
+[lifecycle hooks](design.md#lifecycle-hooks). The contract explains which
+actions trigger each hook, what the host supplies and how failures are isolated.
 
 ### Plugin filter integration
 
-Standalone browser result providers can declare `search.defaultEnabled: true`
-to start with their top-level checkbox checked. Search URLs preserve explicit
-on/off choices. On global Search, unchecked providers also exclude canonical
-videos classified exclusively to that history provider, using the same history
-matching as card labels. Exclusions apply before counts and pagination through
-the generic `exclude_history_plugin` search parameter; scoped native views keep
-their independent filters.
+Declare options through `search.filters`; reuse the native tree, controls,
+state, URL and preferences. Providers apply the supplied `filters` and report
+stable counts for the full eligible set. For current video facts, request
+`library_video_lookup_v1` and `library_video_filter_metadata_v1` and call
+`context.library_videos(explicit_video_ids)`. Use the returned categories;
+do not copy predicates, UI handlers or the library database.
 
-Plugins must extend YT Library's filter model through the host contract rather
-than reimplementing core classification, filter UI, state, counts, or query
-composition. The detailed contract is documented in
-[Plugin Architecture And Developer Contract](design.md#plugin-architecture-and-developer-contract);
-the important integration rules are:
+See [Search, facets, cards, and virtual videos](design.md#search-facets-cards-and-virtual-videos)
+for required declarations, Python integration and count semantics. If a
+capability is missing, extend the shared contract with generic tests.
 
-- For filters based on current canonical video state, require
-  `library_video_lookup_v1` and `library_video_filter_metadata_v1`, then call
-  `context.library_videos(explicit_video_ids)`. Use the returned
-  `availability_category`, `reaction`, and `playlist_member` values directly.
-  Do not reproduce availability predicates from `availability` and
-  `is_playable`, open or attach the YTL database, or keep a second canonical
-  snapshot in the plugin.
-- Declare browser options through `search.filters` with `key`, `label`, a
-  unique `hashParam`, a namespaced `disabledPreferenceKey`, and optional
-  `group`. The host renders those declarations with the same facet tree and
-  child controls as native filters and owns tri-state groups, expansion state,
-  zero-count hiding, URL round-tripping, saved preferences, and refresh state.
-  Plugins must not build parallel filter markup or event/state handlers. The
-  underlying renderer functions are host implementation details, not a browser
-  plugin API.
-- Collection and standalone Search providers receive the selected `filters`
-  snapshot in `collection.fetch` or `search.fetch` and may return stable
-  `filterCounts` keyed by option key. Counts describe the provider's complete
-  result universe and must not change merely because an option is toggled.
-- Python search integrations declare `search_filter_keys`. The host validates
-  and forwards the boolean `filters` mapping to `filter_videos`,
-  `search_result_descriptors`, and `hydrate_search_results`. A plugin returns
-  its presence and match IDs; YTL composes them with native filters, stable
-  facet counts, sorting, and pagination.
+### Local activation examples
 
-If the existing contract cannot express a needed filter, add a domain-neutral,
-feature-negotiated host capability with generic contract tests instead of
-forking core behavior inside one plugin.
-
-The first plugin is the sibling YT Subtitles project. A local activation uses:
+For YT Subtitles:
 
 ```json
 {
