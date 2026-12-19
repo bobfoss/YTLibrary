@@ -100,19 +100,18 @@ test('empty entity notes collapse behind a shared add-notes control', () => {
   assert.match(htmlSource, /\.entity-annotation-note-field\[hidden\] \{ display: none; \}/);
 });
 
-test('shared card annotations render tags with and without notes', () => {
+function annotationHelpers() {
   const indexSource = source('index.js');
-  const context = {
-    escapeHtml(value) {
-      return String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;');
-    },
-  };
-  vm.runInNewContext(
-    `${namedFunctionSource(indexSource, 'noteIconHtml')}\n`
-      + `${namedFunctionSource(indexSource, 'annotationCardOptions')}`,
-    context,
-  );
+  const {escapeHtml, searchHighlight} = videoCardHelpers();
+  const context = vm.createContext({escapeHtml, searchHighlight});
+  for (const name of ['noteIconHtml', 'youtubeWatchUrl', 'noteTextHtml', 'annotationCardOptions']) {
+    vm.runInContext(namedFunctionSource(indexSource, name), context);
+  }
+  return context;
+}
 
+test('shared card annotations render tags with and without notes', () => {
+  const context = annotationHelpers();
   const tagsOnly = context.annotationCardOptions({ tags: ['Favorite', 'Deep < Dive'] });
   const withNote = context.annotationCardOptions({ note: 'Remember this', tags: ['Reference'] });
 
@@ -122,6 +121,62 @@ test('shared card annotations render tags with and without notes', () => {
   assert.match(withNote.annotationMetaHtml, />Notes</);
   assert.match(withNote.annotationMetaHtml, /#Reference/);
   assert.match(withNote.annotationNoteHtml, /Remember this/);
+});
+
+test('playable note timestamps open the bare video at the requested offset', () => {
+  const {annotationCardOptions} = annotationHelpers();
+  const note = '0:00 intro <script>\n[12:36] & 1:02:03 to 65:17';
+  for (const entity of [{playlist_id: 'list'}, {provider_label: 'Music'}]) {
+    const {annotationNoteHtml: html} = annotationCardOptions({...entity, video_id: 'abcdefghijk', note});
+    const links = [...html.matchAll(/<a class="note-timestamp" href="([^"]+)" target="_blank" rel="noreferrer">([^<]*)<\/a>/g)];
+    assert.deepEqual(links.map(link => link[2]), ['0:00', '12:36', '1:02:03', '65:17']);
+    assert.deepEqual(links.map(link => link[1]), [0, 756, 3723, 3917].map(seconds =>
+      `https://www.youtube.com/watch?v=abcdefghijk&amp;t=${seconds}s`));
+    assert.ok(html.includes('intro &lt;script&gt;\n['));
+    assert.ok(html.includes('] &amp; '));
+  }
+});
+
+test('clip notes seek from the clip start and unrelated numbers and non-playable notes stay plain', () => {
+  const {annotationCardOptions} = annotationHelpers();
+  const clip = {clip_id: 'clip', source_video_id: 'abcdefghijk', start_ms: 381493, note: '0:05'};
+  assert.match(annotationCardOptions(clip).annotationNoteHtml, /watch\?v=abcdefghijk&amp;t=386s"/);
+  for (const entity of [{...clip, start_ms: null}, {...clip, source_video_id: ''},
+    {channel_id: 'creator'}, {playlist_id: 'list'}, {video_id: ''}]) {
+    assert.equal(annotationCardOptions({...entity, note: '0:05'}).annotationNoteHtml,
+      '<div class="entity-note-text">0:05</div>');
+  }
+  const note = '1:60 1:77:25 3:20 PM 12:00am 12:345 1:23:45:00 a1:22 0:33x';
+  assert.doesNotMatch(annotationCardOptions({video_id: 'abcdefghijk', note}).annotationNoteHtml, /<a /);
+});
+
+test('search hits can start or end inside a note timestamp without breaking the link or escaping', () => {
+  const context = annotationHelpers();
+  const segments = [{text: '<i> '}, {text: '12', match: true}, {text: ':36 and '},
+    {text: '0:05 & 0:', match: true}, {text: '10'}];
+  const text = segments.map(part => part.text).join('');
+  const video = {video_id: 'abcdefghijk', searchHits: [{field: 'notes', segments}]};
+  const note = {textContent: text + '\n1:23 outro'};
+  const slot = {classList: {add() {}}};
+  const card = {querySelector: selector => ({
+    '[data-card-search-matches]': slot, '.entity-note-text': note,
+  })[selector]};
+  Object.assign(context, {
+    nativeHitFields: {notes: ['Notes', '']}, videoMatchRenderers: new WeakMap(),
+    renderSearchMatchGroups: (node, groups) => { node.groups = groups; },
+  });
+  vm.runInContext(namedFunctionSource(source('index.js'), 'applyCardSearchHits'), context);
+  context.applyCardSearchHits(card, video, 'compact');
+  const html = slot.groups[0].rows[0].html;
+  assert.equal(html.replace(/<[^>]+>/g, ''), '&lt;i&gt; 12:36 and 0:05 &amp; 0:10');
+  assert.equal(html.match(/<a /g).length, 3);
+  assert.ok(html.includes('><mark class="search-highlight">12</mark>:36</a>'));
+  assert.ok(html.includes('><mark class="search-highlight">0:05</mark></a>'));
+  assert.ok(html.includes('><mark class="search-highlight">0:</mark>10</a>'));
+  context.applyCardSearchHits(card, video, 'detailed', [], {inlineLongFields: true});
+  assert.equal(slot.groups.length, 0);
+  assert.ok(note.innerHTML.startsWith(html + '\n'));
+  assert.ok(note.innerHTML.includes('&amp;t=83s"'));
 });
 
 test('unsaved entity notes guard browser and in-app navigation', () => {
@@ -840,7 +895,7 @@ test('the same card slot and exact detail links serve any playable match provide
     helpers.searchHighlight.apply(detail, hits.test_provider[0]);
     assert.equal(detail.innerHTML, rendered);
     const standalone = context.searchVideoCardFor({}, {});
-    context.applyCardSearchHits(standalone, [hits.test_provider[0]], 'grid');
+    context.applyCardSearchHits(standalone, {searchHits: [hits.test_provider[0]]}, 'grid');
     assert.equal(standalone.searchMatches.children[0].children[1].innerHTML, rendered);
   }
 });

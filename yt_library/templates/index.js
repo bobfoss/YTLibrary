@@ -4986,6 +4986,46 @@ function autoDubbedDecoratorHtml(video) {
   `;
 }
 
+function noteTextHtml(entity, text, hit) {
+  const clip = Boolean(entity.clip_id);
+  const startMs = clip ? entity.start_ms : 0;
+  const url = youtubeWatchUrl(clip ? {video_id: entity.source_video_id} : entity, false);
+  if (!url || !Number.isFinite(startMs) || startMs < 0 || !text?.includes(':')) {
+    return hit ? searchHighlight.hitHtml(hit) : escapeHtml(text);
+  }
+
+  // A search highlight can start or end inside a timestamp. Keep the whole time in one link.
+  let segmentIndex = 0;
+  let segmentStart = 0;
+  function renderRange(from, to) {
+    if (!hit?.segments) return escapeHtml(text.slice(from, to));
+    const segments = [];
+    while (from < to && segmentIndex < hit.segments.length) {
+      const part = hit.segments[segmentIndex];
+      const end = segmentStart + part.text.length;
+      segments.push({text: text.slice(from, Math.min(end, to)), match: part.match});
+      if (end > to) break;
+      segmentStart = end;
+      from = end;
+      segmentIndex++;
+    }
+    return searchHighlight.hitHtml({segments});
+  }
+
+  const times = /(?<![\w:])\d{1,3}:(?:[0-5]\d:)?[0-5]\d(?!\w|:\d|\.\d|[ \t]*(?:am|pm)\b)/gi;
+  let html = '';
+  let cursor = 0;
+  for (const match of text.matchAll(times)) {
+    const time = match[0];
+    const offset = time.split(':').reduce((seconds, part) => seconds * 60 + Number(part), 0);
+    const seconds = Math.floor(startMs / 1000) + offset;
+    html += renderRange(cursor, match.index);
+    cursor = match.index + time.length;
+    html += `<a class="note-timestamp" href="${escapeHtml(url)}&amp;t=${seconds}s" target="_blank" rel="noreferrer">${renderRange(match.index, cursor)}</a>`;
+  }
+  return html + renderRange(cursor, text.length);
+}
+
 function annotationCardOptions(entity) {
   const note = String(entity?.note || '').trim();
   const tags = Array.isArray(entity?.tags)
@@ -5000,7 +5040,7 @@ function annotationCardOptions(entity) {
       </div>
     `,
     annotationNoteHtml: note
-      ? `<div class="entity-note-text">${escapeHtml(note)}</div>`
+      ? `<div class="entity-note-text">${noteTextHtml(entity, note)}</div>`
       : '',
   };
 }
@@ -6455,7 +6495,7 @@ function videoDetailCardFor(video, options = {}) {
     description: video.metadata_description,
     emptyDescriptionHtml: options.externalUrl ? '' : '<div class="empty">No description captured for this video.</div>',
   });
-  return applyCardSearchHits(article, video.searchHits, 'detailed', [], {inlineLongFields: true});
+  return applyCardSearchHits(article, video, 'detailed', [], {inlineLongFields: true});
 }
 
 function channelDetailCardFor(channel) {
@@ -7503,7 +7543,7 @@ async function renderCurrentView() {
       const card = query && result.item.channelMatches
         ? groupedVideoCard({...result, channelMatches: result.item.channelMatches}, query,
           payload.searchFields || [...activeSearchFields()], layout, options)
-        : applyCardSearchHits(playlistVideoCardFor(result.item, options), result.item.searchHits, layout);
+        : applyCardSearchHits(playlistVideoCardFor(result.item, options), result.item, layout);
       return SearchResultPresentations.apply(card, resultPresentations.get(result));
     });
     const decoration = decorateEntityCardBatch(
@@ -7905,7 +7945,7 @@ function historyRowCardFor(video, { layout = 'detailed' } = {}) {
   article.classList.toggle('history-row', layout !== 'grid');
   const watchDate = historyRowDateKey(video);
   if (watchDate) article.dataset.watchDate = watchDate;
-  return applyCardSearchHits(article, video.searchHits, layout);
+  return applyCardSearchHits(article, video, layout);
 }
 
 const videoMatchRenderers = new WeakMap();
@@ -7919,12 +7959,16 @@ const nativeHitFields = {
   tags: ['Tags', '.annotation-tag'],
 };
 
-function applyCardSearchHits(card, hits, layout, pluginGroups = [], {inlineLongFields = false} = {}) {
+function applyCardSearchHits(card, entity, layout, pluginGroups = [], {inlineLongFields = false, hits = entity.searchHits} = {}) {
   if (!hits?.length && !pluginGroups.length) return card;
   const slot = card.querySelector('[data-card-search-matches]');
   if (!slot) return card;
   slot.classList.add('video-match-lines');
   const inlineFields = new Set();
+  function fieldHtml(field, text, hit) {
+    if (field === 'notes') return noteTextHtml(entity, text, hit);
+    return hit ? searchHighlight.hitHtml(hit) : escapeHtml(text);
+  }
   if (inlineLongFields) {
     for (const [field, selector] of [['descriptions', '.description'], ['notes', '.entity-note-text']]) {
       const node = card.querySelector(selector);
@@ -7934,8 +7978,7 @@ function applyCardSearchHits(card, hits, layout, pluginGroups = [], {inlineLongF
       if (!marked.size) continue;
       const original = node.textContent.split(/\r?\n/);
       if (!original.some(line => marked.has(line))) continue;
-      node.innerHTML = original.map(line => marked.has(line)
-        ? searchHighlight.hitHtml(marked.get(line)) : escapeHtml(line)).join('\n');
+      node.innerHTML = original.map(line => fieldHtml(field, line, marked.get(line))).join('\n');
       inlineFields.add(field);
     }
   }
@@ -7956,7 +7999,7 @@ function applyCardSearchHits(card, hits, layout, pluginGroups = [], {inlineLongF
       }
       if (inline) continue;
       if (!groups.has(hit.field)) groups.set(hit.field, {key: hit.field, label: hit.label || label, rows: []});
-      groups.get(hit.field).rows.push({html: searchHighlight.hitHtml(hit)});
+      groups.get(hit.field).rows.push({html: fieldHtml(hit.field, source, hit)});
     }
     renderSearchMatchGroups(slot, [...groups.values(), ...pluginGroups], mode);
   }
@@ -8046,7 +8089,7 @@ function groupedVideoCard(result, query, fields, layout, options = {}) {
     description: hits?.some(hit => hit.field === 'descriptions') ? '' : undefined,
     hideNotePreview: hits?.some(hit => hit.field === 'notes'),
   });
-  return applyCardSearchHits(card, hits, layout, groups);
+  return applyCardSearchHits(card, video, layout, groups, {hits});
 }
 
 function searchResultCardFor(result, options = {}) {
@@ -8079,13 +8122,13 @@ function searchResultCardFor(result, options = {}) {
         thumbnailHref: localVideoHref(video.video_id), thumbnailPlaceholder: true,
       });
       if (plugin.search.cardClass) card.classList.add(plugin.search.cardClass);
-      return applyCardSearchHits(card, result.item.searchHits, options.layout);
+      return applyCardSearchHits(card, result.item, options.layout);
     }
     const card = plugin?.search?.renderResult?.(
       result.item,
       browserPluginHost(result.pluginId),
     );
-    if (card instanceof HTMLElement) return applyCardSearchHits(card, result.item.searchHits, options.layout);
+    if (card instanceof HTMLElement) return applyCardSearchHits(card, result.item, options.layout);
   }
   let card;
   if (result.kind === 'playlist') {
@@ -8100,7 +8143,7 @@ function searchResultCardFor(result, options = {}) {
   if (!card) {
     card = searchVideoCardFor(result.item);
   }
-  return SearchResultPresentations.apply(applyCardSearchHits(card, result.item.searchHits, options.layout), options.presentation);
+  return SearchResultPresentations.apply(applyCardSearchHits(card, result.item, options.layout), options.presentation);
 }
 
 function channelCardFor(channel, options = {}) {

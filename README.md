@@ -19,6 +19,9 @@ YT Library Manager is a local Python web app for browsing, enriching, and reconc
 - See the last known playlist change on playlist cards without treating a
   routine scan as a change.
 - Add searchable notes and reusable tags to videos, clips, playlists, and channels.
+  On video and track cards, click a note timestamp such as `12:36` or `1:02:03`
+  to open YouTube at that point. Clip note timestamps count from the start of
+  the clip when its source video and start time are known.
 - Search watch history with paginated results across titles, channels, IDs, and fetched metadata descriptions.
 - Import YouTube Takeout history zip files without extracting them first.
 - Collect exact YouTube watch and channel-subscription timestamps from Google My Activity directly into SQLite.
