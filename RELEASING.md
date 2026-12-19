@@ -11,13 +11,12 @@ plugin's declared dependencies and Node 24. The scripts execute project code.
 
 Use the release checkout's Python. The examples assume PowerShell in YTL with
 Comments in a sibling directory. Use a new output directory per run. Keep
-reports and builds outside tracked source. The initial 1.1.0 baseline is
-`f45d6b4820c131c385fd555e5a71625537cb1fd3`. It lacks a tag. If backfilling
-that tag, verify the historical commit and keep it separate from a new release.
+reports and builds outside tracked source. Use the last published tag for
+each project. The examples below reproduce the 1.2.0 preparation from 1.1.0.
 
 ```powershell
 $py = '.\.venv\Scripts\python.exe'
-$previous = 'f45d6b4820c131c385fd555e5a71625537cb1fd3'
+$previous = 'v1.1.0'
 & $py scripts/release.py notes --since $previous
 & $py scripts/release.py notes --root '../YT Comments' --since v0.1.0
 ```

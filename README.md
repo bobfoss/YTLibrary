@@ -445,14 +445,18 @@ The [release catalog](plugins/catalog.json) covers these plugins:
 [YT Comments](https://github.com/bobfoss/YT-comments),
 [YT Live Chat](https://github.com/bobfoss/YT-live-chat),
 [YT PocketTube](https://github.com/bobfoss/YT-pockettube),
-[YT Subtitles](https://github.com/bobfoss/YT-subtitles), and
-[YTLLM](https://github.com/bobfoss/YT-llm).
-YTL and these five plugins use `GPL-3.0-or-later`. Their versioned GitHub releases
+[YT Subtitles](https://github.com/bobfoss/YT-subtitles),
+[YTLLM](https://github.com/bobfoss/YT-llm),
+[YT Music](https://github.com/bobfoss/YT-music), and
+[YT Insights](https://github.com/bobfoss/YT-insights).
+YTL and its catalogued plugins use `GPL-3.0-or-later`. The plugin releases
 provide verified wheels and source tarballs. On Windows, open **Admin → Advanced
 → Plugins → Install and manage plugins**. Choose **Install**, then **Enable**
 when ready. Update, Disable, and Remove code are available for installed plugins.
 PowerShell 7 and YTL's project `.venv` are required; install `requirements.txt`
 after pulling changes. Other platforms retain manual pip installation.
+If you installed YTL from the 1.2.0 tag, choose **Refresh catalog** to
+see the new packages. Admin selects the newest compatible version for your host.
 
 The controller downloads and checks packages while YTL remains online, pauses
 workers, restarts into offline maintenance before any plugin is imported, checks
@@ -487,8 +491,7 @@ See [the architecture](design.md#plugin-distribution-and-management).
 
 For maintainer CI, release rehearsals, tags and catalog review, see
 [Releasing YT Library and plugins](RELEASING.md). The Admin catalog is
-independent of GitHub repository visibility. [Music](https://github.com/bobfoss/YT-music)
-and [Insights](https://github.com/bobfoss/YT-insights) also have public source.
+independent of GitHub repository visibility.
 
 Maintainer tools run from the YTL repository and require `requirements-dev.txt`.
 They do not stop the service, change plugin activation, or replace installed

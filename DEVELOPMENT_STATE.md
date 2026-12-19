@@ -74,7 +74,7 @@ These are examples of domain choices in separate packages, not branches for
 core to implement. Availability depends on the installed package and settings.
 
 - The [catalog](plugins/catalog.json) covers Comments, Live Chat, PocketTube,
-  Subtitles and YTLLM. Windows Advanced Admin protects editable installs and
+  Subtitles, YTLLM, Music and Insights. Windows Advanced Admin protects editable installs and
   retains data on code removal. Package rollback does not undo database
   migrations. See [package management](design.md#plugin-distribution-and-management).
 - Comments follows the signed-in user's participation, not all comments.
@@ -94,8 +94,7 @@ core to implement. Availability depends on the installed package and settings.
 - Insights uses `/insights` with the stable internal ID `data_mining`. It
   consumes the shared History snapshot, computes estimates in its own cache
   and preserves the last complete analysis on failure. See the
-  [metric rules](YTI_PLAN.md#metric-rules). Music and Insights have public
-  repositories and await initial catalog approval.
+  [metric rules](YTI_PLAN.md#metric-rules). The plugin ID remains `data_mining`.
 - [Release automation](RELEASING.md) lives in YTL. Plugin callers pin the
   shared workflow and its Python tools to the same commit. Rehearse locally,
   review GitHub drafts separately, and verify published assets before changing

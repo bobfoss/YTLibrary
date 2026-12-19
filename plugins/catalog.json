@@ -39,6 +39,39 @@
             "sha256": "63e7e88f2dff6531ff36ba5e75dc46da046b42e418f7b61879011c1fa9ea7ecc",
             "url": "https://github.com/bobfoss/yt-comments/releases/download/v0.1.0/yt_comments-0.1.0.tar.gz"
           }
+        },
+        {
+          "version": "0.2.0",
+          "license": "GPL-3.0-or-later",
+          "requires_python": ">=3.11",
+          "dependencies": [],
+          "plugin_api_version": 2,
+          "browser_api_version": 2,
+          "required_host_features": [
+            "browser_collections_v1",
+            "my_activity_session_v1",
+            "search_hit_segments_v1",
+            "unified_search_cards_v1",
+            "video_discovery_v1",
+            "video_facet_result_cards_v1",
+            "worker_followup_v1",
+            "youtube_next_session_v1"
+          ],
+          "tag": "v0.2.0",
+          "commit": "2a74b97a32c28f0f39dcb6358485f6bdc1943a5f",
+          "release_url": "https://github.com/bobfoss/yt-comments/releases/tag/v0.2.0",
+          "wheel": {
+            "filename": "yt_comments-0.2.0-py3-none-any.whl",
+            "size": 36700,
+            "sha256": "5a0c3719d700b216d159ba8970cd3d80fca710281af9553cfd5ec4a07715c14c",
+            "url": "https://github.com/bobfoss/yt-comments/releases/download/v0.2.0/yt_comments-0.2.0-py3-none-any.whl"
+          },
+          "source": {
+            "filename": "yt_comments-0.2.0.tar.gz",
+            "size": 44153,
+            "sha256": "2037780853180742257266224922074d6df9ecce0c789689cd3267be17b279fb",
+            "url": "https://github.com/bobfoss/yt-comments/releases/download/v0.2.0/yt_comments-0.2.0.tar.gz"
+          }
         }
       ]
     },
@@ -74,6 +107,41 @@
             "size": 41982,
             "sha256": "c9ad8d8b5f1c3b9cccc9229a1d657adab35c2760c254ac73430ca30b17da9edc",
             "url": "https://github.com/bobfoss/yt-live-chat/releases/download/v0.5.1/yt_live_chat-0.5.1.tar.gz"
+          }
+        },
+        {
+          "version": "0.6.0",
+          "license": "GPL-3.0-or-later",
+          "requires_python": ">=3.11",
+          "dependencies": [
+            "emoji<3,>=2.16.0"
+          ],
+          "plugin_api_version": 2,
+          "browser_api_version": 2,
+          "required_host_features": [
+            "browser_collections_v1",
+            "library_video_lookup_v1",
+            "partial_video_search_v1",
+            "playable_search_matches_v1",
+            "plugin_search_filters_v1",
+            "unified_search_cards_v1",
+            "youtube_account_identity_v1",
+            "youtube_ytdlp_v1"
+          ],
+          "tag": "v0.6.0",
+          "commit": "fc28599f5e2b51c73e3b23f10fc3cf738adadef3",
+          "release_url": "https://github.com/bobfoss/yt-live-chat/releases/tag/v0.6.0",
+          "wheel": {
+            "filename": "yt_live_chat-0.6.0-py3-none-any.whl",
+            "size": 51418,
+            "sha256": "8e94b9743d6275aa6125932ce022d3020ae3b19a45a4db5e8f7eb81e42546c84",
+            "url": "https://github.com/bobfoss/yt-live-chat/releases/download/v0.6.0/yt_live_chat-0.6.0-py3-none-any.whl"
+          },
+          "source": {
+            "filename": "yt_live_chat-0.6.0.tar.gz",
+            "size": 65710,
+            "sha256": "a54d4db10fa3d629bda78805ebea51b367728dbd3d278dac44d9f42cb45f8fba",
+            "url": "https://github.com/bobfoss/yt-live-chat/releases/download/v0.6.0/yt_live_chat-0.6.0.tar.gz"
           }
         }
       ]
@@ -145,6 +213,36 @@
             "sha256": "9cc99ef1538117f6c5533de0051d891d9be56908eec0d26c00ebfd6124d86e0e",
             "url": "https://github.com/bobfoss/yt-subtitles/releases/download/v0.13.3/yt_subtitles-0.13.3.tar.gz"
           }
+        },
+        {
+          "version": "0.14.0",
+          "license": "GPL-3.0-or-later",
+          "requires_python": ">=3.12",
+          "dependencies": [
+            "yt-dlp[curl-cffi,default]>=2026.7.4"
+          ],
+          "plugin_api_version": 2,
+          "browser_api_version": 2,
+          "required_host_features": [
+            "admin_select_settings_v1",
+            "library_video_lookup_v1",
+            "worker_outcome_scopes_v1"
+          ],
+          "tag": "v0.14.0",
+          "commit": "0e7e222dae52b34f5a4c8ebab43784f628db1955",
+          "release_url": "https://github.com/bobfoss/yt-subtitles/releases/tag/v0.14.0",
+          "wheel": {
+            "filename": "yt_subtitles-0.14.0-py3-none-any.whl",
+            "size": 68360,
+            "sha256": "c71f7f5a1cd963a9eaebcee6838db77d8598ce57f3f38428414a0565eac308f7",
+            "url": "https://github.com/bobfoss/yt-subtitles/releases/download/v0.14.0/yt_subtitles-0.14.0-py3-none-any.whl"
+          },
+          "source": {
+            "filename": "yt_subtitles-0.14.0.tar.gz",
+            "size": 83464,
+            "sha256": "b84e2ac17e3370713ecb9d1afb25b584a97839b5fdf20433f354b0bbc6be14bc",
+            "url": "https://github.com/bobfoss/yt-subtitles/releases/download/v0.14.0/yt_subtitles-0.14.0.tar.gz"
+          }
         }
       ]
     },
@@ -180,6 +278,94 @@
             "size": 35282,
             "sha256": "9cdad194671119317ca72a023eff5046d36220796a440cce4519c39603532955",
             "url": "https://github.com/bobfoss/yt-llm/releases/download/v0.2.2/yt_llm-0.2.2.tar.gz"
+          }
+        }
+      ]
+    },
+    {
+      "id": "music",
+      "name": "YT Music",
+      "description": "Optional YouTube Music listening history plugin for YT Library",
+      "distribution": "yt-music",
+      "repository_url": "https://github.com/bobfoss/YT-music",
+      "releases": [
+        {
+          "version": "0.1.0",
+          "license": "GPL-3.0-or-later",
+          "requires_python": ">=3.11",
+          "dependencies": [],
+          "plugin_api_version": 2,
+          "browser_api_version": 2,
+          "required_host_features": [
+            "browser_collection_filter_groups_v1",
+            "browser_collection_headers_v1",
+            "browser_collection_item_details_v1",
+            "browser_collection_sections_v1",
+            "browser_collections_v1",
+            "browser_result_filter_groups_v1",
+            "browser_video_card_artwork_v1",
+            "history_occurrences_v1",
+            "library_video_filter_metadata_v1",
+            "library_video_lookup_v1",
+            "my_activity_session_v1",
+            "my_activity_watch_pages_v1",
+            "plugin_search_filters_v1",
+            "search_hit_segments_v1",
+            "standalone_search_cards_v1",
+            "youtube_browse_session_v1"
+          ],
+          "tag": "v0.1.0",
+          "commit": "7044724b6ae1e56dcfe935e98499ff5a01b21d2b",
+          "release_url": "https://github.com/bobfoss/YT-music/releases/tag/v0.1.0",
+          "wheel": {
+            "filename": "yt_music-0.1.0-py3-none-any.whl",
+            "size": 32640,
+            "sha256": "1390ca210ad3832311bc21ac678c6766ce582b86b16722d51ae5221a3cb580a4",
+            "url": "https://github.com/bobfoss/YT-music/releases/download/v0.1.0/yt_music-0.1.0-py3-none-any.whl"
+          },
+          "source": {
+            "filename": "yt_music-0.1.0.tar.gz",
+            "size": 37695,
+            "sha256": "588f20bd101bbbbef2c0713b86495469e9c6bd195b41cdaefa7a2190e8d6059b",
+            "url": "https://github.com/bobfoss/YT-music/releases/download/v0.1.0/yt_music-0.1.0.tar.gz"
+          }
+        }
+      ]
+    },
+    {
+      "id": "data_mining",
+      "name": "YT Insights",
+      "description": "YT Insights (YTI): personal watch-history insights for YT Library",
+      "distribution": "yt-data-mining",
+      "repository_url": "https://github.com/bobfoss/YT-insights",
+      "releases": [
+        {
+          "version": "0.1.1",
+          "license": "GPL-3.0-or-later",
+          "requires_python": ">=3.11",
+          "dependencies": [],
+          "plugin_api_version": 2,
+          "browser_api_version": 2,
+          "required_host_features": [
+            "browser_page_paths_v1",
+            "browser_pages_v1",
+            "library_history_snapshot_v1",
+            "plugin_json_mutations_v1"
+          ],
+          "tag": "v0.1.1",
+          "commit": "230cd5cba11509ae76e3c86071b32113b043cb26",
+          "release_url": "https://github.com/bobfoss/YT-insights/releases/tag/v0.1.1",
+          "wheel": {
+            "filename": "yt_data_mining-0.1.1-py3-none-any.whl",
+            "size": 32743,
+            "sha256": "76ac6e7870fd5127191e39fb6471e528bb353c0f1109f2e3295c36379fadaa70",
+            "url": "https://github.com/bobfoss/YT-insights/releases/download/v0.1.1/yt_data_mining-0.1.1-py3-none-any.whl"
+          },
+          "source": {
+            "filename": "yt_data_mining-0.1.1.tar.gz",
+            "size": 34916,
+            "sha256": "245f13b1ff3d2d3e9f9d01f298b436527e0363ae3c452a79d2d17a6a98eccce0",
+            "url": "https://github.com/bobfoss/YT-insights/releases/download/v0.1.1/yt_data_mining-0.1.1.tar.gz"
           }
         }
       ]

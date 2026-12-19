@@ -42,17 +42,10 @@ separate from saved Search results.
 - Persist scheduled Update last-run and failure status across service restarts;
   hourly and daily scheduling and next-run status are available now.
 - Make parent-child relationships in hierarchical filters more visually obvious, including enabled, disabled, selected, and partially selected states.
-- Validate the [shared release automation](RELEASING.md) on GitHub after
-  review. Check the first hosted builds, tag-to-draft runs, approved publication
-  and downloaded artifacts before merging a separate catalog change. Decide
-  whether to backfill the missing historical 1.1.0 tag at its original commit.
-- Five initial verified wheel/sdist releases are now
-  approved in `plugins/catalog.json`; Windows Advanced Admin supports install,
-  update, enable/disable, and code-only removal through serialized service
-  maintenance. Editable installs and plugin data remain protected. Further work:
-  bounded cleanup of old local operation artifacts, cross-platform maintenance,
-  and plugin-owned database backup/rollback policies (package rollback alone
-  cannot undo migrations). See the [package lifecycle](design.md#plugin-distribution-and-management).
+- Extend [plugin maintenance](design.md#plugin-distribution-and-management)
+  with bounded cleanup of old local operation artifacts, cross-platform support
+  and plugin-owned database backup and rollback policies. Package rollback
+  alone cannot undo database migrations.
 - Keep [CHANGELOG.md](CHANGELOG.md) current for each release, covering
   user-facing changes, fixes, schema impact and operational notes.
 - Package YT Library as a supported Docker image and add a documented Docker

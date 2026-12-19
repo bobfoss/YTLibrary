@@ -472,7 +472,7 @@ plugin access to Admin DOM.
 
 ### Plugin distribution and management
 
-The five catalogued plugins have versioned GitHub Releases containing an exact
+The catalogued plugins have versioned GitHub Releases containing an exact
 wheel, source tarball and checksum/commit metadata. `plugins/catalog.json`
 selects approved immutable releases; it is not an inventory of development
 plugins. The catalogued plugins and YTL are licensed `GPL-3.0-or-later`.
