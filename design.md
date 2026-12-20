@@ -2145,6 +2145,10 @@ The database models the best-known current state of YouTube. Imports and scans r
 - `history_events` owns watch occurrences, precision, ordering and progress.
   `my_activity_watch_events` and `my_activity_subscription_events` retain
   source evidence for reconciliation, not a second editable library.
+  Match date-only plays in YouTube ordinal order to unmatched exact watches
+  for the same video and library-local date. Use newest exact timestamp
+  first and event ID ascending to break ties. Each match consumes one
+  candidate and transfers only that play's progress and observation time.
 - `video_recovery` owns Archivarix status, channel and capture evidence, media
   availability and the latest search outcome. It never owns YouTube state.
 - Canonical `videos`, `clips`, `playlists`, and `channels` own their user-authored

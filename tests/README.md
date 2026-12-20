@@ -145,6 +145,9 @@ Interleave another writer at the first read: the same database waits, the
 sibling library commits and a retry counts the original occurrence once.
 Use the small-batch row-factory test to bound source rows crossing into
 Python. Wall-clock measurements belong in review notes, not assertions.
+Use repeated plays and equal timestamps to verify one-pass date matching.
+Run the same midnight boundary through two different library timezones;
+compare the progress and remaining unmatched rows as well as the totals.
 
 [Feed discovery](test_feed_discovery.py) exercises raw synthetic page sequences
 through the real worker and CLI write paths. Compare stored rows, tombstones,

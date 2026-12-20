@@ -6981,80 +6981,85 @@ def rebuild_history_reconciliation(
     now = utc_now()
     youtube_rows = conn.execute(
         """
-        SELECT *
+        SELECT event_id, video_id, watch_date, youtube_ordinal,
+               watch_progress_percent, watch_resume_seconds, observed_at
         FROM history_events
         WHERE youtube_ordinal IS NOT NULL
           AND watched_at IS NULL
         ORDER BY youtube_ordinal
         """
     ).fetchall()
-    exact_rows = conn.execute(
+    needed = Counter((row["video_id"], row["watch_date"]) for row in youtube_rows)
+    # Keep only the newest N eligible candidates per local day, in tie-break order.
+    candidates: dict[tuple[str, str], list[sqlite3.Row]] = {}
+    exact_count = takeout_count = activity_count = 0
+    for row in conn.execute(
         """
-        SELECT *
+        SELECT event_id, video_id, watched_at, takeout_history_key, my_activity_event_id
         FROM history_events
         WHERE youtube_ordinal IS NULL
           AND COALESCE(watched_at, '') <> ''
           AND (takeout_history_key IS NOT NULL OR my_activity_event_id IS NOT NULL)
         ORDER BY watched_at DESC, event_id
         """
-    ).fetchall()
+    ):
+        exact_count += 1
+        takeout_count += bool(row["takeout_history_key"])
+        activity_count += bool(row["my_activity_event_id"])
+        if not needed:
+            continue
+        key = (row["video_id"], local_date_for_utc_instant(row["watched_at"], timezone_name))
+        if needed[key] > 0:
+            candidates.setdefault(key, []).append(row)
+            needed[key] -= 1
 
-    exact_by_video_date: dict[tuple[str, str], list[sqlite3.Row]] = {}
-    for row in exact_rows:
-        match_date = local_date_for_utc_instant(row["watched_at"], timezone_name)
-        exact_by_video_date.setdefault((row["video_id"], match_date), []).append(row)
-
-    matched_exact: set[str] = set()
+    for matches in candidates.values():
+        matches.reverse()
     matched = 0
     for youtube in youtube_rows:
         key = (youtube["video_id"], youtube["watch_date"])
-        if not key[0] or not key[1]:
+        available = candidates.get(key)
+        if not key[0] or not key[1] or not available:
             continue
-        candidates = exact_by_video_date.get(key, [])
-        for exact in candidates:
-            exact_key = exact["event_id"]
-            if exact_key in matched_exact:
-                continue
-            matched_exact.add(exact_key)
-            source_type = history_source_type_for_identity(
-                exact["my_activity_event_id"],
-                exact["takeout_history_key"],
+        exact = available.pop()
+        source_type = history_source_type_for_identity(
+            exact["my_activity_event_id"],
+            exact["takeout_history_key"],
+            youtube["youtube_ordinal"],
+        )
+        match_type = history_match_type_for_identity(
+            exact["my_activity_event_id"],
+            exact["takeout_history_key"],
+            youtube["youtube_ordinal"],
+        )
+        conn.execute(
+            """
+            UPDATE history_events
+            SET source_type=?, match_type=?,
+                youtube_ordinal=?, watch_progress_percent=?, watch_resume_seconds=?,
+                observed_at=?, updated_at=?
+            WHERE event_id=?
+            """,
+            (
+                source_type,
+                match_type,
                 youtube["youtube_ordinal"],
-            )
-            match_type = history_match_type_for_identity(
-                exact["my_activity_event_id"],
-                exact["takeout_history_key"],
-                youtube["youtube_ordinal"],
-            )
-            conn.execute(
-                """
-                UPDATE history_events
-                SET source_type=?, match_type=?,
-                    youtube_ordinal=?, watch_progress_percent=?, watch_resume_seconds=?,
-                    observed_at=?, updated_at=?
-                WHERE event_id=?
-                """,
-                (
-                    source_type,
-                    match_type,
-                    youtube["youtube_ordinal"],
-                    youtube["watch_progress_percent"],
-                    youtube["watch_resume_seconds"],
-                    youtube["observed_at"],
-                    now,
-                    exact["event_id"],
-                ),
-            )
-            conn.execute("DELETE FROM history_events WHERE event_id = ?", (youtube["event_id"],))
-            matched += 1
-            break
+                youtube["watch_progress_percent"],
+                youtube["watch_resume_seconds"],
+                youtube["observed_at"],
+                now,
+                exact["event_id"],
+            ),
+        )
+        conn.execute("DELETE FROM history_events WHERE event_id = ?", (youtube["event_id"],))
+        matched += 1
     inserted = conn.execute("SELECT COUNT(*) FROM history_events").fetchone()[0]
     return {
         "rows": inserted,
         "matched": matched,
-        "takeout": sum(bool(row["takeout_history_key"]) for row in exact_rows),
-        "my_activity": sum(bool(row["my_activity_event_id"]) for row in exact_rows),
-        "exact": len(exact_rows),
+        "takeout": takeout_count,
+        "my_activity": activity_count,
+        "exact": exact_count,
         "youtube": len(youtube_rows),
     }
 

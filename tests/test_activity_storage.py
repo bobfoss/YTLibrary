@@ -244,3 +244,62 @@ class ActivityStorageTests(unittest.TestCase):
             "SELECT event_id,youtube_ordinal,watch_progress_percent FROM history_events ORDER BY youtube_ordinal"
         )], [("yt-0", 0, 0), ("later", 1, 10), ("watch", 2, 20), ("yt-3", 3, 30)])
         self.assertEqual(core.rebuild_history_reconciliation(self.db, "UTC")["matched"], 0)
+
+    def test_timezone_boundaries_and_equal_timestamps_resolve_per_library(self) -> None:
+        sibling = self.enterContext(closing(migrated_connection(self.root / "sibling.sqlite3")))
+        for db, zone, date, other in (
+            (self.db, "UTC", "2026-07-30", "2026-07-29"),
+            (sibling, "America/Los_Angeles", "2026-07-29", "2026-07-30"),
+        ):
+            with self.subTest(zone=zone), db:
+                core.upsert_video(db, VIDEO)
+                db.executemany(
+                    """INSERT INTO history_events(event_id,video_id,watched_at,watch_date,time_precision,
+                               takeout_history_key,takeout_row_key)
+                       VALUES(?,?,?,'2026-07-30','exact','takeout',?)""",
+                    [(key, VIDEO, STAMP, key) for key in ("z", "a")],
+                )
+                db.executemany(
+                    """INSERT INTO history_events(event_id,video_id,watch_date,time_precision,
+                               youtube_ordinal,watch_progress_percent,watch_resume_seconds,observed_at)
+                       VALUES(?,?,?,'date_only',?,?,?,?)""",
+                    [("other", VIDEO, other, 1, 33, 66, LATER), ("match", VIDEO, date, 2, 77, 155, STAMP)],
+                )
+                stats = core.rebuild_history_reconciliation(db, zone)
+                self.assertEqual(stats, {"rows": 3, "exact": 2, "youtube": 2, "takeout": 2, "my_activity": 0, "matched": 1})
+                self.assertEqual([tuple(r) for r in db.execute(
+                    """SELECT event_id,youtube_ordinal,watch_progress_percent,watch_resume_seconds,observed_at
+                       FROM history_events ORDER BY event_id"""
+                )], [("a", 2, 77, 155, STAMP), ("other", 1, 33, 66, LATER), ("z", None, 0, 0, None)])
+
+    def test_repeated_playback_visits_each_exact_candidate_once(self) -> None:
+        size = 100
+        with self.db:
+            core.upsert_video(self.db, VIDEO)
+            self.db.executemany(
+                """INSERT INTO history_events(event_id,video_id,watched_at,time_precision,takeout_history_key)
+                   VALUES(?,?,?,'exact','archive')""",
+                [(f"exact-{n}", VIDEO, f"2026-07-30T12:00:00.{n:06d}Z") for n in range(size)],
+            )
+            self.db.executemany(
+                """INSERT INTO history_events(event_id,video_id,watch_date,time_precision,youtube_ordinal)
+                   VALUES(?,?,'2026-07-30','date_only',?)""",
+                [(f"live-{n}", VIDEO, n) for n in range(size)],
+            )
+
+        class CountedRow(sqlite3.Row):
+            reads = 0
+
+            def __getitem__(self, key):
+                if key == "event_id":
+                    CountedRow.reads += 1
+                return super().__getitem__(key)
+
+        self.db.row_factory = CountedRow
+        with self.db:
+            stats = core.rebuild_history_reconciliation(self.db, "UTC")
+        self.assertEqual((stats["rows"], stats["matched"]), (size, size))
+        self.assertLess(CountedRow.reads, 5 * size)
+        self.assertEqual([row[0] for row in self.db.execute(
+            "SELECT event_id FROM history_events ORDER BY youtube_ordinal"
+        )], [f"exact-{n}" for n in reversed(range(size))])
