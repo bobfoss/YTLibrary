@@ -9,8 +9,8 @@ import tempfile
 
 
 # Ratchet independently as characterization grows. These are floors, not targets.
-STATEMENT_FLOOR = 93.1
-BRANCH_FLOOR = 88
+STATEMENT_FLOOR = 93.2
+BRANCH_FLOOR = 88.1
 PROTECTED = {
     "yt_library/playlist_dates.py",
     "yt_library/links.py",
@@ -178,6 +178,8 @@ PROTECTED = {
     "yt_library/core.py::_clip_ownership", "yt_library/core.py::_clip_view_count",
     "yt_library/core.py::parse_clip_page", "yt_library/core.py::fetch_clip_metadata",
     "yt_library/library/clips.py",
+    "yt_library/core.py::_clip_times", "yt_library/plugins.py::PluginManager.filter_clips",
+    "yt_library/server.py::library_clip_descriptors",
     "yt_library/queries.py::_clip_relative_sort_date",
     "yt_library/core.py::save_clip_metadata", "yt_library/core.py::save_discovered_clips",
     "yt_library/core.py::_clip_owners", "yt_library/core.py::_clip_owner_fallback", "yt_library/core.py::_save_clip",

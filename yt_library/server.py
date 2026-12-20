@@ -464,7 +464,7 @@ def library_clip_descriptors(conn: sqlite3.Connection) -> Iterable[dict[str, Any
         """
         SELECT clip_id, source_video_id, start_ms, end_ms
         FROM clips
-        WHERE clip_id <> '' AND source_video_id <> '' AND end_ms > start_ms
+        WHERE clip_id <> '' AND source_video_id <> '' AND start_ms >= 0 AND end_ms > start_ms
         ORDER BY clip_id
         """
     )

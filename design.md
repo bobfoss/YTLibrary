@@ -1370,7 +1370,10 @@ def filter_clips(self, query: str, clips: tuple[dict[str, object], ...]) -> dict
 ```
 
 The host supplies `filter_clips` only valid descriptors containing `clip_id`,
-`source_video_id`, `start_ms`, and `end_ms`. Plugins that index source-video
+`source_video_id`, `start_ms`, and `end_ms`. A known start of zero is valid.
+Missing bounds stay unknown; neither Search nor detail may invent a start
+to construct an interval or display a duration. Require a nonnegative start
+and a later end for both. Plugins that index source-video
 content must apply those bounds before returning a clip search match. A source
 match outside the requested interval is not a clip match. The plugin may keep
 one source-owned payload and reuse it for every referencing clip; the host does

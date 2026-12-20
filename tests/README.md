@@ -191,6 +191,9 @@ that an incomplete response is safe. Include Clip discovery from embedded
 and browse pages, duplicate-only continuations, a missing web configuration
 and Stop during the final request.
 
+[Clip bounds](test_clip_bounds.py) cover zero and missing starts from discovery,
+full and partial responses through storage, planning, Search, detail and plugin
+facets. Check the duration badge in the [rendered document](browser/documents.test.js).
 [Clip observations](test_clip_observations.py) send identical player data
 through video and Clip readers. Check the source independently of the Clip,
 including a playable members-only badge, missing player status, a status
@@ -340,7 +343,7 @@ move. Paths are repository-relative with forward slashes.
 - **Goal:** at least 95% of executable statements **and** branches across
   production Python, aiming for 100% of reachable behavior. No broad
   architectural rewrite before the safety net is ready.
-- **Current floor:** 93.1% statements and 88% branches independently.
+- **Current floor:** 93.2% statements and 88.1% branches independently.
   Raise these as durable gains land. Do not lower them or drop untested files
   for a green result. [The checker](check_coverage.py) inventories root Python,
   the application and Python scripts recursively, including unimported files.

@@ -7545,8 +7545,9 @@ function historyRowsWithDayDividers(rows, options = {}) {
 }
 
 function clipDurationLabel(clip) {
-  const milliseconds = Number(clip.end_ms || 0) - Number(clip.start_ms || 0);
-  if (!Number.isFinite(milliseconds) || milliseconds <= 0) return '';
+  const { start_ms: start, end_ms: end } = clip;
+  if (!Number.isSafeInteger(start) || start < 0 || !Number.isSafeInteger(end) || end <= start) return '';
+  const milliseconds = end - start;
   const totalSeconds = Math.max(1, Math.round(milliseconds / 1000));
   const hours = Math.floor(totalSeconds / 3600);
   const minutes = Math.floor((totalSeconds % 3600) / 60);

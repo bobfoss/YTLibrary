@@ -27,6 +27,7 @@ from .database import connect
 from .core import record_queue_rate_limit, record_youtube_access_failure
 from .history_projection import provider_history_event_id
 from .library.broadcasts import effective_broadcast_status_sql
+from .library.clips import clip_bounds
 from .links import youtube_video_url
 from .plugin_storage import hosted_plugin_settings
 from .plugin_transport import PluginYoutubeSession as PluginYoutubeSession, YOUTUBE_VIDEO_ID
@@ -2231,11 +2232,10 @@ class PluginManager:
             if not clip_id or clip_id in requested_clip_ids:
                 continue
             try:
-                start_ms = max(0, int(raw_clip.get("start_ms") or 0))
-                end_ms = int(raw_clip.get("end_ms") or 0)
+                start_ms, end_ms = clip_bounds(raw_clip.get("start_ms"), raw_clip.get("end_ms"))
             except (TypeError, ValueError) as exc:
                 raise ValueError(f"Invalid clip bounds: {clip_id}") from exc
-            if not source_video_id or end_ms <= start_ms:
+            if not source_video_id or start_ms is None or end_ms is None or end_ms <= start_ms:
                 continue
             requested_clip_ids.add(clip_id)
             normalized_clips.append(

@@ -92,7 +92,7 @@ from .library.channels import (
     merge_channel_metadata,
     normalize_channel_notification_level,
 )
-from .library.clips import ClipOwner, clip_age_label, clip_page_availability
+from .library.clips import ClipOwner, clip_age_label, clip_bounds, clip_page_availability
 from .library.playlists import (
     PLAYLIST_MATCH_TYPE_NOTES as PLAYLIST_MATCH_TYPE_NOTES,
     playlist_match_type_label as playlist_match_type_label,
@@ -3964,6 +3964,11 @@ def _clip_config(value: Any) -> dict[str, Any]:
     return {}
 
 
+def _clip_times(config: dict[str, Any]) -> dict[str, int | None]:
+    start, end = clip_bounds(config.get("startTimeMs"), config.get("endTimeMs"))
+    return {"start_ms": start, "end_ms": end}
+
+
 def _channel_from_runs(value: Any) -> tuple[str, str, str]:
     runs = value.get("runs") if isinstance(value, dict) else None
     if not isinstance(runs, list):
@@ -4050,8 +4055,7 @@ def parse_clip_grid_renderer(renderer: dict[str, Any]) -> dict[str, Any] | None:
         "source_channel": source_channel,
         "source_channel_id": source_channel_id,
         "source_channel_url": source_channel_url,
-        "start_ms": int(config.get("startTimeMs") or 0),
-        "end_ms": int(config.get("endTimeMs") or 0),
+        **_clip_times(config),
         "view_count": _clip_view_count(view_count_text),
         "view_count_text": view_count_text,
         "clipped_at": "",
@@ -4091,8 +4095,7 @@ def parse_clip_page(
         return {
             "clip_id": clip_id,
             "title": text_from_runs(attribution.get("title")).strip(),
-            "start_ms": int(config.get("startTimeMs") or 0),
-            "end_ms": int(config.get("endTimeMs") or 0),
+            **_clip_times(config),
             "availability": availability,
             "fetch_status": "ok",
             "fetch_error": "",
@@ -4168,8 +4171,7 @@ def parse_clip_page(
         ),
         "source_is_playable": source.is_playable,
         "source_availability": source.availability,
-        "start_ms": int(config.get("startTimeMs") or 0),
-        "end_ms": int(config.get("endTimeMs") or 0),
+        **_clip_times(config),
         "view_count": _clip_view_count(view_count_text),
         "view_count_text": view_count_text,
         "clipped_at": "",
@@ -4369,8 +4371,7 @@ def _save_clip(
             owner.thumbnail_path,
             str(record.get("ownership") or "unknown").strip(),
             source_video_id or None,
-            int(record.get("start_ms") or 0) or None,
-            int(record.get("end_ms") or 0) or None,
+            *clip_bounds(record.get("start_ms"), record.get("end_ms")),
             record.get("view_count"),
             str(record.get("view_count_text") or "").strip(),
             str(record.get("clipped_at") or "").strip() or None,

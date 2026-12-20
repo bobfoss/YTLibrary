@@ -311,6 +311,29 @@ test('Clip sort changes serialize, reload in their own context and yield to an e
   assert.equal(videos.last('search').params.get('sort'), 'title');
 });
 
+test('Clip duration requires known bounds, including a real zero start', async t => {
+  const target = 'clips/UgkxExampleClip';
+  const base = responses['/api/' + target];
+  const search = await open(t, '/clips');
+  const intervals = [[0, 10500], [500, 800], [null, 5000], [-1, 5000], [0, null], [10, 10], [10, 9], [0, 3601000]];
+  search.last('search').reply({
+    ...responses['/api/search'], total: intervals.length,
+    results: intervals.map(([start_ms, end_ms], i) => ({
+      kind: 'clip', item: { ...base, start_ms, end_ms, clip_id: base.clip_id + i },
+    })),
+  });
+  await settle();
+  const cards = [...search.document.querySelectorAll('#grid .clip-card')];
+  assert.deepEqual(cards.map(card => card.querySelector('.video-duration')?.textContent), [
+    'Duration 0:11', 'Duration 0:01', undefined, undefined, undefined, undefined, undefined, 'Duration 1:00:01',
+  ]);
+  const detail = await open(t, '/' + target);
+  detail.last(target).reply({ ...base, start_ms: null });
+  await settle();
+  assert.ok(detail.$('#grid .clip-card'));
+  assert.equal(detail.$('#grid .clip-card .video-duration'), null);
+});
+
 test('Clip cards show the date prefix once and distinguish missing views from zero', async t => {
   const target = 'clips/UgkxExampleClip';
   const base = responses['/api/' + target];

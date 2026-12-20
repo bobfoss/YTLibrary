@@ -42,6 +42,17 @@ class ClipOwner:
         )
 
 
+def clip_bounds(start: Any, end: Any) -> tuple[int | None, int | None]:
+    """Keep partial evidence. Zero is a real start, never a missing start or a valid end."""
+    def milliseconds(value: Any, minimum: int) -> int | None:
+        if value is None or not str(value).strip():
+            return None
+        number = int(str(value))
+        return number if number >= minimum else None
+
+    return milliseconds(start, 0), milliseconds(end, 1)
+
+
 def clip_age_label(value: str) -> str:
     label = re.sub(r"^clipped\s+", "", " ".join(value.split()), flags=re.IGNORECASE)
     return f"Clipped {label}" if label else ""
