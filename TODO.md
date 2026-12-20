@@ -4,6 +4,21 @@ This is the backlog for unfinished work and deferred decisions. See
 [development state](DEVELOPMENT_STATE.md) for what exists and the
 [design guide](design.md#design-principles) for rules that already apply.
 
+## Library isolation follow-up
+
+On the isolated refactor branch, follow the [post-refactor review](CODE_REVIEW.md#post-refactor-review).
+Keep account enrollment, profile selection and migration policy separate
+from these preparations.
+
+- Trace library-owned credentials and thumbnail storage through every writer
+  and reader, including non-default directories (P3–P4).
+- Bind browser work to its originating library and check for overlapping
+  storage, process pacing and restart state (P5–P7).
+- Consolidate Takeout playlist imports and reduce large workflow owners behind
+  stronger behavioral tests and coverage gates (P8–P9).
+- Verify simultaneous synthetic libraries, including a restart, and document
+  the remaining account identity decisions (P10, P2).
+
 ## Ranked Remaining Cleanup
 
 ### 1. Foreign Playlist Continuation Extraction

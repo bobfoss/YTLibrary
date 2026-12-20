@@ -1523,6 +1523,7 @@ class WorkerQueueTests(unittest.TestCase):
                 cookie_file,
                 proxy_url="",
                 timezone_name="UTC",
+                stop_event=worker._stop,
             )
             conn = core.connect(db_path)
             try:

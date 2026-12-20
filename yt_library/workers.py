@@ -37,6 +37,7 @@ from .core import (
     DEFAULT_VIDEO_THUMB_DIR,
     HISTORY_BATCH_DELAY_SECONDS,
     HISTORY_BATCH_SIZE,
+    FeedStopped,
     HistoryOccurrenceKey,
     HistoryOccurrenceSnapshot,
     LIKED_VIDEOS_PLAYLIST_ID,
@@ -1151,7 +1152,10 @@ class PlaylistScanWorker(_ThreadWorkerLifecycle):
                             row_cookie_file,
                             proxy_url=proxy_url,
                             timezone_name=timezone_name,
+                            stop_event=self._stop,
                         )
+                        if self._stop.is_set():
+                            continue
                         discovered_records = [
                             record
                             for record in discovered_records
@@ -1268,6 +1272,8 @@ class PlaylistScanWorker(_ThreadWorkerLifecycle):
                                 last_playlist_id="",
                                 message=message,
                             )
+                    except FeedStopped:
+                        continue
                     except (ProxyUnavailableError, YouTubeAuthenticationError):
                         raise
                     except Exception as exc:
@@ -1983,13 +1989,19 @@ class LiveHistoryWorker(_ThreadWorkerLifecycle):
             completion_reason = ""
             while not self._stop.is_set():
                 end = start + batch_size - 1
-                rows = fetch_youtube_history_web(
-                    cookie_file,
-                    limit=batch_size,
-                    start=start,
-                    timezone_name=timezone_name,
-                    proxy_url=proxy_url,
-                )
+                try:
+                    rows = fetch_youtube_history_web(
+                        cookie_file,
+                        limit=batch_size,
+                        start=start,
+                        timezone_name=timezone_name,
+                        proxy_url=proxy_url,
+                        stop_event=self._stop,
+                    )
+                except FeedStopped:
+                    break
+                if self._stop.is_set():
+                    break
                 seen = len(rows)
                 overlap_reached = overlap_tracker.add_rows(rows) if overlap_tracker else False
                 if overlap_tracker and seen < batch_size:

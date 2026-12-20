@@ -2072,6 +2072,15 @@ the failed run; the queued job remains available for retry.
 
 ### Playlist membership and dates
 
+Playlist discovery and web History share a checked feed reader. A repeated,
+conflicting or unreadable continuation, a failed request or an unrecognized
+page in a paginated response is not an end-of-feed signal. Stop before
+reconciling a cancelled batch. Only a complete discovery can reconcile
+missing playlists; an empty discovery cannot clear an existing library.
+The CLI's custom discovery is additive. History can stop after the requested
+occurrences, but a later batch must still reach its starting offset before
+it can report the end of history.
+
 Membership reconciliation preserves surviving SQLite rows. It matches stable
 YouTube `set_video_id` occurrences first, then unambiguous video IDs or unchanged
 duplicate positions. Position changes temporarily park moving rows within a

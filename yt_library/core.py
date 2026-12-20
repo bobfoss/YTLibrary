@@ -1814,7 +1814,7 @@ def parse_playlist_lockup(
     timezone_name: str = DEFAULT_DISPLAY_TIMEZONE,
 ) -> dict[str, Any] | None:
     playlist_id = lockup.get("contentId")
-    if not isinstance(playlist_id, str) or not playlist_id:
+    if not isinstance(playlist_id, str) or not playlist_id.strip():
         return None
     if lockup.get("contentType") != "LOCKUP_CONTENT_TYPE_PLAYLIST":
         return None
@@ -2427,33 +2427,35 @@ def continuation_token(data: dict[str, Any]) -> str:
     return ""
 
 
+def _command_token(command: Any) -> str:
+    match command:
+        case {"continuationCommand": {"token": str(token)}} if token.strip():
+            return token
+    return ""
+
+
+def _continuation_item_token(node: dict[str, Any]) -> str | None:
+    """None means no marker; an empty token means an unreadable marker."""
+    if "continuationItemViewModel" not in node and "continuationItemRenderer" not in node:
+        return None
+    match node.get("continuationItemViewModel"):
+        case {"continuationCommand": {"innertubeCommand": command}}:
+            if token := _command_token(command):
+                return token
+    match node.get("continuationItemRenderer"):
+        case {"continuationEndpoint": dict(endpoint)}:
+            match endpoint.get("commandExecutorCommand"):
+                case {"commands": list(commands)}:
+                    for command in commands:
+                        if token := _command_token(command):
+                            return token
+            return _command_token(endpoint)
+    return ""
+
+
 def playlist_continuation_token(data: dict[str, Any]) -> str:
     for node in walk(data):
-        if not isinstance(node, dict):
-            continue
-        view_model = node.get("continuationItemViewModel")
-        if isinstance(view_model, dict):
-            token = (
-                view_model.get("continuationCommand", {})
-                .get("innertubeCommand", {})
-                .get("continuationCommand", {})
-                .get("token")
-            )
-            if isinstance(token, str) and token:
-                return token
-        renderer = node.get("continuationItemRenderer")
-        if not isinstance(renderer, dict):
-            continue
-        endpoint = renderer.get("continuationEndpoint", {})
-        executor = endpoint.get("commandExecutorCommand", {})
-        for command in executor.get("commands", []) if isinstance(executor, dict) else []:
-            if not isinstance(command, dict):
-                continue
-            token = command.get("continuationCommand", {}).get("token")
-            if isinstance(token, str) and token:
-                return token
-        token = endpoint.get("continuationCommand", {}).get("token")
-        if isinstance(token, str) and token:
+        if token := _continuation_item_token(node):
             return token
     return ""
 
@@ -2990,12 +2992,62 @@ def history_sections(data: dict[str, Any], today: date | None = None) -> list[tu
     return sections
 
 
+class FeedStopped(Exception):
+    """The caller cancelled a feed before a complete result was available."""
+
+
+def _feed_continuation(data: dict[str, Any]) -> str:
+    token = ""
+    for node in walk(data):
+        if node.get("loggedOut") is True:
+            raise YouTubeAuthenticationError("YouTube rejected the feed session.")
+        candidate = _continuation_item_token(node)
+        if candidate is None:
+            continue
+        if not candidate or (token and token != candidate):
+            raise RuntimeError("YouTube returned an unreadable or ambiguous feed continuation")
+        token = candidate
+    return token
+
+
+
+def _feed_pages(
+    opener: urllib.request.OpenerDirector,
+    jar: http.cookiejar.CookieJar,
+    api_key: str,
+    client_version: str,
+    referer: str,
+    context: dict[str, Any],
+    browse_id: str,
+    stop_event: threading.Event | None,
+) -> Iterator[tuple[dict[str, Any], bool]]:
+    """Only a clean end of pagination can authorize missing-record reconciliation."""
+    seen_tokens: set[str] = set()
+    payload = {"context": context, "browseId": browse_id}
+    while True:
+        if stop_event and stop_event.is_set():
+            raise FeedStopped
+        data = request_youtubei_json(opener, jar, api_key, payload, referer, client_version)
+        if not isinstance(data, dict) or data.get("error"):
+            raise RuntimeError("YouTube returned an invalid feed page")
+        token = _feed_continuation(data)
+        if token in seen_tokens:
+            raise RuntimeError("YouTube repeated a feed continuation")
+        yield data, bool(seen_tokens or token)
+        if not token:
+            return
+        seen_tokens.add(token)
+        payload = {"context": context, "continuation": token}
+
+
 def fetch_youtube_history_web(
     cookie_file: Path,
     limit: int = 100,
     start: int = 1,
     timezone_name: str = DEFAULT_DISPLAY_TIMEZONE,
     proxy_url: str = "",
+    *,
+    stop_event: threading.Event | None = None,
 ) -> list[dict[str, Any]]:
     jar = load_cookie_jar(cookie_file)
     opener = urllib.request.build_opener(
@@ -3004,7 +3056,8 @@ def fetch_youtube_history_web(
     )
     referer = "https://www.youtube.com/feed/history"
     page = request_text(opener, referer)
-    if "Watch history isn't viewable when signed out" in page or "Keep track of what you watch" in page:
+    if (youtube_page_login_state(page) is False or "Watch history isn't viewable when signed out" in page
+            or "Keep track of what you watch" in page):
         raise YouTubeAuthenticationError("YouTube history page is not signed in with the provided cookie file.")
     config = extract_ytcfg(page)
     api_key = config.get("INNERTUBE_API_KEY", "")
@@ -3012,18 +3065,7 @@ def fetch_youtube_history_web(
     if not api_key or not client_version:
         raise RuntimeError("Could not find YouTube web API configuration in the history page.")
     context = youtube_web_context(config, timezone_name)
-    pages = [
-        request_youtubei_json(
-            opener,
-            jar,
-            api_key,
-            {"context": context, "browseId": "FEhistory"},
-            referer,
-            client_version,
-        )
-    ]
-    token = continuation_token(pages[0])
-    seen_tokens: set[str] = set()
+    pages = _feed_pages(opener, jar, api_key, client_version, referer, context, "FEhistory", stop_event)
     max_needed = max(1, start) + max(1, limit) - 1
     all_rows: list[dict[str, Any]] = []
     try:
@@ -3031,24 +3073,18 @@ def fetch_youtube_history_web(
     except ZoneInfoNotFoundError:
         today = datetime.now(timezone.utc).date()
 
-    while pages:
-        page_data = pages.pop(0)
-        for _label, _normalized, section_rows in history_sections(page_data, today=today):
+    for page_data, paginated in pages:
+        sections = history_sections(page_data, today=today)
+        if not sections and paginated:
+            raise RuntimeError("YouTube returned an incomplete history feed")
+        for _label, _normalized, section_rows in sections:
             all_rows.extend(section_rows)
         if len(all_rows) >= max_needed:
             break
-        if not token or token in seen_tokens or not api_key or not client_version:
-            break
-        seen_tokens.add(token)
-        payload = {
-            "context": context,
-            "continuation": token,
-        }
-        next_page = request_youtubei_json(opener, jar, api_key, payload, referer, client_version)
-        pages.append(next_page)
-        token = continuation_token(next_page)
 
     offset = max(1, start) - 1
+    if len(all_rows) < offset:
+        raise RuntimeError("YouTube returned an incomplete history prefix")
     return all_rows[offset : offset + max(1, limit)]
 
 
@@ -4831,7 +4867,9 @@ def fetch_current_youtube_playlists(
     browse_id: str = "FEplaylist_aggregation",
     proxy_url: str = "",
     timezone_name: str = DEFAULT_DISPLAY_TIMEZONE,
-) -> tuple[urllib.request.OpenerDirector, list[dict[str, str]]]:
+    *,
+    stop_event: threading.Event | None = None,
+) -> tuple[urllib.request.OpenerDirector, list[dict[str, Any]]]:
     observed_at = utc_now()
     jar = load_cookie_jar(cookie_file)
     opener = urllib.request.build_opener(
@@ -4848,53 +4886,27 @@ def fetch_current_youtube_playlists(
     if not api_key or not client_version:
         raise RuntimeError("Could not find YouTube web API configuration in the playlists page.")
 
-    payload = {
-        "context": youtube_web_context(config, timezone_name),
-        "browseId": browse_id,
-    }
-    pages = [
-        request_youtubei_json(opener, jar, api_key, payload, referer, client_version)
-    ]
-    token = continuation_token(pages[0])
-    seen_tokens: set[str] = set()
-    while token and token not in seen_tokens:
-        seen_tokens.add(token)
-        pages.append(
-            request_youtubei_json(
-                opener,
-                jar,
-                api_key,
-                {
-                    "context": youtube_web_context(config, timezone_name),
-                    "continuation": token,
-                },
-                referer,
-                client_version,
-            )
-        )
-        token = continuation_token(pages[-1])
-
-    records: list[dict[str, str]] = []
+    context = youtube_web_context(config, timezone_name)
+    records: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
-    for page_data in pages:
-        for node in walk(page_data):
-            if not isinstance(node, dict):
-                continue
+    for data, paginated in _feed_pages(opener, jar, api_key, client_version, referer, context, browse_id, stop_event):
+        page_count = 0
+        for node in walk(data):
             lockup = node.get("lockupViewModel")
             if not isinstance(lockup, dict):
                 continue
-            record = parse_playlist_lockup(
-                lockup,
-                observed_at=observed_at,
-                timezone_name=timezone_name,
-            )
+            record = parse_playlist_lockup(lockup, observed_at=observed_at, timezone_name=timezone_name)
             if not record:
+                if lockup.get("contentType") == "LOCKUP_CONTENT_TYPE_PLAYLIST":
+                    raise RuntimeError("YouTube returned a playlist without an ID")
                 continue
+            page_count += 1
             playlist_id = record["playlist_id"]
-            if playlist_id in seen_ids:
-                continue
-            seen_ids.add(playlist_id)
-            records.append(record)
+            if playlist_id not in seen_ids:
+                seen_ids.add(playlist_id)
+                records.append(record)
+        if paginated and not page_count:
+            raise RuntimeError("YouTube returned an incomplete playlist feed")
     return opener, records
 
 

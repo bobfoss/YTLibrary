@@ -56,6 +56,12 @@ use a separate loopback listener and synthetic databases with a persistent
 YouTube hold in each before queueing work. Verify both libraries, including
 the one that must not be started.
 
+[Feed discovery](test_feed_discovery.py) exercises raw synthetic page sequences
+through the real worker and CLI write paths. Compare stored rows, tombstones,
+queue retention and logs on cancellation, malformed or repeated continuations,
+sign-out, retry and clean completion. A mocked final list alone cannot prove
+that an incomplete response is safe.
+
 [Hosted storage (R7)](test_plugin_storage.py) activates a fake plugin with its
 own SQLite database. Use identical keys with different values across libraries,
 then change the working directory and reload. Check explicit paths, failed and
@@ -136,7 +142,7 @@ move. Paths are repository-relative with forward slashes.
 - **Goal:** at least 95% of executable statements **and** branches across
   production Python, aiming for 100% of reachable behavior. No broad
   architectural rewrite before the safety net is ready.
-- **Current floor:** 81.8% statements and 73.7% branches independently.
+- **Current floor:** 82.5% statements and 74.6% branches independently.
   Raise these as durable gains land. Do not lower them or drop untested files
   for a green result. [The checker](check_coverage.py) inventories root Python,
   the application and Python scripts recursively, including unimported files.
