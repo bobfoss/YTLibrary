@@ -1,0 +1,98 @@
+"""Compare YouTube observations through watch, Clip detail and Clip discovery."""
+from contextlib import closing
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from tests.library_fixture import CLIP, VIDEO, create_library
+from yt_library import core, queries
+from yt_library.application.paths import LibraryPaths
+from yt_library.config import load_config
+
+
+def page(data: dict, player: dict) -> str:
+    return f"var ytInitialData = {json.dumps(data)}; var ytInitialPlayerResponse = {json.dumps(player)};"
+
+
+def clip_data(**attribution) -> dict:
+    return {
+        "clipAttributionRenderer": {"title": {"simpleText": "Example Clip"}, **attribution},
+        "clipConfig": {"postId": CLIP, "startTimeMs": "8100", "endTimeMs": "11000"},
+    }
+
+
+class ClipObservationTests(unittest.TestCase):
+    def setUp(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.paths = LibraryPaths.from_config(load_config(create_library(root / "amber")))
+        self.db = self.enterContext(closing(core.connect(self.paths.database)))
+
+    def detail(self) -> dict:
+        return queries.clip_detail_data(self.db, CLIP)
+
+    def test_clip_page_and_watch_recognize_the_same_explicit_player_states(self) -> None:
+        ok = {"status": "OK"}
+        offline = {"status": "LIVE_STREAM_OFFLINE"}
+        for details, status, microformat, expected in (
+            ({}, ok, {}, ("public", 1)),
+            ({"isPrivate": True}, ok, {}, ("private", 1)),
+            ({}, ok, {"isUnlisted": True}, ("unlisted", 1)),
+            ({"isUpcoming": True, "isPrivate": True}, offline, {}, ("private", 0)),
+            ({}, {"status": "UNPLAYABLE", "reason": "Members only"}, {}, ("subscriber_only", 0)),
+            ({}, {"status": "ERROR", "reason": "Removed", "errorScreen": {
+                "playerLegacyDesktopYpcOfferRenderer": None,
+            }}, {}, ("unavailable", 0)),
+        ):
+            with self.subTest(expected=expected):
+                player = {"videoDetails": {"videoId": VIDEO, **details}, "playabilityStatus": status,
+                          "microformat": {"playerMicroformatRenderer": microformat}}
+                html = page(clip_data(), player)
+                watch = core.extract_watch_metadata(html, VIDEO)
+                self.assertEqual((watch["availability"], core.storable_watch_playability_value(watch)), expected)
+                with patch.object(core, "request_text", return_value=html) as read:
+                    detail = core.fetch_clip_metadata(None, "https://www.youtube.com/clip/" + CLIP)
+                    read.assert_called_once_with(None, "https://www.youtube.com/clip/" + CLIP)
+                with self.db:
+                    core.save_clip_metadata(self.db, detail, fetched=True)
+                item = self.detail()
+                self.assertEqual((item["source_availability"], item["source_is_playable"]), expected)
+                self.assertEqual((item["availability"], item["clip_id"], item["source_video_id"]),
+                                 ("active", CLIP, VIDEO))
+                self.assertEqual((item["start_ms"], item["end_ms"]), (8100, 11000))
+
+    def test_unknown_status_and_sparse_title_or_thumbnail_on_watch(self) -> None:
+        self.assertEqual(core.watch_playability_availability(None), "")
+        data = page({}, {"videoDetails": {
+            "videoId": VIDEO, "thumbnail": {"thumbnails": [{"url": "https://example.test/cover.png"}]},
+        }})
+        watch = core.extract_watch_metadata(data, VIDEO)
+        self.assertEqual((watch["title"], watch["availability"], core.storable_watch_playability_value(watch)),
+                         ("", "", None))
+        self.assertEqual(watch["thumbnail_url"], "https://example.test/cover.png")
+
+    def test_channel_runs_view_counts_and_relative_dates_are_independent(self) -> None:
+        for values, count, date_label in (
+            ({}, None, ""),
+            ({"createdText": "Clipped today"}, None, "Clipped today"),
+            ({"createdText": "1,010 views · Last year"}, 1010, "Clipped Last year"),
+            ({"createdText": "2 views"}, 2, ""),
+            ({"createdText": "Yesterday", "viewCount": "No views"}, 0, "Clipped Yesterday"),
+            ({"publishedTimeText": "Yesterday", "createdText": "3 views · Last week"}, 3, "Clipped Yesterday"),
+            ({"createdText": "·"}, None, "Clipped ·"),
+        ):
+            with self.subTest(values=values):
+                data = clip_data(author={"runs": [None, {}, {"text": "Owner"}]}, **values)
+                data["videoOwnerRenderer"] = {"title": {"runs": [{}]}}
+                clip = core.parse_clip_page(data, {"videoDetails": {"videoId": VIDEO}}, CLIP)
+                self.assertEqual((clip["owner_title"], clip["source_channel"]), ("Owner", ""))
+                self.assertEqual((clip["view_count"], clip["clipped_at_text"]), (count, date_label))
+
+    def test_direct_write_requires_identity_and_discovery_skips_empty_ids(self) -> None:
+        with self.db:
+            with self.assertRaisesRegex(ValueError, "clip ID"):
+                core.save_clip_metadata(self.db, {"source_video_id": VIDEO})
+            result = core.save_discovered_clips(self.db, [{}, {"clip_id": CLIP}])
+            self.assertEqual(result["new_ids"], [])
+        self.assertEqual([row[0] for row in self.db.execute("SELECT clip_id FROM clips")], [CLIP])
