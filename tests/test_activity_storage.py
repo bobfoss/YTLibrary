@@ -1,0 +1,183 @@
+"""Collision, overlap, rollback and reconciliation at the activity write boundary."""
+
+from contextlib import closing
+from dataclasses import replace
+from pathlib import Path
+import sqlite3
+import tempfile
+import unittest
+
+from tests.support import migrated_connection
+from yt_library import core
+from yt_library.sources.my_activity import MyActivitySubscriptionEvent, MyActivityWatchEvent
+
+
+STAMP = "2026-07-30T01:50:34.250001Z"
+LATER = "2026-07-30T01:50:34.250002Z"
+VIDEO = "abcdefghijk"
+CHANNEL = "UC" + "a" * 22
+WATCH = MyActivityWatchEvent("watch", VIDEO, STAMP, "Track", "https://youtu.be/" + VIDEO)
+SUB = MyActivitySubscriptionEvent("subscription", CHANNEL, STAMP, "Artist", "https://youtube.com/channel/" + CHANNEL)
+
+
+class ActivityStorageTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.db = self.enterContext(closing(migrated_connection(self.root / "events.sqlite3")))
+
+    def stored(self) -> dict[str, list[tuple]]:
+        return {
+            table: [tuple(row) for row in self.db.execute(f"SELECT * FROM {table} ORDER BY rowid")]
+            for table in ("videos", "channels", "my_activity_watch_events", "my_activity_subscription_events",
+                          "history_events", "worker_queue")
+        }
+
+    def test_overlap_counts_distinct_preexisting_occurrences_not_ids_or_repeats(self) -> None:
+        watch2 = replace(WATCH, event_id="watch2", watched_at=LATER)
+        sub2 = replace(SUB, event_id="sub2", subscribed_at=LATER)
+        with self.db:
+            first = core.save_my_activity_events(self.db, [WATCH, WATCH], [SUB, SUB], "UTC")
+        self.assertEqual((first["first_collection"], first["known_before"], first["overlap_events"]), (True, 0, 0))
+        self.assertEqual((first["watch_inserted"], first["watch_existing"]), (1, 1))
+        self.assertEqual((first["subscription_inserted"], first["subscription_existing"]), (1, 1))
+        with self.db:
+            second = core.save_my_activity_events(
+                self.db,
+                [watch2, watch2, replace(WATCH, event_id="new-token", title="", url=""), WATCH],
+                [SUB, sub2, replace(SUB, event_id="new-identity", title="Revised", url="")],
+                "UTC",
+            )
+        self.assertEqual((second["first_collection"], second["known_before"], second["overlap_events"]), (False, 2, 2))
+        self.assertEqual((second["watch_inserted"], second["watch_existing"]), (1, 3))
+        self.assertEqual((second["subscription_inserted"], second["subscription_existing"]), (1, 2))
+        self.assertEqual(second["new_watch_video_ids"], [VIDEO])
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM history_events").fetchone()[0], 2)
+        saved = self.db.execute("SELECT * FROM my_activity_subscription_events WHERE event_id=?", (SUB.event_id,)).fetchone()
+        self.assertEqual((saved["observed_title"], saved["observed_url"]), ("Revised", SUB.url))
+        channel = self.db.execute("SELECT subscribed_at, subscribed_at_source FROM channels").fetchone()
+        self.assertEqual(tuple(channel), (LATER, "my_activity"))
+        with self.db:
+            empty = core.save_my_activity_events(self.db, [], [], "UTC")
+        self.assertEqual((empty["known_before"], empty["overlap_events"], empty["first_collection"]), (4, 0, False))
+
+    def test_source_conflicts_roll_back_the_entire_batch(self) -> None:
+        with self.db:
+            core.save_my_activity_events(self.db, [WATCH], [SUB], "UTC")
+        before = self.stored()
+        for watches, subs in (
+            ([replace(WATCH, watched_at=LATER)], []),
+            ([replace(WATCH, video_id="other000000")], []),
+            ([], [replace(SUB, subscribed_at=LATER)]),
+            ([], [replace(SUB, channel_id="UC" + "b" * 22)]),
+        ):
+            with self.subTest(watches=watches, subs=subs):
+                with self.assertRaisesRegex(RuntimeError, "Stored My Activity identity conflicts"), self.db:
+                    core.save_my_activity_events(self.db, [replace(WATCH, event_id="fresh", watched_at=LATER), *watches], subs)
+                self.assertEqual(self.stored(), before)
+
+    def test_a_conflicting_canonical_event_does_not_commit_source_evidence(self) -> None:
+        with self.db:
+            core.upsert_video(self.db, VIDEO)
+            self.db.execute(
+                "INSERT INTO history_events(event_id,video_id,watched_at,time_precision) VALUES(?,?,?,'exact')",
+                (WATCH.event_id, VIDEO, "2026-07-30T01:40:34Z"),
+            )
+        before = self.stored()
+        with self.assertRaisesRegex(RuntimeError, "Canonical history identity conflicts"), self.db:
+            core.save_my_activity_events(self.db, [WATCH], [SUB], "UTC")
+        self.assertEqual(self.stored(), before)
+
+    def test_missing_subscription_parent_aborts_even_with_caller_deferred_foreign_keys(self) -> None:
+        invalid = replace(SUB, event_id="missing-channel", channel_id="", url="")
+        for defer in (False, True):
+            with self.subTest(defer=defer):
+                before = self.stored()
+                with self.assertRaisesRegex(sqlite3.IntegrityError, "FOREIGN KEY"), self.db:
+                    self.db.execute("BEGIN")
+                    if defer:
+                        self.db.execute("PRAGMA defer_foreign_keys=ON")
+                    core.save_my_activity_events(self.db, [WATCH], [SUB, invalid], "UTC")
+                self.assertFalse(self.db.in_transaction)
+                self.assertEqual(self.stored(), before)
+
+    def test_activity_takes_precedence_and_only_newer_activity_can_advance_the_date(self) -> None:
+        with self.db:
+            core.upsert_channel(self.db, CHANNEL)
+            self.db.execute("UPDATE channels SET subscribed_at='2026-08-02', subscribed_at_source='youtube_data_api'")
+            for event, expected in (
+                (SUB, STAMP), (replace(SUB, event_id="latest", subscribed_at=LATER), LATER), (SUB, LATER),
+            ):
+                core.save_my_activity_events(self.db, [], [event], "UTC")
+                saved = self.db.execute("SELECT subscribed_at, subscribed_at_source FROM channels").fetchone()
+                self.assertEqual(tuple(saved), (expected, "my_activity"))
+
+    def test_caller_controls_commit_and_rollback_for_source_and_canonical_rows(self) -> None:
+        self.db.execute("BEGIN")
+        initial = self.stored()
+        core.save_my_activity_events(self.db, [WATCH], [SUB], "UTC")
+        self.assertTrue(self.db.in_transaction)
+        self.assertNotEqual(self.stored(), initial)
+        self.db.rollback()
+        self.assertEqual(self.stored(), initial)
+
+    def test_missing_canonical_row_counts_as_new_watch_but_preexisting_source_evidence(self) -> None:
+        with self.db:
+            core.save_my_activity_events(self.db, [WATCH], [], "UTC")
+            self.db.execute("DELETE FROM history_events")
+            result = core.save_my_activity_events(self.db, [WATCH], [], "UTC")
+        self.assertEqual((result["known_before"], result["overlap_events"], result["watch_inserted"]), (1, 1, 1))
+        self.assertEqual(result["new_watch_video_ids"], [VIDEO])
+
+    def add_takeout(self, name: str, *, ordinal: int | None = None) -> None:
+        self.db.execute(
+            """INSERT INTO history_events(
+                   event_id,video_id,watched_at,time_precision,takeout_history_key,takeout_row_key,
+                   youtube_ordinal,watch_progress_percent,watch_resume_seconds,observed_at,imported_at
+               ) VALUES(?,?,?,'exact',?,?,?,70,123,?,'2020-01-01T00:00:00Z')""",
+            (name, VIDEO, STAMP, "archive", name, ordinal, LATER),
+        )
+
+    def test_merge_never_guesses_between_occurrences_or_discards_conflicting_evidence(self) -> None:
+        for reason in ("repeat", "existing_takeout", "other_ordinal", "two_export_rows"):
+            with self.subTest(reason=reason):
+                self.db.execute("BEGIN")
+                core.save_my_activity_events(self.db, [WATCH], [], "UTC")
+                if reason == "repeat":
+                    core.save_my_activity_events(self.db, [replace(WATCH, event_id="again", watched_at=LATER)], [], "UTC")
+                elif reason == "existing_takeout":
+                    self.db.execute("UPDATE history_events SET takeout_history_key='earlier',takeout_row_key='earlier'")
+                elif reason == "other_ordinal":
+                    self.db.execute("UPDATE history_events SET youtube_ordinal=4")
+                else:
+                    self.add_takeout("extra")
+                self.add_takeout("export", ordinal=7)
+                before = self.stored()
+                self.assertEqual(core.merge_my_activity_takeout_duplicates(self.db), {"merged": 0, "ambiguous": 1})
+                self.assertEqual(self.stored(), before)
+                self.db.rollback()
+
+    def test_unambiguous_takeout_merge_retains_playback_from_the_youtube_occurrence(self) -> None:
+        with self.db:
+            core.save_my_activity_events(self.db, [WATCH], [], "UTC")
+            self.add_takeout("export", ordinal=3)
+            self.assertEqual(core.merge_my_activity_takeout_duplicates(self.db), {"merged": 1, "ambiguous": 0})
+        row, = self.db.execute("SELECT * FROM history_events")
+        self.assertEqual((row["event_id"], row["my_activity_event_id"], row["takeout_row_key"]), ("watch", "watch", "export"))
+        self.assertEqual((row["youtube_ordinal"], row["watch_progress_percent"], row["watch_resume_seconds"]), (3, 70, 123))
+        self.assertEqual((row["observed_at"], row["imported_at"]), (LATER, "2020-01-01T00:00:00Z"))
+        self.assertEqual(row["source_type"], "takeout_my_activity_youtube")
+
+    def test_date_only_matches_are_one_to_one_in_youtube_order_and_skip_unknown_dates(self) -> None:
+        with self.db:
+            core.save_my_activity_events(self.db, [WATCH, replace(WATCH, event_id="later", watched_at=LATER)], [], "UTC")
+            self.db.executemany(
+                """INSERT INTO history_events(event_id,video_id,watch_date,time_precision,youtube_ordinal,watch_progress_percent)
+                   VALUES(?,?,?,'date_only',?,?)""",
+                [(f"yt-{n}", VIDEO, "2026-07-30" if n else None, n, n * 10) for n in reversed(range(4))],
+            )
+            report = core.rebuild_history_reconciliation(self.db, "UTC")
+        self.assertEqual(report, {"rows": 4, "matched": 2, "takeout": 0, "my_activity": 2, "exact": 2, "youtube": 4})
+        self.assertEqual([tuple(row) for row in self.db.execute(
+            "SELECT event_id,youtube_ordinal,watch_progress_percent FROM history_events ORDER BY youtube_ordinal"
+        )], [("yt-0", 0, 0), ("later", 1, 10), ("watch", 2, 20), ("yt-3", 3, 30)])
+        self.assertEqual(core.rebuild_history_reconciliation(self.db, "UTC")["matched"], 0)

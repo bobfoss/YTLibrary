@@ -137,6 +137,10 @@ Check stored evidence, event ordering and overlap, not just the printed totals.
 Preserve worker-only metadata scheduling and CLI-only saved HTML support.
 [Malformed inputs and paging guards](test_activity_inputs.py) cover changed
 response shapes, stable identities, repeated tokens and no-progress pages.
+[Activity storage](test_activity_storage.py) distinguishes preexisting source
+occurrences from new canonical watches. Exercise conflicts and batch rollback,
+legacy IDs, repeated observations, subscription precedence, ambiguous matches
+and transfer of playback progress to one exact watch per ordinal.
 
 [Feed discovery](test_feed_discovery.py) exercises raw synthetic page sequences
 through the real worker and CLI write paths. Compare stored rows, tombstones,
@@ -274,7 +278,7 @@ move. Paths are repository-relative with forward slashes.
 - **Goal:** at least 95% of executable statements **and** branches across
   production Python, aiming for 100% of reachable behavior. No broad
   architectural rewrite before the safety net is ready.
-- **Current floor:** 89.5% statements and 82.7% branches independently.
+- **Current floor:** 89.6% statements and 82.9% branches independently.
   Raise these as durable gains land. Do not lower them or drop untested files
   for a green result. [The checker](check_coverage.py) inventories root Python,
   the application and Python scripts recursively, including unimported files.
