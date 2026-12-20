@@ -23,6 +23,8 @@ PROTECTED = {
     "yt_library/database.py::delete_playlist_and_orphaned_unwatched_videos",
     "yt_library/cli.py", "yt_library/application/paths.py",
     "yt_library/server.py::serve", "yt_library/server.py::serve.handler",
+    "yt_library/server.py::serve.request_restart", "yt_library/server.py::serve.restart_pending",
+    "yt_library/server.py::serve.request_restart.shutdown_after_response",
     "yt_library/server.py::LibraryHandler.service_status", "yt_library/server.py::LibraryHandler._start_bound_queue",
     "yt_library/server.py::LibraryHandler._start_worker_queue",
     "yt_library/server.py::LibraryRuntime", "yt_library/server.py::_start_library_queue",

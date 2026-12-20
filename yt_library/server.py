@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import argparse
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from datetime import datetime, timezone
 import html
 import http.server
@@ -3182,25 +3182,8 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
 
 def serve(args: argparse.Namespace, *, plugin_installer: Installer) -> None:
     paths: LibraryPaths = args.paths
-    db_path = paths.database
     library_id = paths.routing_id()
-    ensure_config_file(args.config_data)
-    configure_request_pacing(args.config_data)
-    migrate_database(db_path)
-    conn = connect(db_path)
-    try:
-        conn.execute("SELECT 1 FROM playlists LIMIT 1")
-        with conn:
-            clear_external_service_block(conn, "rate_limit")
-    except sqlite3.OperationalError as exc:
-        raise SystemExit(f"Database schema migration failed: {exc}") from exc
-    finally:
-        conn.close()
-    reconcile_worker_runs(db_path)
-    runtime = LibraryRuntime(paths, args.config_data)
-    service_started_at = utc_now()
     restart_requested = threading.Event()
-    server: http.server.ThreadingHTTPServer | None = None
 
     def restart_pending() -> bool:
         return restart_requested.is_set()
@@ -3212,8 +3195,7 @@ def serve(args: argparse.Namespace, *, plugin_installer: Installer) -> None:
 
         def shutdown_after_response() -> None:
             time.sleep(0.35)
-            if server is not None:
-                server.shutdown()
+            server.shutdown()
 
         threading.Thread(target=shutdown_after_response, daemon=True).start()
         return True
@@ -3231,16 +3213,32 @@ def serve(args: argparse.Namespace, *, plugin_installer: Installer) -> None:
             **handler_kwargs,
         )
 
-    server = http.server.ThreadingHTTPServer((args.host, args.port), handler)
-    runtime.start()
-    print(f"Serving http://{args.host}:{args.port}")
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        print("\nStopped")
-    finally:
-        runtime.shutdown()
-        server.server_close()
+    with ExitStack() as cleanup:
+        server = http.server.ThreadingHTTPServer((args.host, args.port), handler, bind_and_activate=False)
+        cleanup.callback(server.server_close)
+        # Windows SO_REUSEADDR can allow two live listeners on the same address.
+        server.allow_reuse_address = os.name != "nt"
+        server.server_bind()
+        ensure_config_file(args.config_data)
+        migrate_database(paths.database)
+        try:
+            with closing(connect(paths.database)) as conn, conn:
+                conn.execute("SELECT 1 FROM playlists LIMIT 1")
+                clear_external_service_block(conn, "rate_limit")
+                server.server_activate()
+        except sqlite3.OperationalError as exc:
+            raise SystemExit(f"Database schema migration failed: {exc}") from exc
+        configure_request_pacing(args.config_data)
+        reconcile_worker_runs(paths.database)
+        runtime = LibraryRuntime(paths, args.config_data)
+        cleanup.callback(runtime.shutdown)
+        service_started_at = utc_now()
+        runtime.start()
+        print(f"Serving http://{args.host}:{args.port}")
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            print("\nStopped")
     if restart_requested.is_set():
         print("Restarting service")
         launch_service_replacement()

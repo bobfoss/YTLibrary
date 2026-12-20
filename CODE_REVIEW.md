@@ -312,6 +312,7 @@ checks when evaluating that boundary; see [remaining work](TODO.md).
 | P12 | A failed Takeout archive or reconciliation left an Admin run marked running. | [Source and request tests](tests/test_takeout_requests.py) distinguish input and processing failures, verify rollback and retry, and retain CLI exit behavior. |
 | P13 | Starting metadata could clear manual work queued after the empty check. Other batch plans could count a concurrent insert as their own. | [Two-connection tests](tests/test_admin_queue.py) verify read-before-write planning, scoped reuse, rollback and commit before dispatch. No metadata rebuild or clear is needed. |
 | P14 | Invalid queue parameters and a stale standalone plugin toggle could end a request without a response. | [Admin actions](tests/test_admin_queue.py) reject invalid integers before planning, preserve blank defaults and distinguish managed packages, missing plugins and unchanged state. |
+| P15 | Starting a conflicting listener could interrupt jobs in the existing library, clear a hold and leave a plugin host open. Windows could even admit two listeners. | [Service entry](tests/test_library_target.py) reserves the address before library changes and releases resources across failed startup, shutdown and normal restart. This is not a database lease. |
 
 ## Workflow inventory
 

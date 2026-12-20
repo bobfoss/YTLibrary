@@ -173,6 +173,12 @@ overrides, and [offline installation](test_plugin_installation.py) for
 interruption and rollback. Simulate package operations only in temporary
 roots; do not call pip or a live controller from the suite.
 
+[Service entry](test_library_target.py) injects binding, activation, schema,
+plugin, scheduler and shutdown failures. On Windows also check duplicate
+binding on a disposable loopback port and a controller restart after active
+requests. Compare queue, holds, run status and the sibling library before
+and after. A socket check is not a test of storage isolation.
+
 [Service lifecycle](test_service_lifecycle.py) exercises supervisor launch,
 health, drain, shutdown, backoff, log rotation and controller metadata in
 temporary roots. Fake the child process, clock, HTTP and Windows service

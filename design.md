@@ -2334,7 +2334,15 @@ Long-running tasks use in-process workers with persistent queue rows, run
 records and logs. The dispatcher reads the next eligible `worker_queue` row
 by priority before each launch.
 
-`serve` constructs one `LibraryRuntime` per served library, after reconciling
+`serve` reserves its address before library migration or startup writes.
+Windows must not reuse an active address. Validate the schema before
+listening; do not dispatch requests until startup completes. A failed bind
+must not clear a hold, interrupt an active job or reconfigure pacing.
+Startup and shutdown failures still release the socket. Address ownership
+does not protect a database opened on a different port: keep the storage
+preflight and service controller checks.
+
+Construct one `LibraryRuntime` per served library, after reconciling
 interrupted runs in that database. Its settings store, account lookup,
 plugin host, scheduler and dispatcher live together. HTTP actions, scheduled updates and retries
 start that dispatcher with the same bound paths. The offline CLI owns only

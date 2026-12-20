@@ -180,13 +180,122 @@ assert not dispatcher.is_alive()
         self.assertEqual(self.installer.operation()["state"], "armed")
         self.plugins.assert_not_called()
 
+    def test_bind_failure_leaves_an_existing_library_untouched(self) -> None:
+        database = self.config_file.parent / "yt_library.sqlite3"
+        with closing(core.connect(database)) as observer:
+            with observer:
+                observer.execute("""
+                    INSERT INTO metadata_worker_runs(run_id, status, started_at, message)
+                    VALUES ('busy', 'running', '2026-07-14T12:00:00Z', 'Started')
+                """)
+                core.set_external_service_block(observer, "rate_limit", "example", "wait")
+                core.enqueue_metadata_item(observer, video_id="example0001", manual=True)
+            before = list(observer.iterdump())
+            self.http.return_value.server_bind.side_effect = OSError("address in use")
+            with (
+                patch.object(server, "migrate_database", wraps=server.migrate_database) as migrate,
+                self.assertRaisesRegex(OSError, "address in use"),
+            ):
+                cli.main(["--config", str(self.config_file), "serve"])
+            self.assertEqual(before, list(observer.iterdump()))
+        self.assertFalse(self.http.call_args.kwargs["bind_and_activate"])
+        self.assertEqual(self.http.return_value.allow_reuse_address, os.name != "nt")
+        self.http.return_value.server_activate.assert_not_called()
+        self.http.return_value.server_close.assert_called_once()
+        self.server_pacing.assert_not_called()
+        migrate.assert_not_called()
+        self.plugins.assert_not_called()
+        self.scheduler.start.assert_not_called()
+        self.replacement.assert_not_called()
+
+    def test_activation_failure_closes_socket_before_worker_reconciliation(self) -> None:
+        database = self.config_file.parent / "yt_library.sqlite3"
+        with closing(core.connect(database)) as conn, conn:
+            core.set_external_service_block(conn, "rate_limit", "example", "wait")
+        self.http.return_value.server_activate.side_effect = OSError("listen failed")
+        with (
+            patch.object(server, "reconcile_worker_runs") as reconcile,
+            self.assertRaisesRegex(OSError, "listen failed"),
+        ):
+            cli.main(["--config", str(self.config_file), "serve"])
+        reconcile.assert_not_called()
+        with closing(core.connect(database)) as conn:
+            self.assertTrue(core.external_service_block(conn, "rate_limit")["blocked"])
+        self.plugins.assert_not_called()
+        self.scheduler.start.assert_not_called()
+        self.http.return_value.server_close.assert_called_once()
+        self.replacement.assert_not_called()
+
+    def test_successful_listener_reconciles_only_its_own_runs_before_loading_plugins(self) -> None:
+        other = create_library(self.root / "cobalt", alternate=True)
+        first, second = (path.parent / "yt_library.sqlite3" for path in (self.config_file, other))
+        for database in (first, second):
+            with closing(core.connect(database)) as conn, conn:
+                core.set_external_service_block(conn, "rate_limit", "example", "wait")
+                core.set_external_service_block(conn, "youtube", "auth", "stopped")
+                conn.execute("""
+                    INSERT INTO metadata_worker_runs(run_id, status, started_at, message)
+                    VALUES ('busy', 'running', '2026-07-14T12:00:00Z', 'Started')
+                """)
+
+        def load(*_args, **_kwargs):
+            self.http.return_value.server_activate.assert_called_once()
+            self.http.return_value.serve_forever.assert_not_called()
+            for database in (first, second):
+                with closing(core.connect(database)) as conn:
+                    self.assertEqual(core.external_service_block(conn, "rate_limit")["blocked"], database == second)
+                    self.assertTrue(core.external_service_block(conn, "youtube")["blocked"])
+                    status = conn.execute("SELECT status FROM metadata_worker_runs").fetchone()[0]
+                    self.assertEqual(status, "interrupted" if database == first else "running")
+            return self.plugins.return_value
+
+        self.plugins.side_effect = load
+        cli.main(["--config", str(self.config_file), "serve"])
+        self.plugins.assert_called_once()
+        self.http.return_value.serve_forever.assert_called_once()
+        self.http.return_value.server_close.assert_called_once()
+
+    def test_scheduler_start_failure_closes_library_resources_before_socket(self) -> None:
+        order = []
+        self.scheduler.start.side_effect = RuntimeError("scheduler unavailable")
+        self.scheduler.stop.side_effect = lambda: order.append("scheduler")
+        self.plugins.return_value.shutdown.side_effect = lambda: order.append("plugins")
+        self.http.return_value.server_close.side_effect = lambda: order.append("socket")
+        with (
+            patch.object(server.WorkerQueueDispatcher, "shutdown", side_effect=lambda: order.append("dispatcher")),
+            self.assertRaisesRegex(RuntimeError, "scheduler unavailable"),
+        ):
+            cli.main(["--config", str(self.config_file), "serve"])
+        self.assertEqual(order, ["scheduler", "dispatcher", "plugins", "socket"])
+        self.http.return_value.serve_forever.assert_not_called()
+        self.replacement.assert_not_called()
+
+    def test_runtime_shutdown_failure_does_not_leak_a_listener(self) -> None:
+        self.plugins.return_value.shutdown.side_effect = RuntimeError("shutdown failed")
+        with self.assertRaisesRegex(RuntimeError, "shutdown failed"):
+            cli.main(["--config", str(self.config_file), "serve"])
+        self.http.return_value.server_close.assert_called_once()
+        self.replacement.assert_not_called()
+
+    def test_plugin_startup_failure_releases_listener_without_scheduling(self) -> None:
+        self.plugins.side_effect = RuntimeError("plugin host could not start")
+        with self.assertRaisesRegex(RuntimeError, "plugin host could not start"):
+            cli.main(["--config", str(self.config_file), "serve"])
+        self.scheduler.start.assert_not_called()
+        self.http.return_value.serve_forever.assert_not_called()
+        self.http.return_value.server_close.assert_called_once()
+        self.replacement.assert_not_called()
+
     def test_schema_failure_does_not_start_a_listener_or_workers(self) -> None:
         with (
             patch.object(server, "clear_external_service_block", side_effect=sqlite3.OperationalError("broken")),
             self.assertRaisesRegex(SystemExit, "Database schema migration failed"),
         ):
             cli.main(["--config", str(self.config_file), "serve"])
-        self.http.assert_not_called()
+        self.http.return_value.server_bind.assert_called_once()
+        self.http.return_value.server_activate.assert_not_called()
+        self.http.return_value.serve_forever.assert_not_called()
+        self.http.return_value.server_close.assert_called_once()
         self.scheduler.start.assert_not_called()
 
 
