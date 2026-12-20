@@ -12,6 +12,7 @@ from tests.library_fixture import CHANNEL, CLIP, PLAYLIST, VIDEO, create_library
 from tests.test_plugins import FakeEntryPoint, FakePlugin
 from yt_library import annotations, core, plugin_installation, queries, server, workers
 from yt_library.annotations import annotation_for_entity, save_entity_annotation
+from yt_library.application.check_storage import storage_conflicts
 from yt_library.application.paths import LibraryPaths
 from yt_library.config import ConfigStore, config_path, load_config
 from yt_library.database import connect
@@ -46,6 +47,7 @@ class LibraryIsolationTests(unittest.TestCase):
             ), {"video": set()})
 
     def test_configuration_credentials_and_assets_are_local_to_each_library(self) -> None:
+        self.assertEqual(storage_conflicts([self.amber, self.cobalt]), [])
         for config in (self.amber, self.cobalt):
             root = Path(config["_config_path"]).parent
             for key in (

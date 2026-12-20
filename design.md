@@ -139,6 +139,15 @@ discovered from a video use the same library's Archivarix cookie and proxy
 for optional fallback. A caller without that binding uses anonymous fallback,
 never a credential from the checkout or the YouTube session.
 
+Different database filenames alone do not isolate two configurations.
+Before concurrent tests, use the [offline storage comparison](tests/README.md#offline-libraries).
+It reports overlapping configured locations, including SQLite sidecars,
+media and exports, credentials and enabled plugin config directories.
+Potential sharing is a finding, not permission to move files. The check is
+read-only, does not open plugin configs and cannot cover plugin-owned overrides,
+job-specific paths, command-line overrides or changes after inspection.
+It is not a startup restriction, runtime registry or account identity check.
+
 History and metadata share one diagnostic probe cache per dispatcher.
 Key observations by cookie location, content and proxy, and expire a probe
 after five minutes. A diagnostic is not an identity verdict. Keep account

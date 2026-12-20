@@ -21,6 +21,19 @@ reservations. These configs do not sandbox outbound network calls. Never run
 real fetches from a test. The service controller does **not** automatically
 select either child. Do not start a service with defaults from this checkout.
 
+Before using two or more synthetic libraries, compare their actual config
+files. Run the [storage check](../yt_library/application/check_storage.py)
+from the refactor root (no service or plugin startup):
+
+```powershell
+.\.venv\Scripts\python.exe -m yt_library.application.check_storage .codex\qa\amber\yt_library.config.json .codex\qa\cobalt\yt_library.config.json
+```
+
+Require exit 0. Exit 1 means overlapping host-known locations, 2 means the
+check could not run. Review [test cases](test_storage_preflight.py) for
+aliases, nested folders, database sidecars and pinned plugin overrides.
+Independently check command-line overrides and plugin-private paths.
+
 Both libraries have the same IDs. `example0001` is public, liked and watched
 twice in Amber, unlisted, disliked and watched once in Cobalt. A recovery
 record does not replace either observation. `PLexample` has five positions
@@ -172,7 +185,7 @@ move. Paths are repository-relative with forward slashes.
 - **Goal:** at least 95% of executable statements **and** branches across
   production Python, aiming for 100% of reachable behavior. No broad
   architectural rewrite before the safety net is ready.
-- **Current floor:** 85.2% statements and 77.5% branches independently.
+- **Current floor:** 85.6% statements and 78.0% branches independently.
   Raise these as durable gains land. Do not lower them or drop untested files
   for a green result. [The checker](check_coverage.py) inventories root Python,
   the application and Python scripts recursively, including unimported files.

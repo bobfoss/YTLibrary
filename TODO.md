@@ -10,8 +10,9 @@ On the isolated refactor branch, follow the [post-refactor review](CODE_REVIEW.m
 Keep account enrollment, profile selection and migration policy separate
 from these preparations.
 
-- Bind browser work to its originating library and check for overlapping
-  storage, process pacing and restart state (P5–P7).
+- Bind browser work to its originating library and check process pacing and
+  restart state (P5, P7). Run the [storage check](tests/README.md#offline-libraries)
+  before exercising multiple libraries together.
 - Reduce large workflow owners behind stronger behavioral tests and coverage
   gates (P9). Keep reader, transaction and dispatch responsibilities distinct.
 - Verify simultaneous synthetic libraries, including a restart, and document
