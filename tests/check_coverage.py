@@ -102,6 +102,8 @@ PROTECTED = {
     "yt_library/queries.py::_video_filters", "yt_library/queries.py::_video_facet_columns",
     "yt_library/queries.py::_sql_set_clause", "yt_library/queries.py::_video_filter_clause",
     "yt_library/queries.py::video_collection_data", "yt_library/queries.py::search_collection",
+    "yt_library/search_hits.py", "yt_library/queries.py::_search_text_match",
+    "yt_library/queries.py::_title_or_id_match", "yt_library/queries.py::_history_filter_conditions",
     "yt_library/queries.py::_hydrate_collection_page", "yt_library/queries.py::_omni_video_sql_data",
     "yt_library/queries.py::omni_search_data", "yt_library/queries.py::_normalize_search",
     "yt_library/queries.py::_prepare_playables", "yt_library/queries.py::_match_sets",

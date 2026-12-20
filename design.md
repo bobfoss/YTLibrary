@@ -410,7 +410,11 @@ the card shell. Keep optional slots empty when evidence is missing.
   and its source. Use the same decorator type, size and spacing; vary glyphs
   or colors for meaning. Place native decorators before ordered plugin slots.
 - Emit match evidence for visible results; use the same highlighting for
-  cards, History and provider content. Highlight visible fields in place or
+  cards, History and provider content. Native text matching is a literal
+  substring within one field after Unicode case folding. Highlight the
+  original characters, including when one expands (for example, ß to ss).
+  Keep note full-text matching, tag normalization and provider-owned
+  matching distinct. Highlight visible fields in place or
   show a labeled excerpt. Group related matches by playable and type: compact
   shows one line per type, grid up to three, detailed all, with an overflow
   indicator when truncated. A provider link opens the relevant detail panel

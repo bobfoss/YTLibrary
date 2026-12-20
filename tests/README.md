@@ -261,6 +261,9 @@ positions, exclusive tracks, missing and failing providers and out-of-range
 pages. A matching page alone does not verify the full eligible population.
 Resolve Clip detail by exact key and compare with its hydrated Search row
 even when partial ID matches push it beyond the first page.
+[Match evidence](test_search_hits.py) checks literal characters, Unicode
+expansions, separate fields and provider excerpts against source text. Keep
+History counts, calendar offsets, playlist repeats and highlights consistent.
 Use [the large-page baseline](../CODE_REVIEW.md#r9-give-search-one-typed-request-and-an-explicit-result-pipeline)
 when evaluating SQL changes.
 

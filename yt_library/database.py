@@ -10,6 +10,7 @@ from .annotations import delete_unused_tags
 from .history import history_match_type_for_identity, history_source_type_for_identity
 from .queue_queries import worker_queue_order_sql as worker_queue_order_sql
 from .schema import load_schema
+from .search_hits import contains_search_term
 from .storage import begin_write as begin_write
 from .time_utils import utc_now
 
@@ -29,6 +30,7 @@ _DATABASE_BOOTSTRAP_LOCK = threading.Lock()
 def connect(db_path: Path) -> sqlite3.Connection:
     conn = sqlite3.connect(db_path, timeout=60)
     conn.row_factory = sqlite3.Row
+    conn.create_function("ytl_contains", 2, contains_search_term, deterministic=True)
     conn.execute("PRAGMA busy_timeout = 60000")
     conn.execute("PRAGMA journal_mode = WAL")
     conn.execute("PRAGMA synchronous = NORMAL")

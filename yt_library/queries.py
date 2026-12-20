@@ -338,7 +338,7 @@ def playlist_list_data(
     limit = max(1, min(int(limit), 500))
     offset = max(0, int(offset))
     params: dict[str, Any] = {
-        "pattern": _omni_like_pattern(query.strip()),
+        "term": query.strip().casefold(),
         "owner_channel_id": owner_channel_id.strip(),
         "group_key": group_key.strip(),
         "unavailable_only": int(unavailable_only),
@@ -365,12 +365,9 @@ def playlist_list_data(
             ON puc.playlist_id = p.playlist_id
           LEFT JOIN channels ch ON ch.channel_id = p.owner_channel_id
           WHERE (
-              :pattern = '%%'
-              OR lower(
-                   p.title || ' ' || COALESCE(ch.title, '') || ' ' ||
-                   COALESCE(p.owner_channel_id, '') || ' ' || p.visibility || ' ' ||
-                   p.description || ' ' || p.playlist_id
-                 ) LIKE :pattern ESCAPE '\\'
+              :term = ''
+              OR {_search_text_match(":term", "p.title", "ch.title", "p.owner_channel_id",
+                                     "p.visibility", "p.description", "p.playlist_id")}
             )
             AND (
               :owner_channel_id = ''
@@ -498,19 +495,18 @@ def playlist_detail_data(conn: sqlite3.Connection, playlist_id: str) -> dict[str
     return next((row for row in _playlist_rows(conn) if row.get("playlist_id") == playlist_id), None)
 
 
-def _search_text_match(pattern: str, *fields: str) -> str:
-    return "(" + " OR ".join(
-        f"lower(COALESCE({field}, '')) LIKE {pattern} ESCAPE '\\'" for field in fields
-    ) + ")"
+def _search_text_match(term: str, *fields: str) -> str:
+    """Match the folded literal within a single field, just as the highlighter does."""
+    return "(" + " OR ".join(f"ytl_contains({field}, {term})" for field in fields) + ")"
 
 
 def _title_or_id_match(
-    pattern: str, search_fields: Collection[str], title: str, *identifiers: str,
+    term: str, search_fields: Collection[str], title: str, *identifiers: str,
 ) -> str:
     columns = [title] if title and "titles" in search_fields else []
     if "ids" in search_fields:
         columns.extend(identifiers)
-    return _search_text_match(pattern, *columns) if columns else "0"
+    return _search_text_match(term, *columns) if columns else "0"
 
 
 def _video_candidate_query(
@@ -523,7 +519,7 @@ def _video_candidate_query(
     has_video_search_matches: bool = False,
     has_annotation_search_matches: bool = False,
 ) -> tuple[str, dict[str, Any]]:
-    params: dict[str, Any] = {"query": f"%{_omni_like_pattern(query.strip())[1:-1]}%"}
+    params: dict[str, Any] = {"query": query.strip().casefold()}
     active_search_fields = {"titles", "descriptions", "ids"} if search_fields is None else search_fields
     if search_fields is None and scope != "channel":
         active_search_fields.add("channel_names")
@@ -533,7 +529,7 @@ def _video_candidate_query(
     if "channel_names" in active_search_fields:
         search_clauses.append(_search_text_match(":query", "ch.title", "ch.aliases"))
     if "descriptions" in active_search_fields:
-        search_clauses.append("lower(COALESCE(v.description, '')) LIKE :query ESCAPE '\\'")
+        search_clauses.append(_search_text_match(":query", "v.description"))
     if has_video_search_matches:
         search_clauses.append(
             "EXISTS (SELECT 1 FROM temp.video_collection_search_matches matches "
@@ -545,7 +541,7 @@ def _video_candidate_query(
             "WHERE matches.video_id = v.video_id)"
         )
     query_match_sql = " OR ".join(search_clauses) or "0"
-    query_clause = f"AND (:query = '%%' OR ({query_match_sql}))"
+    query_clause = f"AND (:query = '' OR ({query_match_sql}))"
     history_scope_clause = ""
     if playlist_id:
         params["playlist_id"] = playlist_id
@@ -1391,11 +1387,10 @@ def channel_list_data(
     limit: int = 100,
     offset: int = 0,
 ) -> dict[str, Any]:
-    pattern = _omni_like_pattern(query.strip())
     limit = max(1, min(int(limit), 500))
     offset = max(0, int(offset))
     params: dict[str, Any] = {
-        "pattern": pattern,
+        "term": query.strip().casefold(),
         "subscribed_only": int(subscribed_only),
     }
     category_sql = """
@@ -1410,11 +1405,8 @@ def channel_list_data(
           SELECT channels.*, {category_sql} AS list_category
           FROM channels
           WHERE (
-              :pattern = '%%'
-              OR lower(
-                   title || ' ' || channel_id || ' ' || aliases || ' ' || description || ' ' ||
-                   status || ' ' || status_reason
-                 ) LIKE :pattern ESCAPE '\\'
+              :term = ''
+              OR {_search_text_match(":term", "title", "channel_id", "aliases", "description", "status", "status_reason")}
             )
             AND (:subscribed_only = 0 OR subscribed = 1)
         )
@@ -1740,11 +1732,6 @@ def _clip_relative_sort_date(label: str, observed_at: str) -> str:
     return (
         observed - timedelta(seconds=count * seconds_per_unit[unit])
     ).date().isoformat()
-
-
-def _omni_like_pattern(query: str) -> str:
-    escaped = query.casefold().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-    return f"%{escaped}%"
 
 
 def _date_only_sort_at(value: str, timezone_name: str) -> str:
@@ -2256,9 +2243,9 @@ def _omni_video_sql_data(
     )
     _populate_omni_video_facet_table(conn, matches.facets)
 
-    video_title_match = _title_or_id_match(":pattern", search_fields, "v.title", "v.video_id")
-    video_channel_match = _search_text_match(":pattern", "ch.title", "ch.aliases")
-    video_description_match = "lower(v.description) LIKE :pattern ESCAPE '\\'"
+    video_title_match = _title_or_id_match(":term", search_fields, "v.title", "v.video_id")
+    video_channel_match = _search_text_match(":term", "ch.title", "ch.aliases")
+    video_description_match = _search_text_match(":term", "v.description")
     video_matches = []
     if query:
         if search_fields & {"titles", "ids"}:
@@ -3128,10 +3115,10 @@ def _clip_candidates(
 ) -> Iterable[dict[str, Any]]:
     query = request.query
     clip_title_match = _title_or_id_match(
-        ":pattern", request.fields, "c.title", "c.clip_id", "c.source_video_id",
+        ":term", request.fields, "c.title", "c.clip_id", "c.source_video_id",
     )
     clip_channel_match = _search_text_match(
-        ":pattern", "owner.title", "c.owner_title", "owner.aliases",
+        ":term", "owner.title", "c.owner_title", "owner.aliases",
         "source_channel.title", "source_channel.aliases",
     )
     clip_matches = []
@@ -3178,10 +3165,10 @@ def _playlist_candidates(
 ) -> Iterable[dict[str, Any]]:
     query = request.query
     playlist_title_match = _title_or_id_match(
-        ":pattern", request.fields, "p.title", "p.playlist_id", "p.owner_channel_id",
+        ":term", request.fields, "p.title", "p.playlist_id", "p.owner_channel_id",
     )
-    playlist_channel_match = _search_text_match(":pattern", "owner.title", "owner.aliases")
-    playlist_description_match = "lower(p.description) LIKE :pattern ESCAPE '\\'"
+    playlist_channel_match = _search_text_match(":term", "owner.title", "owner.aliases")
+    playlist_description_match = _search_text_match(":term", "p.description")
     playlist_matches = []
     if query:
         if request.fields & {"titles", "ids"}:
@@ -3247,9 +3234,9 @@ def _channel_candidates(
     *, has_annotations: bool, annotation_sql: str,
 ) -> Iterable[dict[str, Any]]:
     query = request.query
-    channel_id_match = _search_text_match(":pattern", "ch.channel_id")
-    channel_name_match = _search_text_match(":pattern", "ch.title", "ch.aliases")
-    channel_description_match = "lower(ch.description || ' ' || ch.status_reason) LIKE :pattern ESCAPE '\\'"
+    channel_id_match = _search_text_match(":term", "ch.channel_id")
+    channel_name_match = _search_text_match(":term", "ch.title", "ch.aliases")
+    channel_description_match = _search_text_match(":term", "ch.description", "ch.status_reason")
     channel_matches = []
     if query:
         if "ids" in request.fields:
@@ -3379,7 +3366,7 @@ def _hidden_slot_candidates(conn: sqlite3.Connection, params: dict[str, Any]) ->
         FROM playlist_items pi
         JOIN playlists p ON p.playlist_id = pi.playlist_id
         WHERE pi.video_id IS NULL
-          AND 'unavailable video' LIKE :pattern ESCAPE '\\'
+          AND ytl_contains('Unavailable video', :term)
         """,
         params,
     ):
@@ -3426,7 +3413,7 @@ def _select_omni_candidates(
     video_channel_id = request.scope.channel_id
     video_source = request.scope.video_source
     params = {
-        "pattern": _omni_like_pattern(query) if query else "%",
+        "term": query.casefold(),
         "playlist_group_key": request.scope.playlist_group,
         "channel_group_key": request.scope.channel_group,
         "video_source": video_source,
@@ -3972,7 +3959,7 @@ def _history_filter_conditions(
         if "descriptions" in active_search_fields:
             search_conditions.append(_search_text_match("?1", "v.description"))
         if search_conditions:
-            params.append(_omni_like_pattern(normalized_query))
+            params.append(normalized_query.casefold())
         conditions.append(f"({' OR '.join(search_conditions)})" if search_conditions else "0")
     normalized_channel_id = channel_id.strip()
     if normalized_channel_id:
