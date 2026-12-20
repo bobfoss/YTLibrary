@@ -2158,7 +2158,7 @@ class WorkerQueueTests(unittest.TestCase):
                 opener,
                 "PLexample",
                 "https://example.test/playlist.jpg",
-                core.DEFAULT_THUMB_DIR,
+                db_path.parent / "thumbs",
             )
             conn = core.connect(db_path)
             try:

@@ -135,6 +135,9 @@ never a credential from the checkout or the YouTube session.
 Store cached artwork as a logical path, not a machine location. `thumbs/`
 names playlist covers, `video_thumbs/` names watch and channel artwork and
 `archivarix_thumbs/` names recovered artwork, including recovered avatars.
+Clip source images, clip and source owners, playlist owners and collaborators
+use the bound video folder. Standalone workers without explicit cache paths
+default to folders beside their database.
 Each prefix maps only to the corresponding configured cache. A previously
 stored checkout-relative folder is accepted if it is still the configured
 folder for this library. Never look in another library on a miss. An explicit

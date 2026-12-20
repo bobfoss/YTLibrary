@@ -33,8 +33,6 @@ from .config import (
 )
 from .core import (
     DEFAULT_DISPLAY_TIMEZONE,
-    DEFAULT_THUMB_DIR,
-    DEFAULT_VIDEO_THUMB_DIR,
     HISTORY_BATCH_DELAY_SECONDS,
     HISTORY_BATCH_SIZE,
     FeedStopped,
@@ -135,6 +133,7 @@ from .core import (
     youtube_takeout_match_count,
 )
 from .my_activity import MyActivityError, fetch_my_activity_pages
+from .thumbnails import ThumbnailKind
 from .network import ProxyUnavailableError, probe_socks5_proxy, proxy_unavailable_error
 from .plugins import PluginManager, PluginTaskWorker
 from .request_pacing import QueueRateLimitStop, queue_rate_limit_stop, stop_on_http_429
@@ -716,6 +715,7 @@ class ClipWorker(_ThreadWorkerLifecycle):
         *,
         proxy_url: str = "",
         plugin_manager: PluginManager | None = None,
+        video_thumb_dir: Path | None = None,
     ) -> dict[str, Any]:
         return self._start_background(
             self._run,
@@ -726,6 +726,7 @@ class ClipWorker(_ThreadWorkerLifecycle):
                 dict(row),
                 proxy_url,
                 plugin_manager,
+                video_thumb_dir,
             ),
             started_message="Clip worker started",
             already_running_message="Clip worker already running",
@@ -747,10 +748,12 @@ class ClipWorker(_ThreadWorkerLifecycle):
         row: dict[str, Any],
         proxy_url: str,
         plugin_manager: PluginManager | None = None,
+        video_thumb_dir: Path | None = None,
     ) -> None:
         queue_id = int(row.get("queue_id") or 0)
         clip_id = str(row.get("clip_id") or "").strip()
         task_type = str(row.get("task_type") or "scan").strip()
+        video_thumb_dir = video_thumb_dir or db_path.parent / ThumbnailKind.VIDEO
         conn = connect(db_path)
         try:
             if not cookie_file.is_file():
@@ -828,7 +831,7 @@ class ClipWorker(_ThreadWorkerLifecycle):
                     opener,
                     source_video_id,
                     source_thumbnail_url,
-                    DEFAULT_VIDEO_THUMB_DIR,
+                    video_thumb_dir,
                 )
             owner_thumbnail_url = str(metadata.get("owner_thumbnail_url") or "").strip()
             if owner_thumbnail_url:
@@ -836,7 +839,7 @@ class ClipWorker(_ThreadWorkerLifecycle):
                     opener,
                     str(metadata.get("owner_channel_id") or f"clip-{clip_id}"),
                     owner_thumbnail_url,
-                    DEFAULT_VIDEO_THUMB_DIR,
+                    video_thumb_dir,
                     referer_url=f"https://www.youtube.com/clip/{clip_id}",
                 )
             source_channel_thumbnail_url = str(
@@ -847,7 +850,7 @@ class ClipWorker(_ThreadWorkerLifecycle):
                     opener,
                     str(metadata.get("source_channel_id") or f"clip-source-{clip_id}"),
                     source_channel_thumbnail_url,
-                    DEFAULT_VIDEO_THUMB_DIR,
+                    video_thumb_dir,
                     referer_url=f"https://www.youtube.com/clip/{clip_id}",
                 )
             with conn:
@@ -970,6 +973,8 @@ class PlaylistScanWorker(_ThreadWorkerLifecycle):
         proxy_url: str = "",
         timezone_name: str = DEFAULT_DISPLAY_TIMEZONE,
         date_config: dict[str, Any] | None = None,
+        video_thumb_dir: Path | None = None,
+        playlist_thumb_dir: Path | None = None,
     ) -> dict[str, Any]:
         return self._start_background(
             self._run,
@@ -985,6 +990,8 @@ class PlaylistScanWorker(_ThreadWorkerLifecycle):
                 proxy_url,
                 timezone_name,
                 date_config,
+                video_thumb_dir,
+                playlist_thumb_dir,
             ),
             started_message="Playlist scan started",
             already_running_message="Playlist scan already running",
@@ -1010,7 +1017,11 @@ class PlaylistScanWorker(_ThreadWorkerLifecycle):
         proxy_url: str = "",
         timezone_name: str = DEFAULT_DISPLAY_TIMEZONE,
         date_config: dict[str, Any] | None = None,
+        video_thumb_dir: Path | None = None,
+        playlist_thumb_dir: Path | None = None,
     ) -> None:
+        video_thumb_dir = video_thumb_dir or db_path.parent / ThumbnailKind.VIDEO
+        playlist_thumb_dir = playlist_thumb_dir or db_path.parent / ThumbnailKind.PLAYLIST
         conn = connect(db_path)
         runs = WorkerRunRecorder(conn, "playlist")
         requested_queue_id = queue_id
@@ -1039,7 +1050,7 @@ class PlaylistScanWorker(_ThreadWorkerLifecycle):
             found = 0
             failed = 0
             while True:
-                rows = playlist_scan_queue_rows(conn, queue_id=requested_queue_id)
+                rows = playlist_scan_queue_rows(conn, limit=1, queue_id=requested_queue_id)
                 if not rows:
                     break
                 if limit and processed >= limit:
@@ -1055,7 +1066,7 @@ class PlaylistScanWorker(_ThreadWorkerLifecycle):
                         log_playlist_scan_event(conn, run_id, "warn", "Playlist scan stopped by request")
                     return
 
-                queue_id = int(row["queue_id"]) if "queue_id" in row.keys() else 0
+                queue_id = int(row["queue_id"])
                 playlist_id = row["playlist_id"]
                 title = row["title"] or playlist_id
                 payload = worker_queue_payload(row)
@@ -1067,11 +1078,7 @@ class PlaylistScanWorker(_ThreadWorkerLifecycle):
                 current_playlist_id = playlist_id
                 if row["task_type"] == "discover":
                     try:
-                        discovery_mode = (
-                            str(row["source_key"] or "all").strip().lower()
-                            if "source_key" in row.keys()
-                            else "all"
-                        )
+                        discovery_mode = str(row["source_key"] or "all").strip().lower()
                         if discovery_mode not in {"all", "new"}:
                             discovery_mode = "all"
                         _opener, discovered_records = fetch_current_youtube_playlists(
@@ -1162,11 +1169,7 @@ class PlaylistScanWorker(_ThreadWorkerLifecycle):
                                     manual=is_new,
                                     payload={"date_collection_manual": True} if row["manual"] else None,
                                 )
-                            if queue_id:
-                                conn.execute(
-                                    "DELETE FROM worker_queue WHERE queue_id = ?",
-                                    (queue_id,),
-                                )
+                            remove_worker_queue_entry(conn, queue_id)
                             processed += 1
                             found += int(discovery_stats["inserted"])
                             remaining = worker_queue_type_count(conn, "playlist")
@@ -1208,11 +1211,7 @@ class PlaylistScanWorker(_ThreadWorkerLifecycle):
                             failed += 1
                             message = f"Playlist discovery failed: {exc}"
                             log_playlist_scan_event(conn, run_id, "error", message)
-                            if queue_id:
-                                conn.execute(
-                                    "DELETE FROM worker_queue WHERE queue_id = ?",
-                                    (queue_id,),
-                                )
+                            remove_worker_queue_entry(conn, queue_id)
                             runs.update(
                                 run_id,
                                 total=run_total,
@@ -1229,7 +1228,6 @@ class PlaylistScanWorker(_ThreadWorkerLifecycle):
                 error = ""
                 ytdlp_error = ""
                 web_error = ""
-                web_attempted = False
                 ytdlp_count = 0
                 web_count = 0
                 videos: list[dict[str, Any]] = []
@@ -1352,11 +1350,7 @@ class PlaylistScanWorker(_ThreadWorkerLifecycle):
                                 ),
                                 playlist_id,
                             )
-                        if queue_id:
-                            conn.execute(
-                                "DELETE FROM worker_queue WHERE queue_id = ?",
-                                (queue_id,),
-                            )
+                        remove_worker_queue_entry(conn, queue_id)
                         remaining = worker_queue_type_count(conn, "playlist")
                         runs.update(
                             run_id,
@@ -1424,7 +1418,7 @@ class PlaylistScanWorker(_ThreadWorkerLifecycle):
                         opener,
                         owner_channel_id,
                         owner_thumbnail_url,
-                        DEFAULT_VIDEO_THUMB_DIR,
+                        video_thumb_dir,
                         referer_url=playlist_url,
                     )
                 collaborators = playlist_metadata.get("collaborators") or []
@@ -1440,7 +1434,7 @@ class PlaylistScanWorker(_ThreadWorkerLifecycle):
                             opener,
                             collaborator_id,
                             collaborator_thumbnail_url,
-                            DEFAULT_VIDEO_THUMB_DIR,
+                            video_thumb_dir,
                             referer_url=playlist_url,
                         )
                 thumbnail_url = str(playlist_metadata.get("thumbnail_url") or "").strip()
@@ -1449,7 +1443,7 @@ class PlaylistScanWorker(_ThreadWorkerLifecycle):
                         opener,
                         playlist_id,
                         thumbnail_url,
-                        DEFAULT_THUMB_DIR,
+                        playlist_thumb_dir,
                     )
                 header_expected_count = int(header_metadata.get("video_count") or 0)
                 expected_count = header_expected_count or ytdlp_expected_count
@@ -1460,11 +1454,7 @@ class PlaylistScanWorker(_ThreadWorkerLifecycle):
                 )
                 exact_count_required = (
                     playlist_id != LIKED_VIDEOS_PLAYLIST_ID
-                    and playlist_scan_requires_exact_count(
-                        header_metadata,
-                        known_owner_channel_id=row["owner_channel_id"] if "owner_channel_id" in row.keys() else "",
-                        known_visibility=row["visibility"] if "visibility" in row.keys() else "",
-                    )
+                    and playlist_scan_requires_exact_count(header_metadata)
                 )
                 previous_scan_count = int(row["video_count"] or 0)
                 if status == "ok" and not header_count_available and not ytdlp_expected_count:
@@ -1506,7 +1496,6 @@ class PlaylistScanWorker(_ThreadWorkerLifecycle):
                                 "valid",
                                 "Authenticated YouTube playlist request accepted.",
                             )
-                        web_attempted = True
                         try:
                             web_videos = scan_playlist_videos(
                                 opener,
@@ -1548,13 +1537,11 @@ class PlaylistScanWorker(_ThreadWorkerLifecycle):
                             f"yt-dlp failed: {ytdlp_error[:500]}; web fallback parsed {web_count} videos, "
                             f"but {expected_source} says {expected_count} videos"
                         )
-                    elif web_attempted:
+                    else:
                         error = (
                             f"yt-dlp parsed {ytdlp_count} videos; web fallback parsed {web_count} videos, "
                             f"but {expected_source} says {expected_count} videos"
                         )
-                    else:
-                        error = f"Parsed {len(videos)} videos, but {expected_source} says {expected_count} videos"
                     if web_error:
                         error += f"; web fallback failed: {web_error[:500]}"
                 with conn:
@@ -1734,8 +1721,7 @@ class PlaylistScanWorker(_ThreadWorkerLifecycle):
                         run_id=run_id,
                     )
                 with conn:
-                    if queue_id:
-                        conn.execute("DELETE FROM worker_queue WHERE queue_id = ?", (queue_id,))
+                    remove_worker_queue_entry(conn, queue_id)
                     remaining = worker_queue_type_count(conn, "playlist")
                     runs.update(
                         run_id,
@@ -3447,6 +3433,7 @@ class WorkerQueueDispatcher(_ThreadWorkerLifecycle):
                         row,
                         proxy_url=proxy_url,
                         plugin_manager=plugin_manager,
+                        video_thumb_dir=thumb_dir,
                     )
                     if result.get("started"):
                         with self._lock:
@@ -3507,6 +3494,10 @@ class WorkerQueueDispatcher(_ThreadWorkerLifecycle):
                         proxy_url=proxy_url,
                         timezone_name=timezone_name,
                         date_config=config,
+                        video_thumb_dir=thumb_dir,
+                        playlist_thumb_dir=(
+                            config_path(config, "thumbnail_dir") if config and config.get("thumbnail_dir") else None
+                        ),
                     )
                     launched = bool(result.get("started"))
                     if launched:

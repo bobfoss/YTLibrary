@@ -539,7 +539,7 @@ class CoreHelperTests(unittest.TestCase):
                 time.sleep(0.01)
             self.assertFalse(worker.is_alive())
 
-    def test_local_asset_path_maps_external_thumbnail_storage_to_web_path(self) -> None:
+    def test_external_thumbnail_storage_maps_to_logical_web_path(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             external = Path(temp_dir) / "storage" / "images"
             with patch.object(core, "request_bytes", return_value=(b"thumbnail", "image/jpeg")):

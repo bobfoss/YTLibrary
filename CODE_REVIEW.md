@@ -116,12 +116,9 @@ priority, per-service limits, plugin failure and interrupted retries, queue
 holds, 429 and cleanup on exceptions. These tests use real dispatch threads
 and local fixtures; they do not authorize concurrent production profiles.
 
-**Separate follow-up before sharing media roots.** Clip and playlist worker
-cache writes still use repository defaults for some thumbnails. The cache
-helpers in `core.py` also serialize paths relative to the application root.
-Review the writer, persisted path and asset-serving rules together, including
-existing links and config roots outside the checkout. Test two distinct
-images for the same ID before changing those paths.
+**Media binding (P4).** Clip and playlist workers now use the same selected
+locations as the other writers and the [thumbnail resolver](yt_library/thumbnails.py).
+No shared media cache is assumed.
 
 ### R6. Bind the paths and execution target at entry
 
@@ -304,7 +301,7 @@ checks when evaluating that boundary; see [remaining work](TODO.md).
 | P1 | A repeated discovery token returned a partial list that deleted an omitted owned playlist and its unretained videos. A short History batch could also end verification. | Checked pagination, cancellation and retries through [both workers and the CLI](tests/test_feed_discovery.py). |
 | P2 | A valid session alone does not identify the intended owner. | Separate account identity verification from any future enrollment policy. |
 | P3 | Channel fallback used the checkout's Archivarix cookie instead of the selected library's. | [Direct and video-discovered channels](tests/test_channel_jobs.py) now use the dispatch binding. Failures retain queue and subject semantics. |
-| P4 | Thumbnail writers and HTTP resolution assumed checkout paths. | [Storage and serving](tests/test_thumbnails.py) now round-trip library paths, including external folders. Verify clip and playlist worker bindings next. |
+| P4 | Thumbnail writers and HTTP resolution assumed checkout paths. | [Storage](tests/test_thumbnails.py), [clip](tests/test_clip_jobs.py) and [playlist](tests/test_playlist_jobs.py) tests cover configured folders, different bytes for identical names and external roots. |
 | P5 | A tab can survive replacement of the listener; retained navigation also spans libraries. | Bind the document and requests to the originating library. |
 | P6 | Different database names under one configuration directory can still share sibling files. | Check conflicting storage before operating multiple libraries. |
 | P7 | Process pacing and service resume intent have a wider lifetime than a runtime. | Define ownership and verify replacement semantics. |

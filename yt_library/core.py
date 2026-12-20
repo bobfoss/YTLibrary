@@ -120,8 +120,6 @@ if hasattr(sys.stderr, "reconfigure"):
 
 
 ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_THUMB_DIR = ROOT / "thumbs"
-DEFAULT_VIDEO_THUMB_DIR = ROOT / "video_thumbs"
 HISTORY_BATCH_SIZE = 1000
 RECENT_HISTORY_BATCH_SIZE = 200
 HISTORY_BATCH_DELAY_SECONDS = 10.0

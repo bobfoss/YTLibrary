@@ -10,8 +10,6 @@ On the isolated refactor branch, follow the [post-refactor review](CODE_REVIEW.m
 Keep account enrollment, profile selection and migration policy separate
 from these preparations.
 
-- Bind the remaining clip and playlist worker caches to the selected
-  library's thumbnail directories (P4).
 - Bind browser work to its originating library and check for overlapping
   storage, process pacing and restart state (P5–P7).
 - Consolidate Takeout playlist imports and reduce large workflow owners behind
