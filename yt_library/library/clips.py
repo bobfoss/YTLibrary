@@ -1,7 +1,45 @@
 """Clip-page evidence describes a Clip, not its underlying video."""
 
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass
 import re
-from typing import Literal
+from typing import Any, Literal
+
+from ..links import youtube_channel_id_from_url
+
+
+@dataclass(frozen=True, slots=True)
+class ClipOwner:
+    channel_id: str = ""
+    title: str = ""
+    thumbnail_url: str = ""
+    thumbnail_path: str = ""
+
+    @classmethod
+    def from_record(cls, record: Mapping[str, Any]) -> ClipOwner:
+        def text(key: str) -> str:
+            return str(record.get(key) or "").strip()
+
+        return cls(
+            text("owner_channel_id") or youtube_channel_id_from_url(text("owner_channel_url")),
+            text("owner_title"), text("owner_thumbnail_url"), text("owner_thumbnail_path"),
+        )
+
+    def merged(self, previous: ClipOwner, fallback: tuple[str, str]) -> ClipOwner:
+        """An inferred link is never authority to edit a canonical channel."""
+        if self.channel_id and self.channel_id != previous.channel_id:
+            return self
+        if previous.channel_id and not self.channel_id:
+            return previous
+        title = self.title or previous.title
+        owner_id = self.channel_id
+        if not owner_id and (not title or title.casefold() == fallback[1]):
+            owner_id = fallback[0]
+        return ClipOwner(
+            owner_id, title, self.thumbnail_url or previous.thumbnail_url, self.thumbnail_path or previous.thumbnail_path,
+        )
 
 
 def clip_age_label(value: str) -> str:

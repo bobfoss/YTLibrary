@@ -92,7 +92,7 @@ from .library.channels import (
     merge_channel_metadata,
     normalize_channel_notification_level,
 )
-from .library.clips import clip_age_label, clip_page_availability
+from .library.clips import ClipOwner, clip_age_label, clip_page_availability
 from .library.playlists import (
     PLAYLIST_MATCH_TYPE_NOTES as PLAYLIST_MATCH_TYPE_NOTES,
     playlist_match_type_label as playlist_match_type_label,
@@ -4234,27 +4234,24 @@ def fetch_clip_metadata(
     )
 
 
-def _library_owner_identity(conn: sqlite3.Connection) -> dict[str, str]:
-    library_channel_id, _library_owner_name = library_playlist_owner_identity(conn)
-    row = conn.execute(
+def _clip_owners(conn: sqlite3.Connection, ids: list[str]) -> dict[str, ClipOwner]:
+    rows = conn.execute(
         """
-        SELECT p.owner_channel_id,
-               COALESCE(c.title, '') AS title,
-               COALESCE(c.thumbnail_url, '') AS thumbnail_url,
-               COALESCE(c.thumbnail_path, '') AS thumbnail_path,
-               COUNT(*) AS playlist_count
-        FROM playlists p
-        LEFT JOIN channels c ON c.channel_id = p.owner_channel_id
-        WHERE p.ownership = 'mine'
-          AND p.owner_channel_id IS NOT NULL
-          AND (? = '' OR p.owner_channel_id = ?)
-        GROUP BY p.owner_channel_id
-        ORDER BY playlist_count DESC, p.owner_channel_id
-        LIMIT 1
+        SELECT clip_id, owner_channel_id, owner_title, owner_thumbnail_url, owner_thumbnail_path
+        FROM clips WHERE clip_id IN (SELECT value FROM json_each(?))
         """,
-        (library_channel_id, library_channel_id),
-    ).fetchone()
-    return dict(row) if row else {}
+        (json.dumps(ids),),
+    )
+    return {row["clip_id"]: ClipOwner.from_record(dict(row)) for row in rows}
+
+
+def _clip_owner_fallback(conn: sqlite3.Connection, records: list[dict[str, Any]]) -> tuple[str, str]:
+    if any(
+        record.get("ownership") == "mine" and not str(record.get("owner_channel_id") or "").strip()
+        for record in records
+    ):
+        return library_playlist_owner_identity(conn)
+    return "", ""
 
 
 def save_clip_metadata(
@@ -4265,10 +4262,20 @@ def save_clip_metadata(
     fetched: bool = False,
 ) -> None:
     clip_id = str(record.get("clip_id") or "").strip()
-    source_video_id = str(record.get("source_video_id") or "").strip()
     if not clip_id:
         raise ValueError("Clip metadata needs a clip ID")
-    now = observed_at or utc_now()
+    begin_write(conn)
+    previous = _clip_owners(conn, [clip_id]).get(clip_id, ClipOwner())
+    _save_clip(
+        conn, clip_id, record, previous, _clip_owner_fallback(conn, [record]), observed_at or utc_now(), fetched=fetched,
+    )
+
+
+def _save_clip(
+    conn: sqlite3.Connection, clip_id: str, record: dict[str, Any], previous: ClipOwner,
+    fallback: tuple[str, str], now: str, *, fetched: bool,
+) -> ClipOwner:
+    source_video_id = str(record.get("source_video_id") or "").strip()
     if source_video_id:
         source_channel_id = upsert_channel(
             conn,
@@ -4300,20 +4307,14 @@ def save_clip_metadata(
             updated_at=now,
         )
     clipped_at_text = clip_age_label(str(record.get("clipped_at_text") or ""))
-    owner = _library_owner_identity(conn) if record.get("ownership") == "mine" else {}
-    owner_channel_id = str(record.get("owner_channel_id") or owner.get("owner_channel_id") or "").strip()
-    owner_title = str(record.get("owner_title") or owner.get("title") or "").strip()
-    if owner_channel_id:
-        owner_channel_id = upsert_channel(
-            conn,
-            owner_channel_id,
-            title=owner_title,
-            url=str(record.get("owner_channel_url") or "").strip(),
-            thumbnail_url=str(record.get("owner_thumbnail_url") or owner.get("thumbnail_url") or "").strip(),
-            thumbnail_path=str(record.get("owner_thumbnail_path") or owner.get("thumbnail_path") or "").strip(),
-            source="youtube",
-            updated_at=now,
+    observed = ClipOwner.from_record(record)
+    if observed.channel_id:
+        upsert_channel(
+            conn, observed.channel_id, title=observed.title,
+            thumbnail_url=observed.thumbnail_url, thumbnail_path=observed.thumbnail_path,
+            source="youtube", updated_at=now,
         )
+    owner = observed.merged(previous, fallback if record.get("ownership") == "mine" else ("", ""))
     conn.execute(
         """
         INSERT INTO clips(
@@ -4327,10 +4328,10 @@ def save_clip_metadata(
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(clip_id) DO UPDATE SET
           title=COALESCE(NULLIF(excluded.title, ''), clips.title),
-          owner_channel_id=COALESCE(excluded.owner_channel_id, clips.owner_channel_id),
-          owner_title=COALESCE(NULLIF(excluded.owner_title, ''), clips.owner_title),
-          owner_thumbnail_url=COALESCE(NULLIF(excluded.owner_thumbnail_url, ''), clips.owner_thumbnail_url),
-          owner_thumbnail_path=COALESCE(NULLIF(excluded.owner_thumbnail_path, ''), clips.owner_thumbnail_path),
+          owner_channel_id=excluded.owner_channel_id,
+          owner_title=excluded.owner_title,
+          owner_thumbnail_url=excluded.owner_thumbnail_url,
+          owner_thumbnail_path=excluded.owner_thumbnail_path,
           ownership=CASE WHEN excluded.ownership <> 'unknown' THEN excluded.ownership ELSE clips.ownership END,
           source_video_id=COALESCE(excluded.source_video_id, clips.source_video_id),
           start_ms=COALESCE(excluded.start_ms, clips.start_ms),
@@ -4362,10 +4363,10 @@ def save_clip_metadata(
         (
             clip_id,
             str(record.get("title") or "").strip(),
-            owner_channel_id or None,
-            owner_title,
-            str(record.get("owner_thumbnail_url") or "").strip(),
-            str(record.get("owner_thumbnail_path") or "").strip(),
+            owner.channel_id or None,
+            owner.title,
+            owner.thumbnail_url,
+            owner.thumbnail_path,
             str(record.get("ownership") or "unknown").strip(),
             source_video_id or None,
             int(record.get("start_ms") or 0) or None,
@@ -4385,25 +4386,28 @@ def save_clip_metadata(
             now,
         ),
     )
+    return owner
 
 
 def save_discovered_clips(
     conn: sqlite3.Connection,
     records: list[dict[str, Any]],
 ) -> dict[str, Any]:
-    existing_ids = {row["clip_id"] for row in conn.execute("SELECT clip_id FROM clips")}
+    begin_write(conn)
+    ids = [str(record.get("clip_id") or "").strip() for record in records]
+    owners = _clip_owners(conn, ids)
+    fallback = _clip_owner_fallback(conn, records)
     new_ids: list[str] = []
     now = utc_now()
-    for feed_ordinal, source_record in enumerate(records, start=1):
-        record = dict(source_record)
-        record["youtube_feed_ordinal"] = feed_ordinal
-        clip_id = str(record.get("clip_id") or "").strip()
+    for ordinal, (clip_id, record) in enumerate(zip(ids, records), start=1):
         if not clip_id:
             continue
-        if clip_id not in existing_ids:
-            existing_ids.add(clip_id)
+        if clip_id not in owners:
             new_ids.append(clip_id)
-        save_clip_metadata(conn, record, observed_at=now, fetched=False)
+        owners[clip_id] = _save_clip(
+            conn, clip_id, dict(record, youtube_feed_ordinal=ordinal), owners.get(clip_id, ClipOwner()),
+            fallback, now, fetched=False,
+        )
     return {
         "discovered": len(records),
         "inserted": len(new_ids),
@@ -4420,7 +4424,7 @@ def library_playlist_owner_identity(conn: sqlite3.Connection) -> tuple[str, str]
     row = conn.execute(
         """
         SELECT COALESCE(p.owner_channel_id, '') AS owner_channel_id,
-               lower(trim(COALESCE(c.title, ''))) AS owner_name,
+               trim(COALESCE(c.title, '')) AS owner_name,
                COUNT(*) AS playlist_count
         FROM playlists p
         LEFT JOIN channels c ON c.channel_id = p.owner_channel_id
@@ -4433,7 +4437,7 @@ def library_playlist_owner_identity(conn: sqlite3.Connection) -> tuple[str, str]
     ).fetchone()
     if not row:
         return "", ""
-    return str(row["owner_channel_id"] or ""), str(row["owner_name"] or "")
+    return str(row["owner_channel_id"] or ""), str(row["owner_name"] or "").casefold()
 
 
 def dominant_playlist_owner_identity(

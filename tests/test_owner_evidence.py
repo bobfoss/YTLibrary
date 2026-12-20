@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from tests.library_fixture import CHANNEL, PLAYLIST, VIDEO, create_library
+from tests.library_fixture import CHANNEL, CLIP, PLAYLIST, VIDEO, create_library
 from yt_library import core, queries
 from yt_library.config import config_path, load_config
 from yt_library.library.playlists import playlist_ownership
@@ -113,3 +113,99 @@ class OwnerEvidenceTests(unittest.TestCase):
             core.save_playlist_scan(self.db, FOREIGN, [], "ok", "", changed)
         self.assertEqual(self.playlist(), (CHANNEL, "mine"))
         self.assertIsNone(self.db.execute("SELECT library_missing_at FROM playlists WHERE playlist_id=?", (FOREIGN,)).fetchone()[0])
+
+    def test_mine_does_not_authorize_copying_our_channel_onto_another_owner(self) -> None:
+        with self.db:
+            core.upsert_channel(self.db, CHANNEL, thumbnail_url="amber-url", thumbnail_path="amber.png")
+            core.upsert_channel(self.db, OTHER, title="Existing", thumbnail_path="other.png")
+            core.save_clip_metadata(self.db, dict(clip_id=CLIP, owner_channel_id=OTHER, ownership="mine"), fetched=True)
+            core.save_discovered_clips(self.db, [dict(clip_id=CLIP, ownership="mine")])
+        item = queries.clip_detail_data(self.db, CLIP)
+        self.assertEqual((item["owner_channel_id"], item["resolved_owner_title"], item["resolved_owner_thumbnail_path"]),
+                         (OTHER, "Existing", "other.png"))
+        self.assertEqual(item["ownership"], "mine")
+        self.assertEqual(tuple(self.db.execute(
+            "SELECT title, thumbnail_url, thumbnail_path FROM channels WHERE channel_id=?", (OTHER,),
+        ).fetchone()), ("Existing", "", "other.png"))
+
+    def test_title_without_id_cannot_rename_a_channel_or_replace_an_identified_owner(self) -> None:
+        with self.db:
+            core.save_clip_metadata(self.db, dict(clip_id=CLIP, ownership="mine", owner_title="Someone else",
+                                                  owner_thumbnail_path="other.png"))
+        clip = queries.clip_detail_data(self.db, CLIP)
+        self.assertIsNone(clip["owner_channel_id"])
+        self.assertEqual(clip["owner_title"], "Someone else")
+        self.assertEqual(self.db.execute("SELECT title FROM channels WHERE channel_id=?", (CHANNEL,)).fetchone()[0], TITLE)
+        with self.db:
+            core.save_discovered_clips(self.db, [dict(clip_id=CLIP, ownership="mine")])
+        self.assertIsNone(queries.clip_detail_data(self.db, CLIP)["owner_channel_id"])
+
+    def test_ownership_fallback_is_batch_local_and_never_writes_back_inferred_identity(self) -> None:
+        with self.db:
+            core.upsert_channel(self.db, CHANNEL, title="Straße", thumbnail_path="amber.png", source="channel")
+        statements = []
+        self.db.set_trace_callback(statements.append)
+        try:
+            with self.db:
+                saved = core.save_discovered_clips(self.db, [
+                    dict(clip_id=f"UgkBatch{i}", ownership="mine") for i in range(30)
+                ] + [dict(clip_id="UgkBatch0", ownership="mine")])
+        finally:
+            self.db.set_trace_callback(None)
+        self.assertEqual((saved["inserted"], saved["updated"]), (30, 1))
+        self.assertEqual(len([s for s in statements if "FROM playlists" in s]), 1)
+        self.assertEqual(self.db.execute("SELECT metadata_source FROM channels").fetchone()[0], "channel")
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM clips WHERE owner_channel_id=?", (CHANNEL,)).fetchone()[0], 30)
+        self.assertEqual(queries.clip_detail_data(self.db, "UgkBatch1")["resolved_owner_thumbnail_path"], "amber.png")
+        with self.db:
+            core.save_clip_metadata(self.db, dict(clip_id=CLIP, owner_title="STRASSE", ownership="mine"))
+        self.assertEqual(queries.clip_detail_data(self.db, CLIP)["owner_channel_id"], CHANNEL)
+        self.assertEqual(self.db.execute("SELECT title FROM channels").fetchone()[0], "Straße")
+
+    def test_new_confirmed_clip_owner_never_keeps_the_previous_owners_fields(self) -> None:
+        with self.db:
+            core.save_clip_metadata(self.db, dict(clip_id=CLIP, owner_channel_id=OTHER, owner_title="Different",
+                                                  owner_thumbnail_url="old", owner_thumbnail_path="other.png"))
+            core.save_clip_metadata(self.db, dict(clip_id=CLIP, owner_channel_id=CHANNEL, ownership="mine"))
+        item = queries.clip_detail_data(self.db, CLIP)
+        self.assertEqual((item["owner_channel_id"], item["resolved_owner_title"]), (CHANNEL, TITLE))
+        self.assertEqual((item["owner_thumbnail_url"], item["owner_thumbnail_path"]), ("", ""))
+        self.assertNotEqual(item["owner_title"], "Different")
+        self.assertEqual(queries.omni_search_data(
+            self.db, "Different", result_kinds={"clip"}, search_fields={"channel_names"},
+        )["total"], 0)
+
+    def test_sparse_owner_updates_within_a_batch_and_across_libraries(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        config = load_config(create_library(root / "second", alternate=True))
+        second = self.enterContext(closing(core.connect(config_path(config, "database"))))
+        with second:
+            core.upsert_channel(second, OTHER, title="Other library owner")
+            second.execute("UPDATE playlists SET owner_channel_id=?", (OTHER,))
+        for db, key in ((self.db, CHANNEL), (second, OTHER)):
+            with self.subTest(key=key), db:
+                core.save_discovered_clips(db, [dict(clip_id=CLIP, ownership="mine")])
+                self.assertEqual(queries.clip_detail_data(db, CLIP)["owner_channel_id"], key)
+        direct = "UC" + "a" * 22
+        with self.db:
+            summary = core.save_discovered_clips(self.db, [
+                dict(clip_id=CLIP, owner_channel_url=f"/channel/{direct}", owner_title="Confirmed", ownership="mine"),
+                dict(clip_id=CLIP, owner_channel_id=direct, owner_thumbnail_path="confirmed.png"),
+                dict(clip_id=CLIP, ownership="mine", owner_title="Unrelated", owner_thumbnail_path="unrelated.png"),
+            ])
+        self.assertEqual(summary["new_ids"], [])
+        item = queries.clip_detail_data(self.db, CLIP)
+        self.assertEqual((item["owner_channel_id"], item["owner_title"], item["owner_thumbnail_path"]),
+                         (direct, "Confirmed", "confirmed.png"))
+        self.assertEqual(queries.clip_detail_data(second, CLIP)["owner_channel_id"], OTHER)
+
+    def test_batch_failure_rolls_back_owner_source_and_clip_together(self) -> None:
+        with self.assertRaisesRegex(ValueError, "clip IDs"), self.db:
+            core.save_discovered_clips(self.db, [
+                dict(clip_id=CLIP, source_video_id="example0009", owner_channel_id=OTHER),
+                dict(clip_id="UgkReject", source_video_id=CLIP),
+            ])
+        row = self.db.execute("SELECT source_video_id, owner_channel_id FROM clips").fetchone()
+        self.assertEqual(tuple(row), (VIDEO, None))
+        self.assertFalse(self.db.execute("SELECT 1 FROM channels WHERE channel_id=?", (OTHER,)).fetchone())
+        self.assertFalse(self.db.execute("SELECT 1 FROM videos WHERE video_id='example0009'").fetchone())

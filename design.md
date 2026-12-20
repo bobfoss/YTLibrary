@@ -2176,6 +2176,12 @@ The database models the best-known current state of YouTube. Imports and scans r
 
 - `videos` owns video identity, metadata, availability, playability, reaction
   and fetch state. `clips` owns clip identity, bounds and source-video links.
+  Clip ownership and owner identity are separate. A direct channel ID (also
+  from a channel URL) supersedes earlier owner evidence. Preserve a known
+  link on sparse refresh; never carry an old owner's name or artwork to a
+  different channel. For a Clip marked mine without an owner ID, the
+  library's playlist owner is a fallback only when the title is compatible.
+  Resolve it once per batch. An inferred link cannot edit the channel.
 - `channels` owns current channel metadata, subscription and status.
 - `playlists` owns playlist metadata and change evidence. `groups` and
   `group_playlists` represent native organization, not plugin projections.
