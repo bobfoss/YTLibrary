@@ -125,6 +125,7 @@ from .core import (
     worker_queue_rows,
     worker_queue_rows_by_id,
 )
+from .database import begin_write
 from .network import ProxyUnavailableError, validated_socks5_proxy_url
 from .request_pacing import configure_request_pacing
 from .history_projection import prepare_history, prepare_video_playback
@@ -590,7 +591,7 @@ def enqueue_recent_broadcast_retries(
     conn = connect(db_path)
     try:
         with conn:
-            conn.execute("BEGIN IMMEDIATE")
+            begin_write(conn)
             return plugin_manager.enqueue_hook(
                 conn, RECENT_BROADCAST_RETRY_HOOK, refresh_existing=False,
             )

@@ -141,6 +141,8 @@ response shapes, stable identities, repeated tokens and no-progress pages.
 occurrences from new canonical watches. Exercise conflicts and batch rollback,
 legacy IDs, repeated observations, subscription precedence, ambiguous matches
 and transfer of playback progress to one exact watch per ordinal.
+Interleave another writer at the first read: the same database waits, the
+sibling library commits and a retry counts the original occurrence once.
 
 [Feed discovery](test_feed_discovery.py) exercises raw synthetic page sequences
 through the real worker and CLI write paths. Compare stored rows, tombstones,

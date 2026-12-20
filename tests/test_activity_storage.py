@@ -120,6 +120,38 @@ class ActivityStorageTests(unittest.TestCase):
         self.db.rollback()
         self.assertEqual(self.stored(), initial)
 
+    def test_competing_sync_cannot_change_overlap_but_a_second_library_can_commit(self) -> None:
+        other = self.enterContext(closing(core.connect(self.root / "events.sqlite3")))
+        sibling = self.enterContext(closing(migrated_connection(self.root / "sibling.sqlite3")))
+        results = []
+        for conn in (other, sibling):
+            conn.execute("PRAGMA busy_timeout=0")
+
+        def competing_sync(sql: str) -> None:
+            if results or not sql.strip().upper().startswith(("SELECT", "WITH")):
+                return
+            for conn in (other, sibling):
+                try:
+                    with conn:
+                        core.save_my_activity_events(conn, [WATCH], [], "UTC")
+                except sqlite3.OperationalError as exc:
+                    results.append(exc.sqlite_errorcode)
+                else:
+                    results.append("committed")
+
+        self.db.set_trace_callback(competing_sync)
+        try:
+            with self.db:
+                stats = core.save_my_activity_events(self.db, [WATCH], [], "UTC")
+        finally:
+            self.db.set_trace_callback(None)
+        self.assertEqual(results, [sqlite3.SQLITE_BUSY, "committed"])
+        self.assertEqual((stats["known_before"], stats["overlap_events"], stats["watch_inserted"]), (0, 0, 1))
+        with other:
+            retry = core.save_my_activity_events(other, [WATCH], [], "UTC")
+        self.assertEqual((retry["known_before"], retry["overlap_events"], retry["watch_inserted"]), (1, 1, 0))
+        self.assertEqual(sibling.execute("SELECT COUNT(*) FROM history_events").fetchone()[0], 1)
+
     def test_missing_canonical_row_counts_as_new_watch_but_preexisting_source_evidence(self) -> None:
         with self.db:
             core.save_my_activity_events(self.db, [WATCH], [], "UTC")

@@ -50,6 +50,7 @@ from .database import (
     SCHEMA as SCHEMA,
     SCHEMA_VERSION as SCHEMA_VERSION,
     VIDEO_VISIBILITY_CAPTURE_START as VIDEO_VISIBILITY_CAPTURE_START,
+    begin_write,
     connect,
     delete_playlist_and_orphaned_unwatched_videos,
     migrate_database as migrate_database,
@@ -5997,6 +5998,7 @@ def save_my_activity_events(
 ) -> dict[str, Any]:
     """Persist normalized My Activity evidence and refresh canonical projections."""
 
+    begin_write(conn)
     now = utc_now()
     incoming_occurrences = {
         ("watch", str(event.video_id), str(event.watched_at))
@@ -8304,12 +8306,6 @@ def clear_external_service_block(conn: sqlite3.Connection, service: str) -> bool
     return cursor.rowcount > 0
 
 
-def _begin_queue_plan(conn: sqlite3.Connection) -> None:
-    """Reserve the writer before selection and counts; the caller owns commit or rollback."""
-    if not conn.in_transaction:
-        conn.execute("BEGIN IMMEDIATE")
-
-
 def clear_automatic_worker_queue_type(conn: sqlite3.Connection, worker_type: str) -> int:
     worker_type = (worker_type or "").strip()
     return conn.execute(
@@ -8565,7 +8561,7 @@ def enqueue_all_playlist_scan_items(
     discover_current: bool = False,
     manual: bool = False,
 ) -> dict[str, int]:
-    _begin_queue_plan(conn)
+    begin_write(conn)
     rows = playlist_scan_candidate_rows(conn, force=force)
     queued_before = playlist_scan_queue_count(conn)
     if discover_current:
@@ -8599,7 +8595,7 @@ def enqueue_all_playlist_scan_items(
 def enqueue_all_playlist_metadata_scan_items(
     conn: sqlite3.Connection,
 ) -> dict[str, int | str]:
-    _begin_queue_plan(conn)
+    begin_write(conn)
     rows = conn.execute(
         """
         SELECT playlist_id, title
@@ -8816,7 +8812,7 @@ def enqueue_feature_backfill(
     limit: int = 0,
 ) -> dict[str, int | str]:
     kind = (kind or "").strip().lower()
-    _begin_queue_plan(conn)
+    begin_write(conn)
     rows = feature_backfill_candidate_rows(conn, kind, limit=limit)
     before = worker_queue_count(conn)
     if kind == "playlist_metadata":
@@ -9195,7 +9191,7 @@ def enqueue_metadata_if_empty(
     stale_days: int = 30,
     metadata_kind: str = "all",
 ) -> dict[str, int]:
-    _begin_queue_plan(conn)
+    begin_write(conn)
     queued = metadata_queue_count(conn, metadata_kind)
     if queued:
         return {"cleared": 0, "inserted": 0, "queued": queued}
@@ -9314,7 +9310,7 @@ def enqueue_library_queue_plan(
     if plan.metadata_selection not in {"due", "never"}:
         raise ValueError(f"Unsupported metadata queue selection: {plan.metadata_selection}")
 
-    _begin_queue_plan(conn)
+    begin_write(conn)
     playlist_rows = playlist_scan_candidate_rows(
         conn,
         force=plan.playlist_selection == "all",
@@ -9484,7 +9480,7 @@ def enqueue_update_tasks(conn: sqlite3.Connection, config_data: dict[str, Any] |
 
 
 def enqueue_initialization_tasks(conn: sqlite3.Connection, config_data: dict[str, Any] | None = None) -> dict[str, int | bool]:
-    _begin_queue_plan(conn)
+    begin_write(conn)
     had_data = library_has_data(conn)
     stats = enqueue_library_queue_plan(conn, INITIALIZATION_QUEUE_PLAN, config_data)
     return {
@@ -9515,7 +9511,7 @@ def enqueue_playlist_metadata_targets(
     playlist_id = (playlist_id or "").strip()
     if not playlist_id:
         raise ValueError("Enter a YouTube playlist URL or playlist ID.")
-    _begin_queue_plan(conn)
+    begin_write(conn)
     metadata_condition = ""
     if never_fetched_only:
         metadata_condition = "AND pi.membership_state = 'current' AND v.fetched_at IS NULL"

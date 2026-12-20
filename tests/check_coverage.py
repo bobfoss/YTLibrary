@@ -37,7 +37,7 @@ PROTECTED = {
     "yt_library/server.py::LibraryHandler._handle_queue_clear", "yt_library/server.py::LibraryHandler._handle_queue_remove",
     "yt_library/server.py::LibraryHandler._handle_queue_start", "yt_library/server.py::LibraryHandler._handle_proxy_retry",
     "yt_library/server.py::LibraryHandler._handle_playlist_reconciliation", "yt_library/server.py::LibraryHandler._handle_takeout_import",
-    "yt_library/core.py::_begin_queue_plan", "yt_library/core.py::metadata_queue_count",
+    "yt_library/database.py::begin_write", "yt_library/core.py::metadata_queue_count",
     "yt_library/core.py::enqueue_metadata_item", "yt_library/core.py::enqueue_metadata_if_empty",
     "yt_library/core.py::enqueue_all_playlist_scan_items", "yt_library/core.py::enqueue_all_playlist_metadata_scan_items",
     "yt_library/core.py::enqueue_feature_backfill", "yt_library/core.py::feature_backfill_candidate_rows",

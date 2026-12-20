@@ -2112,6 +2112,9 @@ Source parsers provide evidence for one best-known current state:
   across pages: keep the last evidence per event and sort newest first, then
   by descending event ID. The CLI owns saved-page input and reporting; the
   account worker schedules metadata only for newly observed watches.
+  Finish acquisition before reserving the library writer. Count preexisting
+  source occurrences, update evidence and reconcile History in the same
+  transaction; a missing canonical row can be new even for a known source.
 - Opt-in YouTube Data API access supplies playlist dates and occurrence IDs.
   A broad subscription and playlist snapshot requires explicit collection.
 - Liked videos supplies positive like evidence during initialization and
@@ -2468,8 +2471,8 @@ due-work plan and does not start the dispatcher automatically. Plugins receive `
 `library_update` hooks; Rebuild preserves plugin rows because the host contract
 does not define a generic rebuild hook.
 
-Queue plans that select candidates and report before/after counts reserve the
-database writer before those reads. Join the caller's transaction when one
+Queue plans that select candidates and report before/after counts use
+`database.begin_write` before those reads. Join the caller's transaction when one
 already exists. Commit the jobs and queue events before starting dispatch.
 Admin actions use `LibraryHandler._transaction` for one database operation
 and `_enqueue_and_start` for work that starts immediately. Send success and

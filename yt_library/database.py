@@ -43,6 +43,12 @@ def connect(db_path: Path) -> sqlite3.Connection:
     return conn
 
 
+def begin_write(conn: sqlite3.Connection) -> None:
+    """Reserve the writer before reading a plan, or join the caller's transaction."""
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
+
+
 def delete_playlist_and_orphaned_unwatched_videos(
     conn: sqlite3.Connection,
     playlist_id: str,
