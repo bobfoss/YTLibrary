@@ -733,7 +733,6 @@ def _normalized_navigation_group_projection(
         )
 
     groups: list[dict[str, Any]] = []
-    raw_group_keys: set[str] = set()
     raw_parents: dict[str, str | None] = {}
     unmatched_group_key: str | None = None
     for item in raw_groups:
@@ -750,7 +749,7 @@ def _normalized_navigation_group_projection(
         parent_key = str(parent_value or "").strip() or None
         if not group_key or len(group_key) > 500 or any(ord(char) < 32 for char in group_key):
             raise ValueError(f"Plugin {domain} groups require a valid group_key")
-        if group_key in raw_group_keys:
+        if group_key in raw_parents:
             raise ValueError(f"Plugin returned duplicate {domain} group keys")
         if not name or len(name) > 2_000:
             raise ValueError(f"Plugin {domain} groups require a valid name")
@@ -776,7 +775,6 @@ def _normalized_navigation_group_projection(
                 )
             unmatched_group_key = group_key
         icon = str(item.get("icon") or "")[:10_000]
-        raw_group_keys.add(group_key)
         raw_parents[group_key] = parent_key
         group = {
             "group_key": _plugin_navigation_group_key(
@@ -797,20 +795,22 @@ def _normalized_navigation_group_projection(
         if include_unmatched:
             group["include_unmatched"] = True
         groups.append(group)
+    validated: set[str] = set()
     for group_key, parent_key in raw_parents.items():
-        if parent_key is not None and parent_key not in raw_group_keys:
+        if parent_key is not None and parent_key not in raw_parents:
             raise ValueError(
                 f"Plugin {domain} group {group_key!r} references a missing parent"
             )
         seen: set[str] = set()
         current: str | None = group_key
-        while current is not None:
+        while current is not None and current not in validated:
             if current in seen:
                 raise ValueError(
                     f"Plugin {domain} group hierarchy contains a cycle"
                 )
             seen.add(current)
             current = raw_parents.get(current)
+        validated.update(seen)
 
     memberships: list[dict[str, Any]] = []
     seen_memberships: set[tuple[str, str]] = set()
@@ -824,7 +824,7 @@ def _normalized_navigation_group_projection(
             raise TypeError(f"Plugin {domain} memberships must be objects")
         group_key = str(item.get("group_key") or "").strip()
         identifier = str(item.get(identifier_field) or "").strip()
-        if group_key not in raw_group_keys:
+        if group_key not in raw_parents:
             raise ValueError(
                 f"Plugin {domain} membership references an unknown group"
             )
@@ -2411,34 +2411,28 @@ class PluginManager:
             known_identifiers=known_channel_ids,
         )
 
+    @staticmethod
     def _identifiers_for_group(
-        self,
         group_key: str,
         *,
-        key_prefix: str,
         identifier_field: str,
         projection: dict[str, Any],
     ) -> frozenset[str] | None:
         normalized_group_key = str(group_key or "").strip()
-        if not normalized_group_key.startswith(key_prefix):
+        children: dict[str, list[str]] = {group["group_key"]: [] for group in projection["groups"]}
+        if normalized_group_key not in children:
             return None
-        parent_by_group = {
-            str(group["group_key"]): (
-                str(group["parent_key"]) if group.get("parent_key") else None
-            )
-            for group in projection["groups"]
-        }
-        if normalized_group_key not in parent_by_group:
-            return None
+        for group in projection["groups"]:
+            if group["parent_key"] is not None:
+                children[group["parent_key"]].append(group["group_key"])
 
-        selected_groups = {normalized_group_key}
-        changed = True
-        while changed:
-            changed = False
-            for candidate, parent in parent_by_group.items():
-                if candidate not in selected_groups and parent in selected_groups:
-                    selected_groups.add(candidate)
-                    changed = True
+        # Each validated group has at most one parent and no cycle.
+        selected_groups: set[str] = set()
+        pending = [normalized_group_key]
+        while pending:
+            current = pending.pop()
+            selected_groups.add(current)
+            pending.extend(children[current])
         return frozenset(
             str(membership[identifier_field])
             for membership in projection["memberships"]
@@ -2456,7 +2450,6 @@ class PluginManager:
             return None
         return self._identifiers_for_group(
             group_key,
-            key_prefix=PLUGIN_PLAYLIST_GROUP_KEY_PREFIX,
             identifier_field="playlist_id",
             projection=self.project_playlist_groups(known_playlist_ids),
         )
@@ -2472,7 +2465,6 @@ class PluginManager:
             return None
         return self._identifiers_for_group(
             group_key,
-            key_prefix=PLUGIN_CHANNEL_GROUP_KEY_PREFIX,
             identifier_field="channel_id",
             projection=self.project_channel_groups(known_channel_ids),
         )

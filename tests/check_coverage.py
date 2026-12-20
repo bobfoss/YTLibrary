@@ -9,8 +9,8 @@ import tempfile
 
 
 # Ratchet independently as characterization grows. These are floors, not targets.
-STATEMENT_FLOOR = 95
-BRANCH_FLOOR = 91
+STATEMENT_FLOOR = 95.1
+BRANCH_FLOOR = 91.3
 PROTECTED = {
     "yt_library/playlist_dates.py",
     "yt_library/playlist_membership.py",
@@ -57,6 +57,7 @@ PROTECTED = {
     "yt_library/plugin_storage.py", "yt_library/plugins.py::PluginContext.resolve_path",
     "yt_library/plugins.py::PluginManager.__init__", "yt_library/plugins.py::PluginManager._load_plugin",
     "yt_library/plugins.py::PluginManager.shutdown",
+    "yt_library/plugins.py::PluginManager._identifiers_for_group",
     "yt_library/plugins.py::PluginManager.run_worker", "yt_library/plugins.py::PluginTaskWorker",
     "yt_library/plugins.py::PluginWorkerRuntime.log", "yt_library/plugins.py::PluginWorkerRuntime._interrupt_access_failure",
     "yt_library/plugin_transport.py", "yt_library/core.py::request_bytes",
@@ -128,6 +129,10 @@ PROTECTED = {
     "yt_library/server.py::LibraryHandler.do_PUT", "yt_library/server.py::LibraryHandler.do_DELETE",
     "yt_library/server.py::LibraryHandler._handle_package_post", "yt_library/server.py::LibraryHandler.translate_path",
     "yt_library/server.py::LibraryHandler._handle_admin_get",
+    "yt_library/plugins.py::_normalized_navigation_group_projection", "yt_library/plugins.py::_navigation_memberships_for_known_identifiers",
+    "yt_library/plugins.py::PluginManager._project_navigation_groups", "yt_library/plugins.py::PluginManager.project_playlist_groups",
+    "yt_library/plugins.py::PluginManager.project_channel_groups", "yt_library/plugins.py::PluginManager.playlist_ids_for_group",
+    "yt_library/plugins.py::PluginManager.channel_ids_for_group",
     "yt_library/queries.py::channel_list_data", "yt_library/queries.py::playlist_list_data",
     "yt_library/queries.py::_date_only_sort_at", "yt_library/queries.py::_watch_calendar_date",
     "yt_library/queries.py::channel_summaries_data", "yt_library/queries.py::resolve_channel_id",
