@@ -1083,7 +1083,11 @@ explicit restrictions that cannot be resolved still fail closed.
 Descriptor and hydration failures are also reported through
 `pluginErrors`, `resultsIncomplete`, `countsAreExact: false`, and
 `totalIsExact: false`. Counts describe only the available subset, not a complete
-answer. The browser qualifies totals/pagination, marks filter counts unknown,
+answer. Return UTF-8 text and JSON-compatible values, including all nested
+fields on hydrated items and excerpts. The host snapshots visible provider
+data before composing the response. An iterator that raises partway through
+is a failed contribution, not an authoritative prefix. The browser
+qualifies totals/pagination, marks filter counts unknown,
 does not cache partial responses/counts, and preserves query/controls for
 Refresh or an explicit filter change. Failed searches clear stale result cards.
 

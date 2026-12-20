@@ -60,6 +60,10 @@ def normalize_events(
             raise ValueError("Invalid history date")
         item = {key: str(raw.get(key) or "")[:8192] for key in
                 ("title", "channel", "duration", "thumbnail_url", "url", "played_label", "label", "action", "activity_id")}
+        # Reject the provider batch before malformed text reaches SQLite or a shared response.
+        identity.encode("utf-8")
+        for value in item.values():
+            value.encode("utf-8")
         for key in ("url", "thumbnail_url"):
             if item[key] and (urlsplit(item[key]).scheme != "https" or not urlsplit(item[key]).hostname):
                 raise ValueError("History links must use HTTPS")

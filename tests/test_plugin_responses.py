@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock
 
-from tests.library_fixture import create_library
+from tests.library_fixture import CHANNEL, VIDEO, create_library
 from tests.offline_service import OfflineService
 from tests.plugin_fixture import StatePlugin, entry
 from yt_library.config import load_config, save_config
@@ -20,7 +20,7 @@ class PluginResponseTests(unittest.TestCase):
         self.plugin = StatePlugin()
         self.plugin.browser_assets = [{"path": "panel.js", "type": "script"}]
         self.plugin.handle_browser_asset = Mock()
-        other = StatePlugin()
+        self.other = other = StatePlugin()
         other.plugin_id, other.browser_page = "sibling", None
         broken = StatePlugin()
         broken.plugin_id, broken.browser_page = "broken", None
@@ -160,3 +160,99 @@ class PluginResponseTests(unittest.TestCase):
                     self.assertEqual(response.headers["Content-Type"], "text/javascript")
                     self.assertEqual(response.read(), expected)
         self.assertEqual(get.call_count, 5)
+
+    def test_invalid_search_cards_keep_native_matches_and_allow_retry(self) -> None:
+        route = "search?q=Amber&kinds=video&search_fields=titles&result_plugin=example"
+        descriptor = {"id": "hit", "video_id": VIDEO}
+        self.plugin.search_result_descriptors = provide = Mock(return_value=[descriptor])
+        self.plugin.hydrate_search_results = hydrate = Mock()
+        for label, items, rows, error in (
+            ("nonfinite", {"hit": {"data": [float("nan")]}}, [descriptor], None),
+            ("unsupported", {"hit": {"data": object()}}, [descriptor], None),
+            ("unencodable", {"hit": {"text": "\ud800"}}, [descriptor], None),
+            ("bad title", {}, [{**descriptor, "title": "\ud800"}], None),
+            ("bad ID", {}, [{**descriptor, "id": "\ud800"}], None),
+            ("bad diagnostic", {}, [], OSError("unreadable \ud800")),
+        ):
+            with self.subTest(label=label):
+                provide.side_effect, provide.return_value = error, rows
+                hydrate.return_value = items
+                result = self.api(route)
+                self.assertTrue(result["resultsIncomplete"])
+                self.assertFalse(result["countsAreExact"])
+                self.assertFalse(result["totalIsExact"])
+                self.assertEqual([e["id"] for e in result["pluginErrors"]], ["example"])
+                native = [r["item"]["video_id"] for r in result["results"] if r["kind"] == "video"]
+                self.assertEqual(native, [VIDEO])
+        provide.side_effect, provide.return_value = None, [descriptor]
+        hydrate.return_value = {"hit": {"title": "Valid"}}
+        result = self.api(route)
+        self.assertFalse(result.get("pluginErrors"))
+        self.assertEqual(result["total"], 2)
+        self.assertEqual([r["item"]["title"] for r in result["results"] if r["kind"] == "plugin"], ["Valid"])
+
+    def test_invalid_channel_excerpt_isolated_from_native_card(self) -> None:
+        route = f"search?q=Amber&search_fields=titles&result_plugin=example&video_channel_id={CHANNEL}"
+        self.plugin.channel_search_video_ids = Mock(return_value=[VIDEO, "outside0000"])
+        excerpt = {"target": "line", "snippet": "Amber"}
+        self.plugin.channel_search_lines = Mock(return_value={VIDEO: [{**excerpt, "value": float("inf")}]})
+        result = self.api(route)
+        self.assertTrue(result["resultsIncomplete"])
+        row, = result["results"]
+        self.assertEqual(row["item"]["video_id"], VIDEO)
+        self.assertEqual(row["channelMatches"], {"example": []})
+        self.plugin.channel_search_lines.return_value = {VIDEO: [excerpt]}
+        row, = self.api(route)["results"]
+        self.assertEqual(row["channelMatches"], {"example": [excerpt]})
+
+    def test_failed_option_counts_and_explicit_filters_report_unavailable(self) -> None:
+        def lazy_failure():
+            yield VIDEO
+            raise OSError("late \ud800")
+
+        self.plugin.video_search_option_memberships = Mock(side_effect=OSError("offline"))
+        self.plugin.filter_videos = Mock(side_effect=OSError("invalid \ud800"))
+        for query in ("video_option_count_plugin", "video_filter_plugin"):
+            with self.subTest(query=query):
+                result = self.api(f"search?{query}=example", 503)
+                self.assertIn("unavailable", result["error"])
+                self.assertNotIn("results", result)
+        self.plugin.filter_clips = Mock(return_value={"clip_ids": lazy_failure()})
+        result = self.api("search?clip_filter_plugin=example", 503)
+        self.assertIn("late", result["message"])
+
+    def test_detail_ignores_partial_projections_but_keeps_healthy_siblings(self) -> None:
+        unknown = "example9999"
+
+        def fail_late(ids):
+            yield {"video_id": unknown, "title": "Incomplete"}
+            raise OSError("offline")
+
+        self.plugin.project_videos = Mock(side_effect=fail_late)
+        self.other.project_videos = Mock(return_value=[{"video_id": unknown, "title": "Healthy"}])
+        self.assertEqual(self.api("videos/" + VIDEO)["title"], "Amber session")
+        self.plugin.project_videos.assert_not_called()
+        self.other.project_videos.assert_not_called()
+        for error in (fail_late, lambda ids: [{"video_id": unknown, "title": "\ud800"}]):
+            with self.subTest(provider=error):
+                self.plugin.project_videos.side_effect = error
+                result = self.api("videos/" + unknown)
+                self.assertTrue(result["virtual_video"])
+                self.assertEqual(result["title"], "Healthy")
+                self.assertEqual(result["projection_plugin_ids"], ["sibling"])
+        self.other.project_videos.return_value = []
+        self.api("videos/" + unknown, 404)
+
+    def test_bad_history_text_rejects_all_rows_from_just_that_provider(self) -> None:
+        row = {"id": "good", "video_id": VIDEO, "watch_date": "2026-01-01", "title": "Title"}
+        baseline = self.api("history/search?limit=5")
+        self.plugin.history_occurrences = Mock()
+        for change in ({"title": "bad\ud800"}, {"id": "id\ud800"}, {"activity_id": "\ud800"}):
+            with self.subTest(change=change):
+                self.plugin.history_occurrences.return_value = [row, {"id": "other", **change}]
+                result = self.api("history/search?limit=5")
+                self.assertEqual(result["watch"], baseline["watch"])
+                self.assertEqual([e["id"] for e in result["pluginErrors"]], ["example"])
+                self.assertEqual(self.api("search?q=Amber&kinds=video&search_fields=titles")["total"], 1)
+        self.plugin.history_occurrences.return_value = [row]
+        self.assertEqual(len(self.api("history/search?limit=5")["watch"]), len(baseline["watch"]) + 1)

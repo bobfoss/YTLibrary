@@ -82,6 +82,21 @@ class PluginPlanTests(unittest.TestCase):
         self.start.assert_not_called()
         self.assertEqual(self.snapshot(), before)
 
+    def test_provider_io_failure_uses_the_same_error_boundary_during_lazy_iteration(self) -> None:
+        def failing_plan():
+            yield REFRESH
+            yield ADDED
+            raise OSError("late failure \ud800")
+
+        self.seed()
+        before = self.snapshot()
+        self.provider.plan_worker.return_value = failing_plan()
+        self.assertIn("late failure", self.post(400)["error"])
+        self.provider.plan_worker.side_effect = OSError("early failure \ud800")
+        self.assertIn("early failure", self.post(400)["error"])
+        self.start.assert_not_called()
+        self.assertEqual(self.snapshot(), before)
+
     def test_rejected_task_or_limit_never_partially_commits(self) -> None:
         self.seed()
         before = self.snapshot()

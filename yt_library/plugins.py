@@ -669,13 +669,36 @@ def plugin_json_bytes(value: Any) -> bytes:
     return json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8")
 
 
+def _plugin_snapshot(payload: dict[str, Any]) -> dict[str, Any]:
+    """Pin validated, detached provider data before including it in a shared response."""
+    return json.loads(plugin_json_bytes(payload))
+
+
+def plugin_message(value: Any) -> str:
+    """Keep a provider diagnostic displayable even when its original text is malformed."""
+    return str(value).encode("utf-8", errors="replace").decode("utf-8")
+
+
 def _plugin_diagnostic(exc: Exception) -> str:
-    message = f"{type(exc).__name__}: {exc}"
-    return message.encode("utf-8", errors="replace").decode("utf-8")
+    return plugin_message(f"{type(exc).__name__}: {exc}")
+
+
+def _search_text(value: Any) -> str:
+    text = str(value or "")
+    text.encode("utf-8")
+    return text
 
 
 def _asset_error(message: str) -> bytes:
     return plugin_json_bytes({"error": message})
+
+
+def _plugin_items(items: Iterable[Any], label: str) -> Iterable[Any]:
+    """Contain lazy provider failures without wrapping the host's validation or database work."""
+    try:
+        yield from items
+    except Exception as exc:
+        raise RuntimeError(f"Plugin {label} failed: {_plugin_diagnostic(exc)}") from exc
 
 
 def _normalized_video_ids(value: Any, label: str) -> frozenset[str]:
@@ -683,8 +706,8 @@ def _normalized_video_ids(value: Any, label: str) -> frozenset[str]:
         raise TypeError(f"Plugin {label} must be an iterable of video IDs")
     return frozenset(
         video_id
-        for item in value
-        if (video_id := str(item).strip())
+        for item in _plugin_items(value, label)
+        if (video_id := _search_text(item).strip())
     )
 
 
@@ -698,7 +721,7 @@ def _normalized_video_projections(
         raise TypeError("Plugin video projections must be an iterable of objects")
     requested = frozenset(requested_video_ids)
     projections: dict[str, dict[str, str]] = {}
-    for item in value:
+    for item in _plugin_items(value, "video projection"):
         if not isinstance(item, Mapping):
             raise TypeError("Plugin video projections must be objects")
         video_id = str(item.get("video_id") or "").strip()
@@ -710,7 +733,7 @@ def _normalized_video_projections(
             raise ValueError("Plugin returned duplicate video projections")
         projections[video_id] = {
             "video_id": video_id,
-            "title": str(item.get("title") or "").strip(),
+            "title": _search_text(item.get("title")).strip(),
         }
     return projections
 
@@ -1294,8 +1317,7 @@ def _normalize_plugin_task(raw: Any) -> dict[str, Any]:
 
 
 def _worker_message(value: Any) -> str:
-    text = _short_text(value, maximum=10_000)
-    return text.encode("utf-8", errors="replace").decode("utf-8")
+    return plugin_message(_short_text(value, maximum=10_000))
 
 
 def _normalize_worker_result(value: Any) -> dict[str, Any]:
@@ -1538,8 +1560,7 @@ class PluginManager:
         if settings:
             payload["adminSelectSettings"] = settings
         payload["state"] = str(plugin_status.get("state") or "ready")
-        # Pin a JSON snapshot so a later provider mutation cannot break a shared response.
-        return json.loads(plugin_json_bytes(payload))
+        return _plugin_snapshot(payload)
 
     def statuses(self) -> list[dict[str, Any]]:
         return [self._record_status(record) for record in self._records.values()]
@@ -1725,7 +1746,7 @@ class PluginManager:
         except Exception as exc:
             raise RuntimeError(
                 f"Plugin worker planning failed: {plugin_id}/{worker_id}: "
-                f"{type(exc).__name__}: {exc}"
+                f"{_plugin_diagnostic(exc)}"
             ) from exc
         if isinstance(planned, (str, bytes, Mapping)) or not isinstance(
             planned, IterableCollection
@@ -1736,7 +1757,7 @@ class PluginManager:
         already_queued = 0
         planned_count = 0
         log_subject_id = ""
-        for raw_task in planned:
+        for raw_task in _plugin_items(planned, f"worker planning for {plugin_id}/{worker_id}"):
             planned_count += 1
             if planned_count > PLUGIN_TASK_LIMIT:
                 raise ValueError(
@@ -2083,7 +2104,7 @@ class PluginManager:
         ):
             raise ValueError("Invalid standalone search filter counts")
         descriptors = self._normalize_search_descriptors(plugin_id, payload["descriptors"], standalone=True)
-        return descriptors, dict(counts)
+        return descriptors, {_search_text(key): count for key, count in counts.items()}
 
     @staticmethod
     def _normalize_search_descriptors(
@@ -2098,7 +2119,7 @@ class PluginManager:
                 raise ValueError("Plugin search result limit exceeded")
             if not isinstance(raw, Mapping):
                 raise TypeError("Plugin search descriptor must be a mapping")
-            identity = str(raw.get("id") or "")
+            identity = _search_text(raw.get("id"))
             video_id = str(raw.get("video_id") or "")
             if not identity or len(identity) > 512 or identity in seen:
                 raise ValueError("Plugin search result IDs must be nonempty and unique")
@@ -2118,7 +2139,7 @@ class PluginManager:
             if likes is not None and (type(likes) is not int or likes < 0):
                 raise ValueError("Plugin search like count must be a nonnegative integer or null")
             descriptor = {"id": identity, "pluginId": plugin_id, "video_id": video_id,
-                          "title": str(raw.get("title") or ""), "like_count": likes, **dates}
+                          "title": _search_text(raw.get("title")), "like_count": likes, **dates}
             if standalone:
                 ordinal = raw.get("feed_ordinal", 0)
                 if type(ordinal) is not int or ordinal < 0:
@@ -2128,7 +2149,7 @@ class PluginManager:
                 if history_id is not None:
                     if not isinstance(history_id, str) or not history_id or len(history_id) > 512:
                         raise ValueError("Plugin search history event ID must be nonempty and at most 512 characters")
-                    descriptor["history_event_id"] = provider_history_event_id(plugin_id, history_id)
+                    descriptor["history_event_id"] = provider_history_event_id(plugin_id, _search_text(history_id))
                 play_count = raw.get("play_count")
                 if play_count is not None:
                     if type(play_count) is not int or play_count < 1:
@@ -2168,7 +2189,7 @@ class PluginManager:
                 if not isinstance(item["searchHits"], list):
                     raise ValueError("Search hits must be a list")
                 item["searchHits"] = [normalize_search_hit(hit) for hit in item["searchHits"]]
-        return items
+        return _plugin_snapshot(items)
 
     def supports_grouped_search_matches(self, plugin_id: str) -> bool:
         return callable(self._playable_search_lines_handler(plugin_id))
@@ -2189,8 +2210,9 @@ class PluginManager:
             raise ValueError("Search excerpts must belong to playables on this page")
         if any(not isinstance(rows, list) for rows in lines.values()):
             raise ValueError("Search excerpts must be lists of hits")
-        return {key: [normalize_search_hit(hit, require_target=True) for hit in rows]
-                for key, rows in lines.items()}
+        normalized = {key: [normalize_search_hit(hit, require_target=True) for hit in rows]
+                      for key, rows in lines.items()}
+        return _plugin_snapshot(normalized)
 
     def channel_search_descriptors(
         self, plugin_id: str, query: str, *, video_ids: frozenset[str], filters: Mapping[str, bool] | None = None,

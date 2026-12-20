@@ -122,7 +122,8 @@ from .request_pacing import configure_request_pacing
 from .history_projection import prepare_history, prepare_video_playback
 from .history_reconciliation import rebuild_history_reconciliation, refresh_exact_history_dates
 from .plugins import (
-    PLUGIN_JSON_REQUEST_BYTES, DisabledSearchPluginError, PartialVideoSearchError, PluginManager, plugin_json_bytes,
+    PLUGIN_JSON_REQUEST_BYTES, DisabledSearchPluginError, PartialVideoSearchError, PluginManager,
+    plugin_json_bytes, plugin_message,
 )
 from .search_request import (
     ProviderMatches, ProviderSelection, SearchEvidence, SearchPage, SearchRequest, SearchScope,
@@ -216,6 +217,9 @@ def _queue_integer(
     return value
 
 
+def _search_error(plugin_id: str, exc: Exception) -> dict[str, str]:
+    return {"id": plugin_id, "label": plugin_id, "message": plugin_message(exc)}
+
 
 def plugin_search_filter_kwargs(params: dict[str, list[str]], plugin_id: str) -> dict[str, Any]:
     raw = params.get(f"plugin_filters_{plugin_id}")
@@ -250,7 +254,7 @@ def plugin_search_card_query_data(
         except DisabledSearchPluginError:
             continue
         except Exception as exc:
-            errors.append({"id": plugin_id, "label": plugin_id, "message": str(exc)})
+            errors.append(_search_error(plugin_id, exc))
     if query.strip():
         for plugin_id in dict.fromkeys(params.get("result_plugin", [])):
             if plugin_id in unavailable_plugins or plugin_id in standalone_plugins:
@@ -264,7 +268,7 @@ def plugin_search_card_query_data(
             except DisabledSearchPluginError:
                 continue
             except Exception as exc:
-                errors.append({"id": plugin_id, "label": plugin_id, "message": str(exc)})
+                errors.append(_search_error(plugin_id, exc))
     return {"descriptors": descriptors, "errors": errors, "filter_counts": filter_counts}
 
 
@@ -291,7 +295,7 @@ def hydrate_plugin_search_cards(
             for video_id, rows in lines.items():
                 videos[video_id][plugin_id] = rows
         except Exception as exc:
-            errors.append({"id": plugin_id, "label": plugin_id, "message": str(exc)})
+            errors.append(_search_error(plugin_id, exc))
     for plugin_id in grouped.keys() | track_results.keys():
         results = grouped.get(plugin_id, [])
         tracks = track_results.get(plugin_id, [])
@@ -320,9 +324,10 @@ def hydrate_plugin_search_cards(
                 if play_count is not None:
                     result["item"]["play_count"] = play_count
         except Exception as exc:
-            errors.append({"id": plugin_id, "label": plugin_id, "message": str(exc)})
+            error = _search_error(plugin_id, exc)
+            errors.append(error)
             for result in results:
-                result["error"] = str(exc)
+                result["error"] = error["message"]
     mark_incomplete_search(data, errors)
 
 
@@ -361,7 +366,7 @@ def video_plugin_query_data(
                 if not isolate_errors:
                     raise
                 video_ids, search_match_ids = exc.video_ids, frozenset()
-                errors.append({"id": plugin_id, "label": plugin_id, "message": str(exc)})
+                errors.append(_search_error(plugin_id, exc))
             selected_video_ids = video_ids
             if plugin_id in selected.included and options:
                 selected_video_ids = plugin_manager.restrict_video_filter(plugin_id, video_ids, **options)
@@ -377,7 +382,7 @@ def video_plugin_query_data(
                     f"The selected {plugin_id} video filter cannot be applied. "
                     f"No results are shown. Retry or change that filter. {exc}"
                 ) from exc
-            errors.append({"id": plugin_id, "label": plugin_id, "message": str(exc)})
+            errors.append(_search_error(plugin_id, exc))
             continue
         video_facet_memberships[plugin_id] = video_ids
         if plugin_id in selected.included:
@@ -400,7 +405,7 @@ def video_plugin_query_data(
             except Exception as exc:
                 if not isolate_errors:
                     raise
-                errors.append({"id": plugin_id, "label": plugin_id, "message": str(exc)})
+                errors.append(_search_error(plugin_id, exc))
     return {
         "video_id_filters": video_id_filters,
         "video_id_exclusion_filters": video_id_exclusion_filters,
@@ -1310,7 +1315,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
         try:
             evidence = video_plugin_query_data(self.plugin_manager, params, query, isolate_errors=True)
         except (LookupError, RuntimeError, TypeError, ValueError) as exc:
-            self.send_json({"error": "Video filter unavailable", "message": str(exc)}, status=503)
+            self.send_json({"error": "Video filter unavailable", "message": plugin_message(exc)}, status=503)
             return
         conn = connect(self.db_path)
         try:
@@ -1341,8 +1346,8 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             try:
                 # Search determines the candidate videos; these buckets describe their presence, not their text.
                 option_memberships = self.plugin_manager.video_search_option_memberships(count_provider, "")
-            except (LookupError, RuntimeError, TypeError, ValueError) as exc:
-                self.send_json({"error": "Video option counts unavailable", "message": str(exc)}, status=503)
+            except Exception as exc:
+                self.send_json({"error": "Video option counts unavailable", "message": plugin_message(exc)}, status=503)
                 return
             # A count snapshot must not narrow matches by this provider's current options.
             params.pop(f"plugin_filters_{count_provider}", None)
@@ -1412,7 +1417,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             )
         except (LookupError, RuntimeError, TypeError, ValueError) as exc:
             self.send_json(
-                {"error": "Video filter unavailable", "message": str(exc)},
+                {"error": "Video filter unavailable", "message": plugin_message(exc)},
                 status=503,
             )
             return
@@ -1445,7 +1450,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
                 )
             except (LookupError, RuntimeError, TypeError, ValueError) as exc:
                 self.send_json(
-                    {"error": "Clip filter unavailable", "message": str(exc)},
+                    {"error": "Clip filter unavailable", "message": plugin_message(exc)},
                     status=503,
                 )
                 return
@@ -1619,7 +1624,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
                         facets[plugin_id] = str(data["clip_id"]) in clip_ids
                 except (LookupError, RuntimeError, TypeError, ValueError) as exc:
                     self.send_json(
-                        {"error": "Clip filter unavailable", "message": str(exc)},
+                        {"error": "Clip filter unavailable", "message": plugin_message(exc)},
                         status=503,
                     )
                     return
