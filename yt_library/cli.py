@@ -416,9 +416,6 @@ def collect_my_activity(args: argparse.Namespace) -> dict[str, Any]:
             "pages_fetched": len(pages),
             "activity_records": records,
             "continuation_remaining": continuation_remaining,
-            "coverage_gap": bool(
-                not stats["first_collection"] and not stats["overlap_events"]
-            ),
         }
     )
     if stats["coverage_gap"]:

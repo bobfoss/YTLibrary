@@ -75,6 +75,37 @@ class ActivityStorageTests(unittest.TestCase):
                     core.save_my_activity_events(self.db, [replace(WATCH, event_id="fresh", watched_at=LATER), *watches], subs)
                 self.assertEqual(self.stored(), before)
 
+    def test_overlap_and_gap_use_original_sources_even_when_event_ids_cross_kinds(self) -> None:
+        collision = replace(SUB, event_id=WATCH.event_id)
+        with self.db:
+            first = core.save_my_activity_events(self.db, [WATCH], [], "UTC")
+            gap = core.save_my_activity_events(self.db, [], [collision, collision], "UTC")
+            overlap = core.save_my_activity_events(self.db, [WATCH], [collision], "UTC")
+        self.assertFalse(first["coverage_gap"])
+        self.assertTrue(gap["coverage_gap"])
+        self.assertEqual((gap["known_before"], gap["overlap_events"]), (1, 0))
+        self.assertFalse(overlap["coverage_gap"])
+        self.assertEqual((overlap["known_before"], overlap["overlap_events"]), (2, 2))
+
+    def test_small_batch_does_not_materialize_the_entire_source_library(self) -> None:
+        with self.db:
+            core.upsert_video(self.db, VIDEO)
+            self.db.executemany(
+                "INSERT INTO my_activity_watch_events(event_id,video_id,watched_at) VALUES(?,?,?)",
+                [(f"known-{i}", VIDEO, f"2025-01-01T00:00:00.{i:06d}Z") for i in range(1000)],
+            )
+        rows_read = []
+
+        def count_row(cursor: sqlite3.Cursor, row: tuple) -> sqlite3.Row:
+            rows_read.append(1)
+            return sqlite3.Row(cursor, row)
+
+        self.db.row_factory = count_row
+        with self.db:
+            stats = core.save_my_activity_events(self.db, [WATCH], [SUB], "UTC")
+        self.assertEqual(stats["known_before"], 1000)
+        self.assertLess(len(rows_read), 100)
+
     def test_a_conflicting_canonical_event_does_not_commit_source_evidence(self) -> None:
         with self.db:
             core.upsert_video(self.db, VIDEO)

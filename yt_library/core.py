@@ -6000,28 +6000,15 @@ def save_my_activity_events(
 
     begin_write(conn)
     now = utc_now()
-    incoming_occurrences = {
-        ("watch", str(event.video_id), str(event.watched_at))
-        for event in watch_events
-    } | {
-        (
-            "subscription",
-            str(event.channel_id),
-            str(event.subscribed_at),
-        )
-        for event in subscription_events
-    }
-    known_occurrences = {
-        ("watch", str(row["video_id"]), str(row["watched_at"]))
-        for row in conn.execute(
-            "SELECT video_id, watched_at FROM my_activity_watch_events"
-        )
-    } | {
-        ("subscription", str(row["channel_id"]), str(row["subscribed_at"]))
-        for row in conn.execute(
-            "SELECT channel_id, subscribed_at FROM my_activity_subscription_events"
-        )
-    }
+    known_before = conn.execute(
+        """
+        SELECT (SELECT COUNT(*) FROM my_activity_watch_events)
+             + (SELECT COUNT(*) FROM my_activity_subscription_events)
+        """
+    ).fetchone()[0]
+    # Each unique source occurrence resolves to one stored ID, including legacy IDs.
+    # Repeated input must retain the first lookup, before this batch could insert it.
+    existing_sources: dict[tuple[str, str], bool] = {}
     watch_inserted = 0
     watch_existing = 0
     new_watch_video_ids: dict[str, None] = {}
@@ -6057,6 +6044,7 @@ def save_my_activity_events(
             or stored_source["watched_at"] != watched_at
         ):
             raise RuntimeError(f"Stored My Activity identity conflicts with {event_id}")
+        existing_sources.setdefault(("watch", event_id), stored_source is not None)
         conn.execute(
             """
             INSERT INTO my_activity_watch_events(
@@ -6186,6 +6174,7 @@ def save_my_activity_events(
             or stored_source["subscribed_at"] != subscribed_at
         ):
             raise RuntimeError(f"Stored My Activity identity conflicts with {event_id}")
+        existing_sources.setdefault(("subscription", event_id), stored_source is not None)
         conn.execute(
             """
             INSERT INTO my_activity_subscription_events(
@@ -6238,6 +6227,7 @@ def save_my_activity_events(
         else:
             subscription_inserted += 1
 
+    overlap = sum(existing_sources.values())
     merge_stats = merge_my_activity_takeout_duplicates(conn)
     reconciliation = rebuild_history_reconciliation(conn, timezone_name)
     return {
@@ -6248,9 +6238,10 @@ def save_my_activity_events(
         "subscription_events": len(subscription_events),
         "subscription_inserted": subscription_inserted,
         "subscription_existing": subscription_existing,
-        "known_before": len(known_occurrences),
-        "overlap_events": len(known_occurrences & incoming_occurrences),
-        "first_collection": not known_occurrences,
+        "known_before": known_before,
+        "overlap_events": overlap,
+        "first_collection": known_before == 0,
+        "coverage_gap": known_before > 0 and overlap == 0,
         "merged_takeout_rows": merge_stats["merged"],
         "ambiguous_takeout_rows": merge_stats["ambiguous"],
         "history_rows": reconciliation["rows"],

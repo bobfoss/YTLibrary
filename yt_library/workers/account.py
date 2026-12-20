@@ -76,9 +76,7 @@ def run_optional_account_sync(
                     metadata_ids = enqueue_new_history_metadata_targets(
                         conn, [{"video_id": video_id} for video_id in stats["new_watch_video_ids"]],
                     )
-                    gap = bool(
-                        not stats["first_collection"] and not stats["overlap_events"]
-                    )
+                    gap = stats["coverage_gap"]
                     level = "warn" if gap else "info"
                     suffix = (
                         " No stored event overlapped this scan, so a collection gap may exist."

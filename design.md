@@ -2115,6 +2115,10 @@ Source parsers provide evidence for one best-known current state:
   Finish acquisition before reserving the library writer. Count preexisting
   source occurrences, update evidence and reconcile History in the same
   transaction; a missing canonical row can be new even for a known source.
+  The unique occurrence indexes allow counting prior rows directly. For
+  overlap count a source only on its first lookup in this batch, keyed by
+  kind and resolved event ID. Both callers use the resulting gap flag:
+  previous evidence existed but no incoming occurrence overlapped it.
 - Opt-in YouTube Data API access supplies playlist dates and occurrence IDs.
   A broad subscription and playlist snapshot requires explicit collection.
 - Liked videos supplies positive like evidence during initialization and
