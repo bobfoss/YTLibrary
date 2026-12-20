@@ -132,6 +132,11 @@ discovered from a video use the same library's Archivarix cookie and proxy
 for optional fallback. A caller without that binding uses anonymous fallback,
 never a credential from the checkout or the YouTube session.
 
+History and metadata share one diagnostic probe cache per dispatcher.
+Key observations by cookie location, content and proxy, and expire a probe
+after five minutes. A diagnostic is not an identity verdict. Keep account
+identity checks independent; never enroll an account from a cached message.
+
 Store cached artwork as a logical path, not a machine location. `thumbs/`
 names playlist covers, `video_thumbs/` names watch and channel artwork and
 `archivarix_thumbs/` names recovered artwork, including recovered avatars.

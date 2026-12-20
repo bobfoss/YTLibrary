@@ -9,8 +9,8 @@ import tempfile
 
 
 # Ratchet independently as characterization grows. These are floors, not targets.
-STATEMENT_FLOOR = 84.4
-BRANCH_FLOOR = 76.7
+STATEMENT_FLOOR = 84.6
+BRANCH_FLOOR = 77.0
 PROTECTED = {
     "yt_library/playlist_dates.py",
     "yt_library/annotations.py", "yt_library/config.py", "yt_library/history.py",
@@ -70,6 +70,7 @@ PROTECTED = {
     "yt_library/server.py::LibraryHandler.do_PUT", "yt_library/server.py::LibraryHandler.do_DELETE",
     "yt_library/server.py::LibraryHandler._handle_package_post", "yt_library/server.py::LibraryHandler.translate_path",
     "yt_library/server.py::LibraryHandler._handle_admin_get",
+    "yt_library/workers.py",
     "yt_library/workers.py::PlaylistScanWorker", "yt_library/workers.py::ClipWorker",
     "yt_library/core.py::playlist_scan_queue_rows",
     "yt_library/core.py::cache_thumbnail", "yt_library/core.py::cache_video_thumbnail",

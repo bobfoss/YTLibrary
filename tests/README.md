@@ -56,6 +56,11 @@ use a separate loopback listener and synthetic databases with a persistent
 YouTube hold in each before queueing work. Verify both libraries, including
 the one that must not be started.
 
+[Batch checks](test_batch_jobs.py) exercise History stop and completion
+boundaries, overlap, progress guards and account-source failures. Test cookie
+rotation even at unchanged file size and timestamp. A slow diagnostic must
+not block a second dispatcher.
+
 [Feed discovery](test_feed_discovery.py) exercises raw synthetic page sequences
 through the real worker and CLI write paths. Compare stored rows, tombstones,
 queue retention and logs on cancellation, malformed or repeated continuations,
@@ -155,7 +160,7 @@ move. Paths are repository-relative with forward slashes.
 - **Goal:** at least 95% of executable statements **and** branches across
   production Python, aiming for 100% of reachable behavior. No broad
   architectural rewrite before the safety net is ready.
-- **Current floor:** 84.4% statements and 76.7% branches independently.
+- **Current floor:** 84.6% statements and 77.0% branches independently.
   Raise these as durable gains land. Do not lower them or drop untested files
   for a green result. [The checker](check_coverage.py) inventories root Python,
   the application and Python scripts recursively, including unimported files.

@@ -31,7 +31,7 @@ class ChannelJobTests(unittest.TestCase):
         self.watch = self.enterContext(patch.object(workers, "fetch_watch_metadata", return_value={
             "video_id": VIDEO, "title": "New observation", "channel_id": DISCOVERED, "channel": "Watch title",
         }))
-        self.debug = self.enterContext(patch.object(workers, "cached_youtube_authentication_probe", return_value="fixture"))
+        self.enterContext(patch.object(workers, "probe_youtube_authentication_ytdlp", return_value="fixture"))
 
     def enqueue(self, *items: str) -> None:
         with self.conn:

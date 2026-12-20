@@ -1402,7 +1402,7 @@ class WorkerQueueTests(unittest.TestCase):
                     return_value=(True, ""),
                 ) as session_status,
                 patch(
-                    "yt_library.workers.cached_youtube_authentication_probe",
+                    "yt_library.workers.probe_youtube_authentication_ytdlp",
                     return_value=(
                         "yt_dlp_probe=cookies_rotated; deno=available; ejs=available"
                     ),

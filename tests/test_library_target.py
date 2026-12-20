@@ -1,15 +1,18 @@
 """Exercise construction and target selection without a network listener."""
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import chdir, closing, redirect_stdout
 from dataclasses import FrozenInstanceError, replace
 from io import StringIO
 import json
+import os
 from pathlib import Path
 import runpy
 import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import Mock, patch
 
@@ -314,10 +317,10 @@ class QueueTargetTests(unittest.TestCase):
         self.assertEqual(settings["archivarix_retry_attempts"], 7)
         self.assertEqual(LibraryPaths.from_config(settings), paths)
         with patch.object(workers, "probe_youtube_authentication_ytdlp", side_effect=["old", "new"]) as check:
-            self.assertEqual(workers.cached_youtube_authentication_probe(cookie), "old")
-            self.assertEqual(workers.cached_youtube_authentication_probe(cookie), "old")
+            self.assertEqual(dispatcher._diagnostics.probe(cookie), "old")
+            self.assertEqual(dispatcher._diagnostics.probe(cookie), "old")
             paths.youtube_cookies.write_bytes(b"changed")
-            self.assertEqual(workers.cached_youtube_authentication_probe(cookie), "new")
+            self.assertEqual(dispatcher._diagnostics.probe(cookie), "new")
             self.assertEqual(check.call_count, 2)
 
     def test_listener_swaps_before_start_and_during_poll(self) -> None:
@@ -333,3 +336,54 @@ class QueueTargetTests(unittest.TestCase):
         self.local.assert_not_called()
         self.assertEqual(core.worker_queue_count(self.connection), 1)
         self.assertEqual(core.admin_runtime_status(self.cobalt.database)["workerQueueCount"], 0)
+
+    def test_diagnostics_are_local_even_during_a_slow_probe(self) -> None:
+        amber = self.amber.dispatcher
+        cobalt = self.cobalt.dispatcher
+        a, b = self.amber.paths.youtube_cookies, self.cobalt.paths.youtube_cookies
+        a.write_bytes(b"first")
+        b.write_bytes(b"other")
+        entered, release = threading.Event(), threading.Event()
+
+        def observe(cookie, proxy_url):
+            if cookie == a:
+                entered.set()
+                self.assertTrue(release.wait(5))
+                return "amber"
+            return "cobalt"
+
+        with (patch.object(workers, "probe_youtube_authentication_ytdlp", side_effect=observe) as check,
+              ThreadPoolExecutor(max_workers=3) as pool):
+            first = pool.submit(amber._diagnostics.probe, a)
+            try:
+                self.assertTrue(entered.wait(2))
+                same = pool.submit(amber.history_worker._diagnostics.probe, a)
+                second = pool.submit(cobalt._diagnostics.probe, b)
+                self.assertEqual(second.result(timeout=2), "cobalt")
+            finally:
+                release.set()
+            self.assertEqual((first.result(), same.result()), ("amber", "amber"))
+            self.assertEqual(cobalt._diagnostics.probe(b), "cobalt")
+            self.assertEqual(check.call_count, 2)
+
+    def test_diagnostics_invalidate_on_rotation_proxy_and_expiry_without_shared_state(self) -> None:
+        cookie = self.amber.paths.youtube_cookies
+        cookie.write_bytes(b"first")
+        stamp = cookie.stat()
+        cache = self.amber.dispatcher._diagnostics
+        with (
+            patch.object(workers, "probe_youtube_authentication_ytdlp", side_effect=["old", "rotated", "proxy", "expired", "other"]) as check,
+            patch.object(workers.time, "monotonic", return_value=1) as clock,
+        ):
+            self.assertEqual(cache.probe(cookie), "old")
+            cookie.write_bytes(b"other")
+            os.utime(cookie, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+            self.assertEqual(cache.probe(cookie), "rotated")
+            self.assertEqual(cache.probe(cookie, "proxy"), "proxy")
+            clock.return_value = 300
+            self.assertEqual(cache.probe(cookie, "proxy"), "proxy")
+            clock.return_value = 301
+            self.assertEqual(cache.probe(cookie, "proxy"), "expired")
+            self.assertEqual(self.cobalt.dispatcher._diagnostics.probe(cookie, "proxy"), "other")
+            self.assertNotIn("expired", cache.describe(core.YouTubeBotChallenge(), cookie, "proxy"))
+            self.assertEqual(check.call_count, 5)

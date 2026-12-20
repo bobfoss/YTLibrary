@@ -40,6 +40,11 @@ def account_channel_id(initial_data: dict[str, Any]) -> str:
     return identities.pop()
 
 
+def cookie_observation_key(cookie_file: Path, proxy_url: str) -> tuple[str, str, bytes]:
+    """Invalidate in-memory observations on a path, proxy or cookie-content change."""
+    return str(cookie_file.resolve()), proxy_url, hashlib.sha256(cookie_file.read_bytes()).digest()
+
+
 class YoutubeAccountIdentity:
     """Cache non-secret identity, invalidate on cookie replacement, never guess on failure."""
 
@@ -51,14 +56,10 @@ class YoutubeAccountIdentity:
         self._expires = 0.0
         self._value: dict[str, str] = {}
 
-    def _cookie_key(self) -> tuple[str, str, bytes]:
-        return (str(self.cookie_file.resolve()), self.proxy_url,
-                hashlib.sha256(self.cookie_file.read_bytes()).digest())
-
     def __call__(self) -> dict[str, str]:
         with self._lock:
             try:
-                key = self._cookie_key()
+                key = cookie_observation_key(self.cookie_file, self.proxy_url)
             except OSError:
                 self._key, self._value, self._expires = None, {}, 0.0
                 raise RuntimeError("Configured YouTube cookie file is unavailable") from None
@@ -81,7 +82,7 @@ class YoutubeAccountIdentity:
                 if not youtube_page_is_authenticated(page):
                     raise RuntimeError("YouTube account session is signed out")
                 channel_id = account_channel_id(extract_json_assignment(page, "ytInitialData"))
-                if self._cookie_key() != key:
+                if cookie_observation_key(self.cookie_file, self.proxy_url) != key:
                     self._key = None
                     raise RuntimeError("Configured YouTube cookie changed during verification")
             except Exception:

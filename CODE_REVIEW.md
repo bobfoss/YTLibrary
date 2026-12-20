@@ -255,7 +255,7 @@ paused writes, retry and the GET/HEAD image boundary. The [browser suite](tests/
 checks both Admin response orders and rapid requests. Isolated controller QA
 preserved a held job and allowed the same unsaved draft to be retried after
 restart. No real package replacement or SCM installation was attempted.
-R5's cache writer and persisted path follow-up remains separate.
+P4 covers the related media writers and stored paths.
 
 ### R12. Measure repeated membership lookups before indexing
 
@@ -304,7 +304,7 @@ checks when evaluating that boundary; see [remaining work](TODO.md).
 | P4 | Thumbnail writers and HTTP resolution assumed checkout paths. | [Storage](tests/test_thumbnails.py), [clip](tests/test_clip_jobs.py) and [playlist](tests/test_playlist_jobs.py) tests cover configured folders, different bytes for identical names and external roots. |
 | P5 | A tab can survive replacement of the listener; retained navigation also spans libraries. | Bind the document and requests to the originating library. |
 | P6 | Different database names under one configuration directory can still share sibling files. | Check conflicting storage before operating multiple libraries. |
-| P7 | Process pacing and service resume intent have a wider lifetime than a runtime. | Define ownership and verify replacement semantics. |
+| P7 | Pacing, diagnostic state and service resume intent had a wider lifetime than a runtime. | [Check diagnostics per dispatcher](tests/test_library_target.py); verify pacing and controller replacement separately. |
 | P8 | Folder and ZIP playlist imports differ on current scanned membership. | Converge shared evidence and preserve source-specific handling. |
 | P9 | Large worker and source functions still obscure transaction boundaries. | Characterize behavior, then extract by responsibility and raise coverage floors. |
 | P10 | Independent unit fixtures do not exercise every combined transition. | Demonstrate two running synthetic libraries and a restart without cross-writes. |
@@ -458,7 +458,7 @@ Move code and change behavior in separate commits.
 | Pass | Evidence reviewed | Open verification |
 |---|---|---|
 | 1. Architecture | Imports, entry points, construction, existing owners | Clean-process import and packaging after each move |
-| 2. Scope | Resource table, A/B configs, callbacks, stores, holds | Browser context and media cache binding |
+| 2. Scope | Resource table, A/B configs, callbacks, stores, holds, media binding and diagnostics | Browser context and restart state |
 | 3. Integrity | Schema, scan and deletion paths, migrations, R1–R3 regressions | Rollback injection and older schemas at each changed boundary |
 | 4. Acquisition | Metadata, channel, playlist, recovery, history, date boundaries | Recorded offline response permutations for each extraction |
 | 5. Concurrency | Scheduler, queue plans, worker starts, R4 and R5 interruption matrix | Recheck ownership at each subsequent extraction |

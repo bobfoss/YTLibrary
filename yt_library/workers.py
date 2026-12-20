@@ -132,6 +132,7 @@ from .core import (
     youtube_session_status,
     youtube_takeout_match_count,
 )
+from .youtube_identity import cookie_observation_key
 from .my_activity import MyActivityError, fetch_my_activity_pages
 from .thumbnails import ThumbnailKind
 from .network import ProxyUnavailableError, probe_socks5_proxy, proxy_unavailable_error
@@ -139,13 +140,6 @@ from .plugins import PluginManager, PluginTaskWorker
 from .request_pacing import QueueRateLimitStop, queue_rate_limit_stop, stop_on_http_429
 from .worker_runs import WorkerRunRecorder
 from .playlist_dates import collect_playlist_dates
-
-
-_YOUTUBE_AUTH_PROBE_LOCK = threading.Lock()
-_YOUTUBE_AUTH_PROBE_CACHE_KEY: tuple[str, int, int, str] | None = None
-_YOUTUBE_AUTH_PROBE_CACHE_TIME = 0.0
-_YOUTUBE_AUTH_PROBE_CACHE_VALUE = ""
-_YOUTUBE_AUTH_PROBE_CACHE_SECONDS = 300.0
 
 
 def log_history_date_conflicts(
@@ -188,41 +182,36 @@ def log_history_date_conflicts(
             logger(conn, run_id, level, message, conflict["video_id"])
 
 
-def cached_youtube_authentication_probe(cookie_file: Path, proxy_url: str = "") -> str:
-    global _YOUTUBE_AUTH_PROBE_CACHE_KEY
-    global _YOUTUBE_AUTH_PROBE_CACHE_TIME
-    global _YOUTUBE_AUTH_PROBE_CACHE_VALUE
+class AuthenticationDiagnostics:
+    """One short-lived diagnostic probe result per dispatcher, never an identity verdict."""
 
-    try:
-        stat = cookie_file.stat()
-        cache_key = (str(cookie_file.resolve()), stat.st_mtime_ns, stat.st_size, proxy_url)
-    except OSError:
-        cache_key = (str(cookie_file.resolve()), 0, 0, proxy_url)
-    with _YOUTUBE_AUTH_PROBE_LOCK:
-        now = time.monotonic()
-        if (
-            cache_key == _YOUTUBE_AUTH_PROBE_CACHE_KEY
-            and now - _YOUTUBE_AUTH_PROBE_CACHE_TIME < _YOUTUBE_AUTH_PROBE_CACHE_SECONDS
-        ):
-            return _YOUTUBE_AUTH_PROBE_CACHE_VALUE
-        result = probe_youtube_authentication_ytdlp(cookie_file, proxy_url)
-        _YOUTUBE_AUTH_PROBE_CACHE_KEY = cache_key
-        _YOUTUBE_AUTH_PROBE_CACHE_TIME = time.monotonic()
-        _YOUTUBE_AUTH_PROBE_CACHE_VALUE = result
-        return result
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._key: tuple[str, str, bytes] | None = None
+        self._expires = 0.0
+        self._value = ""
 
+    def probe(self, cookie_file: Path, proxy_url: str = "") -> str:
+        with self._lock:
+            try:
+                key = cookie_observation_key(cookie_file, proxy_url)
+            except OSError:
+                key = (str(cookie_file.resolve()), proxy_url, b"")
+            if self._key == key and time.monotonic() < self._expires:
+                return self._value
+            value = probe_youtube_authentication_ytdlp(cookie_file, proxy_url)
+            self._key = key
+            self._expires = time.monotonic() + 300
+            self._value = value
+            return value
 
-def youtube_authentication_debug_message(
-    exc: YouTubeAuthenticationError,
-    cookie_file: Path,
-    proxy_url: str = "",
-) -> str:
-    parts = [
-        exc.diagnostics,
-        youtube_cookie_diagnostics(cookie_file),
-        "" if isinstance(exc, YouTubeBotChallenge) else cached_youtube_authentication_probe(cookie_file, proxy_url),
-    ]
-    return "YouTube authentication diagnostics: " + " | ".join(part for part in parts if part)
+    def describe(self, exc: YouTubeAuthenticationError, cookie_file: Path, proxy_url: str = "") -> str:
+        parts = [
+            exc.diagnostics,
+            youtube_cookie_diagnostics(cookie_file),
+            "" if isinstance(exc, YouTubeBotChallenge) else self.probe(cookie_file, proxy_url),
+        ]
+        return "YouTube authentication diagnostics: " + " | ".join(part for part in parts if part)
 
 
 def archivarix_retry_delay(base_seconds: float, retry_number: int) -> float:
@@ -353,9 +342,15 @@ class _ThreadWorkerLifecycle:
 
 
 class MetadataWorker(_ThreadWorkerLifecycle):
-    def __init__(self, *, archivarix_cookie_file: Path | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        archivarix_cookie_file: Path | None = None,
+        diagnostics: AuthenticationDiagnostics | None = None,
+    ) -> None:
         super().__init__()
         self._archivarix_cookie_file = archivarix_cookie_file
+        self._diagnostics = diagnostics or AuthenticationDiagnostics()
 
     def start(
         self,
@@ -532,11 +527,7 @@ class MetadataWorker(_ThreadWorkerLifecycle):
                     self._set_blocked_reason(authentication_error)
                     with conn:
                         record_youtube_access_failure(conn, exc)
-                    debug_message = youtube_authentication_debug_message(
-                        exc,
-                        cookie_file,
-                        proxy_url,
-                    )
+                    debug_message = self._diagnostics.describe(exc, cookie_file, proxy_url)
                     with conn:
                         runs.finish(
                             run_id,
@@ -1797,6 +1788,10 @@ class PlaylistScanWorker(_ThreadWorkerLifecycle):
 
 
 class LiveHistoryWorker(_ThreadWorkerLifecycle):
+    def __init__(self, *, diagnostics: AuthenticationDiagnostics | None = None) -> None:
+        super().__init__()
+        self._diagnostics = diagnostics or AuthenticationDiagnostics()
+
     def start(
         self,
         db_path: Path,
@@ -2090,11 +2085,7 @@ class LiveHistoryWorker(_ThreadWorkerLifecycle):
                 error_message = str(exc)
                 with conn:
                     record_youtube_access_failure(conn, exc)
-                debug_message = youtube_authentication_debug_message(
-                    exc,
-                    cookie_file,
-                    proxy_url,
-                )
+                debug_message = self._diagnostics.describe(exc, cookie_file, proxy_url)
             elif isinstance(
                 exc,
                 (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError),
@@ -2283,7 +2274,9 @@ class PlaceholderRecoveryWorker(_ThreadWorkerLifecycle):
             attempts = (
                 1 if recovery_options["no_api"] else max(1, int(retry_attempts))
             )
-            for attempt in range(1, attempts + 1):
+            attempt = 0
+            while True:
+                attempt += 1
                 with conn:
                     runs.update(
                         run_id,
@@ -2349,7 +2342,7 @@ class PlaceholderRecoveryWorker(_ThreadWorkerLifecycle):
                         )
                         log_placeholder_recovery_event(conn, run_id, "warn", "Stop requested", video_id)
                     return
-                if status != "timeout" or attempt == attempts:
+                if status != "timeout" or attempt >= attempts:
                     break
                 delay = archivarix_retry_delay(retry_backoff_seconds, attempt)
                 with conn:
@@ -2686,18 +2679,13 @@ def run_optional_account_sync(
     # Account synchronization is reproducible polling work. Consume ordinary
     # source failures after logging them, but preserve every job when the
     # configured proxy is unavailable so the whole queue can resume in place.
-    if detected_proxy_error is None:
-        conn = connect(db_path)
-        try:
-            with conn:
-                remove_worker_queue_entry(conn, queue_id)
-        finally:
-            conn.close()
-    return {
-        "completed": detected_proxy_error is None,
-        "source_failed": source_failed,
-        "proxy_error": detected_proxy_error,
-    }
+    conn = connect(db_path)
+    try:
+        with conn:
+            remove_worker_queue_entry(conn, queue_id)
+    finally:
+        conn.close()
+    return {"completed": True, "source_failed": source_failed, "proxy_error": None}
 
 
 def _blocked_queue_start(
@@ -2739,7 +2727,8 @@ class WorkerQueueDispatcher(_ThreadWorkerLifecycle):
         self._lifecycle_lock = threading.Lock()
         self._closed = False
         self.playlist_worker = PlaylistScanWorker()
-        self.history_worker = LiveHistoryWorker()
+        self._diagnostics = AuthenticationDiagnostics()
+        self.history_worker = LiveHistoryWorker(diagnostics=self._diagnostics)
         self._placeholder_block_reason = ""
         self._started_at = ""
         self._started_monotonic = 0.0
@@ -3402,7 +3391,9 @@ class WorkerQueueDispatcher(_ThreadWorkerLifecycle):
                 launched = False
                 launched_at: float | None = None
                 if worker_type == "metadata":
-                    worker = MetadataWorker(archivarix_cookie_file=archivarix_cookie_file)
+                    worker = MetadataWorker(
+                        archivarix_cookie_file=archivarix_cookie_file, diagnostics=self._diagnostics,
+                    )
                     result = worker.start(
                         db_path,
                         cookie_file,
