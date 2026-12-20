@@ -673,7 +673,10 @@ On service startup, YTL follows this lifecycle:
 5. Prepare the settings copy, creating a missing implicit config as `{}`
    before `start(context)`. Neither step rewrites the YTL config. Contain
    preparation or startup failures as plugin state `error`.
-6. On each status response, call `status()` and expose it as `pluginStatus`.
+6. On each status response, call `status()` and expose a detached JSON
+   snapshot as `pluginStatus`. If a declaration, status or Admin contribution
+   fails validation, report only that plugin as failed for this poll. Do not
+   include a partial payload or suppress the next status check.
 7. On service shutdown, call `shutdown()` in reverse load order and suppress a
    shutdown failure so core shutdown can finish.
 
@@ -932,6 +935,10 @@ pagination and batch IDs, and return 400 for invalid input. Query values are
 URL-decoded, but plugins should explicitly use `urllib.parse.unquote` for
 dynamic route segments. Returning `None` produces 404. Plugin exceptions are
 contained and returned as 503 without taking down the request handler.
+Status and route data must encode as UTF-8 JSON, including nested values.
+The host rejects nonfinite numbers and invalid text before dispatching JSON
+mutations. An invalid plugin response returns 503; this does not imply the
+operation was rolled back. The host never automatically replays it.
 
 JSON mutations require the `plugin_json_mutations_v1` host feature. They are
 same-origin `application/json` POST requests with an object body capped at 64

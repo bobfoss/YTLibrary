@@ -121,7 +121,9 @@ from .network import ProxyUnavailableError, validated_socks5_proxy_url
 from .request_pacing import configure_request_pacing
 from .history_projection import prepare_history, prepare_video_playback
 from .history_reconciliation import rebuild_history_reconciliation, refresh_exact_history_dates
-from .plugins import PLUGIN_JSON_REQUEST_BYTES, DisabledSearchPluginError, PartialVideoSearchError, PluginManager
+from .plugins import (
+    PLUGIN_JSON_REQUEST_BYTES, DisabledSearchPluginError, PartialVideoSearchError, PluginManager, plugin_json_bytes,
+)
 from .search_request import (
     ProviderMatches, ProviderSelection, SearchEvidence, SearchPage, SearchRequest, SearchScope,
     parse_search_request, query_bool_param, query_set_param,
@@ -1518,7 +1520,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
                 plugin_path,
                 urllib.parse.parse_qs(parsed.query),
             )
-            self.send_json(payload, status=status)
+            self._send_plugin_json(payload, status)
             return
         if parsed.path == "/api/settings":
             conn = connect(self.db_path)
@@ -1901,9 +1903,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
         if not separator or not plugin_id or not plugin_path:
             self.send_json({"error": "Plugin route is required"}, status=404)
             return
-        if not self.headers.get("Content-Type", "").lower().startswith(
-            "application/json"
-        ):
+        if self.headers.get("Content-Type", "").partition(";")[0].strip().lower() != "application/json":
             self.send_json(
                 {"error": "Plugin mutations require application/json"},
                 status=415,
@@ -1928,7 +1928,8 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             return
         try:
             body = json.loads(self.rfile.read(content_length).decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError):
+            plugin_json_bytes(body)  # Reject nonfinite numbers and unpaired surrogates before mutation.
+        except (ValueError, RecursionError):
             self.send_json({"error": "Plugin JSON body is invalid"}, status=400)
             return
         if not isinstance(body, dict):
@@ -1941,7 +1942,15 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             urllib.parse.parse_qs(parsed.query),
             body,
         )
-        self.send_json(payload, status=status)
+        self._send_plugin_json(payload, status)
+
+    def _send_plugin_json(self, payload: Any, status: int) -> None:
+        try:
+            body = plugin_json_bytes(payload)
+        except Exception:
+            self.send_json({"error": "Plugin returned an invalid JSON response"}, status=503)
+            return
+        self._send_json_bytes(body, status)
 
     def _handle_annotation_put(self, parsed: urllib.parse.ParseResult) -> None:
         match = re.fullmatch(
@@ -3022,6 +3031,11 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
         self, data: Any, status: int = 200, *, headers: tuple[tuple[str, str], ...] = (),
     ) -> None:
         body = json.dumps(data, ensure_ascii=False).encode("utf-8")
+        self._send_json_bytes(body, status, headers=headers)
+
+    def _send_json_bytes(
+        self, body: bytes, status: int, *, headers: tuple[tuple[str, str], ...] = (),
+    ) -> None:
         self._send_bytes(body, "application/json; charset=utf-8", cache_control="no-store", status=status, headers=headers)
 
     def send_sse(self, event: str, data: Any, event_id: int | None = None) -> None:

@@ -144,6 +144,9 @@ class NavigationTests(unittest.TestCase):
         self.assertIn("status must be", error["message"])
         self.other.project_channel_groups.assert_not_called()
         self.provider.project_channel_groups.assert_not_called()
+        self.provider.status.side_effect = ValueError("bad text\ud800")
+        error, = self.api("bootstrap")["pluginChannelGroupErrors"]
+        self.assertIn("ValueError", error["message"])
 
     def test_deep_child_first_hierarchy_selects_only_descendants_without_recursion(self) -> None:
         depth = 1_500

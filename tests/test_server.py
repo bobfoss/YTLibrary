@@ -553,7 +553,7 @@ class AdminServerTests(unittest.TestCase):
         handler = self.handler()
         handler.plugin_manager = Mock()
         handler.plugin_manager.handle_api.return_value = (200, {"hits": []})
-        handler.send_json = Mock()
+        handler._send_bytes = Mock()
 
         handler._handle_library_get(
             urllib.parse.urlparse("/api/plugins/subtitles/search?q=history")
@@ -565,7 +565,9 @@ class AdminServerTests(unittest.TestCase):
             "search",
             {"q": ["history"]},
         )
-        handler.send_json.assert_called_once_with({"hits": []}, status=200)
+        handler._send_bytes.assert_called_once_with(
+            b'{"hits": []}', "application/json; charset=utf-8", cache_control="no-store", status=200, headers=(),
+        )
 
     def test_plugin_json_mutations_are_bounded_and_delegated(self) -> None:
         handler = self.handler()
@@ -582,7 +584,7 @@ class AdminServerTests(unittest.TestCase):
             "Host": "127.0.0.1:8765",
         }
         handler.rfile = io.BytesIO(body)
-        handler.send_json = Mock()
+        handler._send_bytes = Mock()
 
         handler._handle_plugin_post(
             urllib.parse.urlparse("/api/plugins/llm/videos/abcdefghijk/chats")
@@ -595,9 +597,9 @@ class AdminServerTests(unittest.TestCase):
             {},
             {"message": "Summarize this video"},
         )
-        handler.send_json.assert_called_once_with(
-            {"conversationId": "chat-1"},
-            status=201,
+        handler._send_bytes.assert_called_once_with(
+            b'{"conversationId": "chat-1"}', "application/json; charset=utf-8", cache_control="no-store",
+            status=201, headers=(),
         )
 
     def test_plugin_json_mutations_reject_cross_origin_and_non_objects(self) -> None:

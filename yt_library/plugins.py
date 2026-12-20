@@ -660,8 +660,18 @@ def _browser_page(plugin_id: str, instance: Any) -> dict[str, str] | None:
     return result
 
 
+def plugin_json_bytes(value: Any) -> bytes:
+    """Encode values the browser can actually read, including nested plugin data."""
+    return json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8")
+
+
+def _plugin_diagnostic(exc: Exception) -> str:
+    message = f"{type(exc).__name__}: {exc}"
+    return message.encode("utf-8", errors="replace").decode("utf-8")
+
+
 def _asset_error(message: str) -> bytes:
-    return json.dumps({"error": message}, ensure_ascii=False).encode("utf-8")
+    return plugin_json_bytes({"error": message})
 
 
 def _normalized_video_ids(value: Any, label: str) -> frozenset[str]:
@@ -1459,7 +1469,7 @@ class PluginManager:
             record.state = "loaded"
         except Exception as exc:
             record.state = "error"
-            record.message = f"{type(exc).__name__}: {exc}"
+            record.message = _plugin_diagnostic(exc)
 
     def _record_status(self, record: _PluginRecord) -> dict[str, Any]:
         instance = record.instance
@@ -1473,9 +1483,18 @@ class PluginManager:
             payload["message"] = record.message
         if instance is None:
             return payload
+        try:
+            return self._loaded_status(instance, payload.copy())
+        except Exception as exc:
+            payload["state"] = "error"
+            payload["message"] = f"Status failed: {_plugin_diagnostic(exc)}"
+            return payload
+
+    def _loaded_status(self, instance: Any, payload: dict[str, Any]) -> dict[str, Any]:
+        plugin_id = payload["id"]
         payload.update(
             {
-                "name": str(getattr(instance, "plugin_name", record.plugin_id)),
+                "name": str(getattr(instance, "plugin_name", plugin_id)),
                 "version": str(getattr(instance, "plugin_version", "")),
                 "apiVersion": int(getattr(instance, "plugin_api_version", 0)),
                 "capabilities": sorted(str(value) for value in getattr(instance, "capabilities", ())),
@@ -1485,34 +1504,31 @@ class PluginManager:
         browser_assets = _browser_assets(instance)
         if browser_assets:
             payload["browserAssets"] = browser_assets
-        collection = _browser_collection(record.plugin_id, instance)
+        collection = _browser_collection(plugin_id, instance)
         if collection:
             payload["browserCollection"] = collection
-        page = _browser_page(record.plugin_id, instance)
+        page = _browser_page(plugin_id, instance)
         if page:
             payload["browserPage"] = page
         worker_processes = _worker_processes(instance)
         if worker_processes:
             payload["workerProcesses"] = self._worker_process_statuses(
-                record.plugin_id,
+                plugin_id,
                 worker_processes,
             )
-        try:
-            plugin_status = instance.status()
-            if not isinstance(plugin_status, dict):
-                raise TypeError("Plugin status must be a JSON object")
-            payload["pluginStatus"] = plugin_status
-            admin_metrics = _plugin_admin_metrics(plugin_status.get("adminMetrics"))
-            if admin_metrics:
-                payload["adminMetrics"] = admin_metrics
-            settings = _plugin_admin_settings(instance)
-            if settings:
-                payload["adminSelectSettings"] = settings
-            payload["state"] = str(plugin_status.get("state") or "ready")
-        except Exception as exc:
-            payload["state"] = "error"
-            payload["message"] = f"Status failed: {type(exc).__name__}: {exc}"
-        return payload
+        plugin_status = instance.status()
+        if not isinstance(plugin_status, dict):
+            raise TypeError("Plugin status must be a JSON object")
+        payload["pluginStatus"] = plugin_status
+        admin_metrics = _plugin_admin_metrics(plugin_status.get("adminMetrics"))
+        if admin_metrics:
+            payload["adminMetrics"] = admin_metrics
+        settings = _plugin_admin_settings(instance)
+        if settings:
+            payload["adminSelectSettings"] = settings
+        payload["state"] = str(plugin_status.get("state") or "ready")
+        # Pin a JSON snapshot so a later provider mutation cannot break a shared response.
+        return json.loads(plugin_json_bytes(payload))
 
     def statuses(self) -> list[dict[str, Any]]:
         return [self._record_status(record) for record in self._records.values()]
@@ -1955,7 +1971,7 @@ class PluginManager:
         except Exception as exc:
             return 503, {
                 "error": f"Plugin request failed: {plugin_id}",
-                "message": f"{type(exc).__name__}: {exc}",
+                "message": _plugin_diagnostic(exc),
             }
 
     def handle_browser_asset(self, plugin_id: str, path: str) -> tuple[int, str, bytes]:
@@ -1985,7 +2001,7 @@ class PluginManager:
             return 200, str(content_type), body
         except Exception as exc:
             return 503, "application/json; charset=utf-8", _asset_error(
-                f"Plugin browser asset failed: {type(exc).__name__}: {exc}"
+                f"Plugin browser asset failed: {_plugin_diagnostic(exc)}"
             )
 
     def _search_instance(self, plugin_id: str) -> Any:
@@ -2375,7 +2391,7 @@ class PluginManager:
                 errors.append(
                     {
                         "pluginId": plugin_id,
-                        "message": f"{type(exc).__name__}: {exc}",
+                        "message": _plugin_diagnostic(exc),
                     }
                 )
                 continue
