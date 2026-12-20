@@ -81,6 +81,68 @@ class SearchPipelineTests(unittest.TestCase):
         with patch.object(self.manager, "playable_search_lines", return_value={VIDEO: [{"target": "hit"}]}):
             self.assertEqual(self.api(f"videos/{VIDEO}/match-lines?q=hit&panel=panel")["lines"], [{"target": "hit"}])
 
+    def test_list_facets_survive_empty_selections_and_out_of_range_pages(self) -> None:
+        for route, param in (("playlists", "visibility"), ("channels", "categories")):
+            with self.subTest(route=route):
+                baseline = self.api(route + "?limit=1")
+                self.assertEqual(self.api(route + "?limit=1&offset=50"), baseline)
+                empty = self.api(f"{route}?{param}=invalid")
+                self.assertEqual((empty["results"], empty["total"], empty["counts"]), ([], 0, baseline["counts"]))
+
+    def test_channel_reads_tolerate_empty_keys_and_removal_during_lookup(self) -> None:
+        self.assertIsNone(queries.channel_detail_data(self.conn, "  "))
+        self.assertEqual(queries.channel_summaries_data(self.conn, ["", ""]), {"channels": []})
+        with patch.object(queries, "resolve_channel_id", return_value="deleted-before-read"):
+            self.assertIsNone(queries.channel_detail_data(self.conn, CHANNEL))
+
+    def test_invalid_legacy_watch_dates_do_not_invent_a_calendar_day(self) -> None:
+        with self.conn:
+            self.conn.execute("UPDATE history_events SET watched_at='invalid',watch_date=NULL")
+        page = self.api("search?kinds=video&watch_timeline=1")
+        self.assertIsNone(page["watchTimelineRange"])
+        self.assertFalse(any(r["item"].get("watch_dates") for r in page["results"]))
+        self.assertEqual(queries._date_only_sort_at("2026-99-15", "UTC"), "2026-99-15")
+        self.assertEqual(queries._date_only_sort_at("2026-12-15", "Invalid/Zone"), "2026-12-15")
+
+    def test_channel_search_never_claims_a_playlist_slot_without_a_video_id(self) -> None:
+        for query in ("", "&q=Unavailable"):
+            with self.subTest(query=query):
+                route = f"search?kinds=video{query}"
+                for scope in ("", "&video_source=playlist_member"):
+                    items = self.api(route + scope)["results"]
+                    slots = [r["item"] for r in items if not r["item"]["video_id"]]
+                    self.assertEqual([s["playlist_id"] for s in slots], [PLAYLIST])
+                self.assertFalse(any(not r["item"]["video_id"] for r in self.api(route + "&video_source=liked")["results"]))
+                for channel in (CHANNEL, "absent"):
+                    page = self.api(route + "&video_channel_id=" + channel + "&limit=1&offset=50")
+                    total = 3 if channel == CHANNEL and not query else 0
+                    self.assertEqual((page["sourceVideoTotal"], page["total"], page["metaCounts"]["videos"]["total"]),
+                                     (total, total, total))
+                    self.assertEqual(page["metaCounts"]["videos"]["unavailable"], int(bool(total)))
+                    self.assertTrue(all(r["item"]["video_id"] for r in page["results"]))
+        page = self.api(f"search?video_channel_id={CHANNEL}&video_meta=unavailable")
+        self.assertEqual([r["item"]["video_id"] for r in page["results"]], ["example0003"])
+
+    def test_search_note_presence_agrees_with_selection_facets_and_page_items(self) -> None:
+        ids = {"video": VIDEO, "clip": CLIP, "channel": CHANNEL, "playlist": PLAYLIST}
+        for note in ("Recorded", ""):
+            with self.conn:
+                for kind, identity in ids.items():
+                    save_entity_annotation(self.conn, kind, identity, note, ["Saved"])
+            for selection in ("with_note", "without_note"):
+                with self.subTest(note=note, selection=selection):
+                    filters = urlencode({kind + "_notes": selection for kind in ids})
+                    page = self.api("search?" + filters)
+                    for kind in ids:
+                        self.assertEqual(page["metaCounts"][kind + "s"]["with_note"], int(bool(note)))
+                    annotated = len(ids) if note else 0
+                    self.assertEqual(page["total"], annotated if selection == "with_note" else 7 - annotated)
+                    for row in page["results"]:
+                        self.assertEqual(row["notePresence"], selection)
+                        self.assertEqual(bool(row["item"].get("note")), selection == "with_note")
+            matching = self.api(f"search?q=Recorded&search_fields=notes&video_channel_id={CHANNEL}")
+            self.assertEqual([row["notePresence"] for row in matching["results"]], ["with_note"] if note else [])
+
     def test_empty_overlap_and_channel_scope_preserve_identity_before_paging(self) -> None:
         route = "search?q=session&kinds=video&group_video_matches=1"
         native = self.api(route)

@@ -128,6 +128,9 @@ Primary surfaces:
 - `/` normalizes to `/search`.
 - `/search` is the unscoped omni-search across videos, clips, playlists, and channels.
 - `/videos`, `/clips`, `/playlists`, and `/channels` are canonical category-scoped search views. Query parameters refine text, fields, facets, sort, and pagination; they do not redefine the path's entity scope.
+- Channel-scoped video results require a known video with that channel ID.
+  Unidentified playlist slots remain visible in unscoped and playlist-member
+  searches but cannot be attributed to a channel, even the playlist owner.
 - `/history` is the separate occurrence view. It preserves repeated watches, occurrence ordering, pagination, and the daily heatmap instead of collapsing videos into canonical search results.
 - `/videos/{id}`, `/clips/{id}`, `/playlists/{id}`, and `/channels/{id}` are detail views. Playlist details reuse the video facet model for their member list. Channel details open on History, the leftmost tab, followed by Playlisted videos, Playlists, and any plugin tabs.
 - `/admin`: status dashboard and worker control plane for metadata, playlist scans, placeholder recovery, and history.

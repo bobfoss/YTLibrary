@@ -1866,6 +1866,8 @@ def _assign_omni_meta_categories(
         for row in _playlist_rows(conn)
     } if any(result["kind"] == "playlist" for result in results) else {}
     for result in results:
+        if result.get("_sql_video_candidate"):
+            continue
         item = result["item"]
         result["notePresence"] = annotation_presence(item)
         if result["kind"] == "video":
@@ -2603,6 +2605,8 @@ def _omni_video_sql_data(
         annotation_search_hit = bool(row["annotation_search_hit"])
         result = {
             "kind": "video",
+            "metaCategory": row["availability_category"],
+            "notePresence": row["note_presence_category"],
             "score": int(row["score"]),
             "matchedDescription": (
                 not title_hit and not row["channel_name_hit"] and not annotation_search_hit
@@ -2623,7 +2627,6 @@ def _omni_video_sql_data(
             for plugin_id, video_ids in matches.matches.items()
             if not video_channel_id and item["video_id"] in video_ids
         )
-        result["_native_pre_filtered"] = True
         result["_sql_video_candidate"] = True
         results.append(result)
     return {
@@ -3491,6 +3494,7 @@ def _select_omni_candidates(
 
     if (
         "video" in active_result_kinds
+        and not video_channel_id
         and video_source != "liked"
         and (not query or search_titles)
     ):
@@ -3562,7 +3566,7 @@ def _filter_omni_candidates(
                 for clip_ids in evidence.clips.excluded
             )
         else:  # video
-            if result.pop("_native_pre_filtered", False):
+            if result.get("_sql_video_candidate"):
                 filtered_results.append(result)
                 continue
             video_id = str(item.get("video_id") or "")

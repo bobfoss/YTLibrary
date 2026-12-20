@@ -9,8 +9,8 @@ import tempfile
 
 
 # Ratchet independently as characterization grows. These are floors, not targets.
-STATEMENT_FLOOR = 94.8
-BRANCH_FLOOR = 90.5
+STATEMENT_FLOOR = 95
+BRANCH_FLOOR = 91
 PROTECTED = {
     "yt_library/playlist_dates.py",
     "yt_library/playlist_membership.py",
@@ -128,6 +128,10 @@ PROTECTED = {
     "yt_library/server.py::LibraryHandler.do_PUT", "yt_library/server.py::LibraryHandler.do_DELETE",
     "yt_library/server.py::LibraryHandler._handle_package_post", "yt_library/server.py::LibraryHandler.translate_path",
     "yt_library/server.py::LibraryHandler._handle_admin_get",
+    "yt_library/queries.py::channel_list_data", "yt_library/queries.py::playlist_list_data",
+    "yt_library/queries.py::_date_only_sort_at", "yt_library/queries.py::_watch_calendar_date",
+    "yt_library/queries.py::channel_summaries_data", "yt_library/queries.py::resolve_channel_id",
+    "yt_library/queries.py::channel_detail_data",
     "yt_library/core.py::_ensure_playlist_parent", "yt_library/core.py::_record_playlist_scan_failure",
     "yt_library/core.py::_playlist_scan_counts", "yt_library/core.py::playlist_missing_status",
     "yt_library/core.py::save_playlist_missing_status", "yt_library/core.py::save_playlist_scan_error",

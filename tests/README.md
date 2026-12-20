@@ -269,6 +269,9 @@ keyword-call responses, including omitted versus empty selections. Exercise
 grouped matches, changing filters, stable facets, tied sort keys, repeated
 positions, exclusive tracks, missing and failing providers and out-of-range
 pages. A matching page alone does not verify the full eligible population.
+Compare channel-scoped rows, totals and facets with unscoped Search: keep
+known unavailable members but never assign an unidentified slot to a channel.
+Check the note filter, counts, result label and hydrated text after edits.
 Resolve Clip detail by exact key and compare with its hydrated Search row
 even when partial ID matches push it beyond the first page.
 [Match evidence](test_search_hits.py) checks literal characters, Unicode
@@ -376,7 +379,7 @@ move. Paths are repository-relative with forward slashes.
 - **Goal:** at least 95% of executable statements **and** branches across
   production Python, aiming for 100% of reachable behavior. No broad
   architectural rewrite before the safety net is ready.
-- **Current floor:** 94.8% statements and 90.5% branches independently.
+- **Current floor:** 95% statements and 91% branches independently.
   Raise these as durable gains land. Do not lower them or drop untested files
   for a green result. [The checker](check_coverage.py) inventories root Python,
   the application and Python scripts recursively, including unimported files.
