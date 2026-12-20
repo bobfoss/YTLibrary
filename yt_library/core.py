@@ -36,6 +36,7 @@ from .config import (
     configured_proxy,
     effective_display_timezone,
 )
+from .cookie_files import matches_cookie_domain, read_netscape_jar
 from .network import (
     proxy_unavailable_error,
     read_response_bytes,
@@ -549,28 +550,22 @@ def refresh_exact_history_dates(conn: sqlite3.Connection, timezone_name: str) ->
         ],
     )
 
+
 def load_cookie_jar(cookie_file: Path) -> http.cookiejar.MozillaCookieJar:
-    jar = http.cookiejar.MozillaCookieJar(str(cookie_file))
-    if cookie_file.exists():
-        try:
-            jar.load(ignore_discard=True, ignore_expires=True)
-        except http.cookiejar.LoadError:
-            text = cookie_file.read_text(encoding="utf-8", errors="replace")
-            header = text.find("# Netscape HTTP Cookie File")
-            if header < 0:
-                raise
-            with tempfile.NamedTemporaryFile("w", delete=False, encoding="utf-8") as handle:
-                handle.write(text[header:])
-                temp_name = handle.name
-            try:
-                jar = http.cookiejar.MozillaCookieJar(temp_name)
-                jar.load(ignore_discard=True, ignore_expires=True)
-            finally:
-                try:
-                    Path(temp_name).unlink()
-                except OSError:
-                    pass
-    return jar
+    """Local YouTube and archive readers also support a prefixed Netscape export."""
+    if not cookie_file.exists():
+        return http.cookiejar.MozillaCookieJar(str(cookie_file))
+    try:
+        return read_netscape_jar(cookie_file, include_expired=True)
+    except http.cookiejar.LoadError:
+        text = cookie_file.read_text(encoding="utf-8", errors="replace")
+        header = text.find("# Netscape HTTP Cookie File")
+        if header <= 0:
+            raise
+    with tempfile.TemporaryDirectory(prefix="yt-library-cookies-", ignore_cleanup_errors=True) as folder:
+        normalized = Path(folder) / "cookies.txt"
+        normalized.write_text(text[header:], encoding="utf-8")
+        return read_netscape_jar(normalized, include_expired=True)
 
 
 def archivarix_session_status(cookie_file: Path, now: float | None = None) -> tuple[bool, str]:
@@ -578,13 +573,13 @@ def archivarix_session_status(cookie_file: Path, now: float | None = None) -> tu
     now = time.time() if now is None else now
     try:
         jar = load_cookie_jar(cookie_file)
-    except (OSError, http.cookiejar.LoadError):
+    except OSError:
         return False, "Archivarix cookie file could not be read"
     sessions = [
         cookie
         for cookie in jar
         if cookie.name == "__Secure-better-auth.session_token"
-        and cookie.domain.lstrip(".").endswith("archivarix.net")
+        and matches_cookie_domain(cookie.domain, ("archivarix.net",))
     ]
     if not sessions:
         return False, "Archivarix login session cookie is missing"
@@ -622,7 +617,7 @@ def youtube_auth_cookies(cookie_file: Path) -> list[http.cookiejar.Cookie]:
         cookie
         for cookie in load_cookie_jar(cookie_file)
         if cookie.name in _YOUTUBE_AUTH_COOKIE_NAMES
-        and cookie.domain.lstrip(".").endswith(("youtube.com", "google.com"))
+        and matches_cookie_domain(cookie.domain, ("youtube.com", "google.com"))
     ]
 
 
@@ -630,7 +625,7 @@ def youtube_cookie_diagnostics(cookie_file: Path, now: float | None = None) -> s
     now = time.time() if now is None else now
     try:
         sessions = youtube_auth_cookies(cookie_file)
-    except (OSError, http.cookiejar.LoadError) as exc:
+    except OSError as exc:
         return f"cookie_file=unreadable; error={type(exc).__name__}"
     unexpired = [cookie for cookie in sessions if cookie.expires is None or cookie.expires > now]
     non_expiring_auth_cookies = sum(cookie.expires is None for cookie in sessions)
@@ -775,15 +770,9 @@ def youtube_session_status(
     """Return whether local YouTube cookies are current and, optionally, accepted by YouTube."""
     now = time.time() if now is None else now
     try:
-        jar = load_cookie_jar(cookie_file)
-    except (OSError, http.cookiejar.LoadError):
+        sessions = youtube_auth_cookies(cookie_file)
+    except OSError:
         return False, "YouTube cookie file could not be read"
-    sessions = [
-        cookie
-        for cookie in jar
-        if cookie.name in _YOUTUBE_AUTH_COOKIE_NAMES
-        and cookie.domain.lstrip(".").endswith(("youtube.com", "google.com"))
-    ]
     if not sessions:
         return False, "YouTube login cookies are missing"
     if not any(cookie.expires is None or cookie.expires > now for cookie in sessions):

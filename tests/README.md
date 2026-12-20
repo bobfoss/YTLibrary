@@ -120,6 +120,8 @@ lookup site, including both job modules for a mixed queue.
 use only synthetic files. Interleave a real Admin upload with worker staging
 and plugin sessions. Check unchanged timestamps, parse-time replacements,
 concurrent rotations, deleted files and cleanup after failure.
+Use [session checks](test_local_sessions.py) for domain boundaries, expiry,
+diagnostics and legacy file compatibility. Keep private cookies out of tests.
 
 [Feed discovery](test_feed_discovery.py) exercises raw synthetic page sequences
 through the real worker and CLI write paths. Compare stored rows, tombstones,
@@ -257,7 +259,7 @@ move. Paths are repository-relative with forward slashes.
 - **Goal:** at least 95% of executable statements **and** branches across
   production Python, aiming for 100% of reachable behavior. No broad
   architectural rewrite before the safety net is ready.
-- **Current floor:** 88.7% statements and 81.7% branches independently.
+- **Current floor:** 88.8% statements and 81.8% branches independently.
   Raise these as durable gains land. Do not lower them or drop untested files
   for a green result. [The checker](check_coverage.py) inventories root Python,
   the application and Python scripts recursively, including unimported files.

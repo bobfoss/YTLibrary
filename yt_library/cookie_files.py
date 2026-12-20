@@ -107,7 +107,8 @@ def _stage_cookie_file(path: Path) -> Iterator[Path]:
     finally:
         staged.unlink(missing_ok=True)
 
-def load_netscape_jar(
+
+def read_netscape_jar(
     path: Path, *, include_expired: bool,
 ) -> http.cookiejar.MozillaCookieJar:
     jar = http.cookiejar.MozillaCookieJar(str(path))
@@ -115,14 +116,12 @@ def load_netscape_jar(
         jar.load(ignore_discard=True, ignore_expires=include_expired)
     except (http.cookiejar.LoadError, UnicodeError):
         # LoadError can contain the entire malformed row.
-        raise CookieFileError("Invalid Netscape cookie file.") from None
-    except OSError as exc:
-        raise CookieFileError(f"Could not read cookie file: {exc}") from exc
+        raise http.cookiejar.LoadError("Invalid Netscape cookie file.") from None
     return jar
 
 
-def _matches_expected_domain(domain: str, expected_domains: tuple[str, ...]) -> bool:
-    normalized = domain.lstrip(".").casefold()
+def matches_cookie_domain(domain: str, expected_domains: tuple[str, ...]) -> bool:
+    normalized = (domain or "").lstrip(".").casefold()
     return any(
         normalized == expected.casefold()
         or normalized.endswith("." + expected.casefold())
@@ -130,22 +129,21 @@ def _matches_expected_domain(domain: str, expected_domains: tuple[str, ...]) -> 
     )
 
 
-def _detected_cookie_services(path: Path, expected_kind: str) -> list[str]:
-    jar = load_netscape_jar(path, include_expired=True)
+def _detected_cookie_services(jar: http.cookiejar.CookieJar, expected_kind: str) -> list[str]:
     return [
         service.label
         for kind, service in COOKIE_CONFIG.items()
         if kind != expected_kind
         and any(
-            _matches_expected_domain(cookie.domain, service.expected_domains)
+            matches_cookie_domain(cookie.domain, service.expected_domains)
             for cookie in jar
         )
     ]
 
 
-def _cookie_service_error(path: Path, expected_kind: str) -> str:
+def _cookie_service_error(jar: http.cookiejar.CookieJar, expected_kind: str) -> str:
     expected = COOKIE_CONFIG[expected_kind]
-    detected = _detected_cookie_services(path, expected_kind)
+    detected = _detected_cookie_services(jar, expected_kind)
     if detected:
         return (
             f"Cookie export appears to belong to {detected[0]}, "
@@ -161,6 +159,8 @@ def _cookie_service_error(path: Path, expected_kind: str) -> str:
 def cookie_file_status(
     path: Path,
     expected_domains: tuple[str, ...],
+    *,
+    expected_kind: str = "",
 ) -> dict[str, Any]:
     status: dict[str, Any] = {
         "configuredPath": str(path),
@@ -173,22 +173,22 @@ def cookie_file_status(
         "modifiedAt": "",
         "message": "Cookie file has not been provided.",
     }
-    if not path.is_file():
+    if not status["exists"]:
         return status
     try:
         status["modifiedAt"] = time.strftime(
             "%Y-%m-%dT%H:%M:%SZ",
             time.gmtime(path.stat().st_mtime),
         )
-        jar = load_netscape_jar(path, include_expired=True)
-    except (CookieFileError, OSError) as exc:
+        jar = read_netscape_jar(path, include_expired=True)
+    except OSError as exc:
         status["message"] = str(exc)
         return status
     now = time.time()
     matching = [
         cookie
         for cookie in jar
-        if _matches_expected_domain(cookie.domain, expected_domains)
+        if matches_cookie_domain(cookie.domain, expected_domains)
     ]
     unexpired = [
         cookie
@@ -205,7 +205,10 @@ def cookie_file_status(
         }
     )
     if not matching:
-        status["message"] = "The file contains no cookies for the expected service."
+        status["message"] = (
+            _cookie_service_error(jar, expected_kind) if expected_kind in COOKIE_CONFIG
+            else "The file contains no cookies for the expected service."
+        )
     elif not unexpired:
         status["message"] = "All matching cookies with expiry dates have expired."
     else:
@@ -236,13 +239,8 @@ def replace_cookie_file(
         if not text.endswith("\n"):
             text += "\n"
         temp_path.write_text(text, encoding="utf-8", newline="\n")
-        status = cookie_file_status(temp_path, expected_domains)
+        status = cookie_file_status(temp_path, expected_domains, expected_kind=expected_kind)
         if not status["valid"]:
-            message = (
-                _cookie_service_error(temp_path, expected_kind)
-                if expected_kind in COOKIE_CONFIG
-                else status["message"]
-            )
-            raise CookieFileError(message)
+            raise CookieFileError(status["message"])
         _publish_cookie_file(temp_path, path)
     return cookie_file_status(path, expected_domains)

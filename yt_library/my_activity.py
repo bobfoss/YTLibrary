@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator
 
 from .cookie_files import (
-    CookieFileError, CookieFileVersion, cookie_version, load_netscape_jar, save_rotated_cookies,
+    CookieFileVersion, cookie_version, matches_cookie_domain, read_netscape_jar, save_rotated_cookies,
 )
 from .network import socks5_proxy_handlers
 from .request_pacing import open_with_request_pacing
@@ -549,17 +549,14 @@ def _my_activity_opener(
         raise MyActivityError(f"My Activity cookie file not found: {cookie_path}")
     try:
         version = cookie_version(cookie_path)
-        cookie_jar = load_netscape_jar(cookie_path, include_expired=False)
+        cookie_jar = read_netscape_jar(cookie_path, include_expired=False)
         if version != cookie_version(cookie_path):
             raise MyActivityError("My Activity cookies changed while loading; retry with the current export")
-    except (CookieFileError, OSError) as exc:
+    except OSError as exc:
         raise MyActivityError(
             f"Could not load Netscape-format My Activity cookies from {cookie_path}: {exc}"
         ) from exc
-    if not any(
-        (cookie.domain or "").lstrip(".").endswith("google.com")
-        for cookie in cookie_jar
-    ):
+    if not any(matches_cookie_domain(cookie.domain, ("google.com",)) for cookie in cookie_jar):
         raise MyActivityError(
             "The My Activity cookie export contains no google.com cookies; "
             "a youtube.com-only export cannot authenticate this page"

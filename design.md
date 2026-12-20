@@ -168,6 +168,13 @@ revision at replacement; a newer upload or rotation wins, and a removed
 export stays absent. This coordinates writers within the host, not external
 processes. Never include a malformed cookie row in a diagnostic.
 
+Match an export domain exactly or at a DNS label boundary. Admin validates
+the expected hosts for each upload; this is not a login check. Local session
+readers keep their service-specific rules (including Google login cookies
+for YouTube), and only the local YouTube and Archivarix readers support
+legacy exports with text before the Netscape header. A local expiry check
+does not establish which account the service currently recognizes.
+
 Different database filenames alone do not isolate two configurations.
 Before concurrent tests, use the [offline storage comparison](tests/README.md#offline-libraries).
 It reports overlapping configured locations, including SQLite sidecars,
