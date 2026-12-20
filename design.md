@@ -2130,7 +2130,15 @@ occurrence permits fallback to a video ID unique on both sides. Never
 replace a different known occurrence. Retained rows count toward ambiguity.
 Never break a tie by position when adding dates.
 
-Successful member scans enrich missing dates outside the write transaction.
+In [playlist jobs](yt_library/workers/playlists.py), discovery reconciles
+membership and schedules verification and follow-up scans atomically.
+Metadata-only refreshes acknowledge the job with the header observation.
+Full scans commit membership, related jobs and diagnostics together. Enrich
+missing dates after that commit, then acknowledge the queue row and advance
+run counters in one transaction. Interrupted date collection can leave an
+already saved scan queued for retry. Do not hold a SQLite write lock across
+network requests.
+
 The default-off Advanced setting `youtube_data_api_enabled` allows bounded,
 paced playlistItems requests using configured OAuth files. Unresolved members
 fall back to authenticated Music web `voteSortValue` evidence joined through

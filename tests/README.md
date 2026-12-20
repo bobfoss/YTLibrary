@@ -81,6 +81,9 @@ even on a miss. Exercise recovery, cancellation and failed replacement.
 Check real dispatch as well: [clip jobs](test_clip_jobs.py) and
 [playlist jobs](test_playlist_jobs.py) cover source follow-up, member
 completeness, account and proxy holds, partial results and cache binding.
+Inject a failure during discovery scheduling, a metadata acknowledgement,
+member follow-up and date collection. Check which changes a second connection
+can see, not just the final run status. Include mixed batches and retries.
 
 [Hosted storage (R7)](test_plugin_storage.py) activates a fake plugin with its
 own SQLite database. Use identical keys with different values across libraries,

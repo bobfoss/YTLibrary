@@ -256,3 +256,124 @@ class PlaylistJobTests(unittest.TestCase):
         self.assertEqual(self.cover.call_args.args[3], paths.thumbnail_dir)
         self.assertEqual([c.args[3] for c in self.avatar.call_args_list], [paths.video_thumbnail_dir] * 2)
         self.dates.assert_called_once()
+
+
+    def test_metadata_queue_failure_rolls_back_the_header_and_progress(self) -> None:
+        self.enqueue(metadata=True)
+        before = self.members()
+        with patch.object(workers.playlists, "remove_worker_queue_entry", side_effect=RuntimeError("cannot acknowledge")):
+            self.assertEqual(self.run_job("failure"), ("error", 0, 0, 0))
+        self.assertIn("cannot acknowledge", self.messages("failure"))
+        self.assertNotIn("playlist metadata updated", self.messages("failure"))
+        self.assertEqual(self.db.execute("SELECT title FROM playlists").fetchone()[0], "Amber collection")
+        self.assertEqual(len(core.playlist_scan_queue_rows(self.db)), 1)
+        self.assertEqual(self.run_job("retry"), ("complete", 1, 1, 0))
+        self.assertEqual(self.db.execute("SELECT title FROM playlists").fetchone()[0], "Verified playlist")
+        self.assertFalse(core.playlist_scan_queue_rows(self.db))
+        self.assertEqual(self.members(), before)
+        self.extract.assert_not_called()
+        self.dates.assert_not_called()
+
+    def test_date_collection_sees_committed_members_but_an_unfinished_job(self) -> None:
+        self.enqueue(manual=True)
+        queue_id = core.playlist_scan_queue_rows(self.db)[0]["queue_id"]
+        self.extract.return_value = (videos("example0002", "example0003"), {})
+
+        def interrupt(conn, config, playlist_id, **options):
+            self.assertFalse(conn.in_transaction)
+            self.assertTrue(options["manual"])
+            self.assertEqual(playlist_id, PLAYLIST)
+            self.assertEqual([r["video_id"] for r in self.members()], ["example0002", "example0003"])
+            self.assertEqual(core.playlist_scan_queue_rows(self.db)[0]["queue_id"], queue_id)
+            self.assertIn("2 videos", self.messages("interrupted"))
+            raise QueueRateLimitStop("stop at dates")
+
+        self.dates.side_effect = interrupt
+        self.assertEqual(self.run_job("interrupted"), ("stopped", 0, 0, 0))
+        self.assertEqual(core.playlist_scan_queue_rows(self.db)[0]["queue_id"], queue_id)
+        self.dates.side_effect = None
+        self.assertEqual(self.run_job("retry"), ("complete", 1, 1, 0))
+        self.assertFalse(core.playlist_scan_queue_rows(self.db))
+        self.assertEqual([r["video_id"] for r in self.members()], ["example0002", "example0003"])
+        self.assertEqual(self.dates.call_count, 2)
+
+
+    def test_followup_enqueue_failure_rolls_back_scan_and_preserves_job(self) -> None:
+        self.enqueue()
+        before = self.members()
+        self.extract.return_value = (videos("example0002", "example0003"), {})
+        with patch.object(workers.playlists, "enqueue_placeholder_recovery_targets", side_effect=RuntimeError("offline")):
+            self.assertEqual(self.run_job(), ("error", 0, 0, 0))
+        self.assertEqual(self.members(), before)
+        self.assertEqual([(r["worker_type"], r["playlist_id"]) for r in core.worker_queue_rows(self.db)],
+                         [("playlist", PLAYLIST)])
+        self.dates.assert_not_called()
+
+    def test_mixed_batch_tracks_only_finished_jobs_and_waits_between_them(self) -> None:
+        self.enqueue("PLfirst", metadata=True)
+        self.enqueue("PLsecond", metadata=True, priority=200)
+        self.enqueue(PLAYLIST, priority=300)
+        self.page.side_effect = [TimeoutError("header missing"), "metadata", "full"]
+        self.extract.return_value = (videos("example0002", "example0003"), {})
+        with patch.object(workers.playlists.time, "sleep") as wait:
+            self.worker._run("mixed", self.paths.database, self.paths.youtube_cookies, 0.5, 0, False, True)
+        self.assertEqual([c.args for c in wait.call_args_list], [(0.5,), (0.5,)])
+        self.assertEqual(tuple(self.db.execute("""
+            SELECT status, total, processed, found, failed, last_playlist_id, message
+            FROM playlist_scan_worker_runs WHERE run_id='mixed'
+        """).fetchone()), ("complete", 3, 3, 2, 1, PLAYLIST, "Completed 3 playlists"))
+        self.assertFalse(core.playlist_scan_queue_rows(self.db))
+        self.extract.assert_called_once()
+        self.assertIn("PLfirst: skipping", self.messages("mixed"))
+        self.assertIn("PLsecond: playlist metadata updated", self.messages("mixed"))
+
+
+    def test_discovery_queue_failure_rolls_back_the_entire_feed(self) -> None:
+        before = self.members()
+        with self.db:
+            core.enqueue_playlist_discovery_item(self.db)
+        records = [{"playlist_id": PLAYLIST, "title": "Changed"}, {"playlist_id": "PLnew", "title": "New"}]
+
+        def enqueue(conn, playlist_id, **options):
+            if playlist_id == "PLnew":
+                raise RuntimeError("cannot queue second scan")
+            return core.enqueue_playlist_scan_item(conn, playlist_id, **options)
+
+        with (
+            patch.object(workers.playlists, "fetch_current_youtube_playlists", return_value=(object(), records)),
+            patch.object(workers.playlists, "enqueue_playlist_scan_item", side_effect=enqueue),
+        ):
+            self.assertEqual(self.run_job(), ("complete", 1, 0, 1))
+        self.assertIn("cannot queue second scan", self.messages())
+        self.assertEqual(self.members(), before)
+        self.assertEqual([r[0] for r in self.db.execute("SELECT title FROM playlists")], ["Amber collection"])
+        self.assertFalse(core.playlist_scan_queue_rows(self.db))
+
+
+    def test_confirmed_empty_membership_does_not_enqueue_video_metadata(self) -> None:
+        self.enqueue("PLempty")
+        self.header.return_value["video_count"] = 0
+        self.extract.return_value = ([], {})
+        with patch.object(workers.playlists, "enqueue_playlist_metadata_targets") as enqueue:
+            self.assertEqual(self.run_job(), ("complete", 1, 1, 0))
+        self.assertIn("0 videos, 0 unavailable", self.messages())
+        enqueue.assert_not_called()
+        self.assertEqual(core.worker_queue_count(self.db), 0)
+        self.dates.assert_called_once()
+
+    def test_only_current_unavailable_members_add_recovery_jobs(self) -> None:
+        self.enqueue()
+        unavailable, restricted = videos("example0002", "example0003")
+        unavailable.update(availability="unavailable", is_playable=0)
+        restricted.update(availability="subscriber_only", is_playable=0)
+        self.extract.return_value = ([unavailable, restricted], {})
+        self.assertEqual(self.run_job(), ("complete", 1, 1, 0))
+        self.assertIn("2 videos, 1 unavailable", self.messages())
+        self.assertIn("queued 1 placeholder recoveries", self.messages())
+        self.assertEqual([r["video_id"] for r in core.worker_queue_rows(self.db)
+                          if r["worker_type"] == "placeholder"], ["example0002"])
+        self.enqueue()
+        self.assertEqual(self.run_job("again"), ("complete", 1, 1, 0))
+        self.assertNotIn("placeholder recoveries", self.messages("again"))
+        self.assertEqual([r["video_id"] for r in core.worker_queue_rows(self.db)
+                          if r["worker_type"] == "placeholder"], ["example0002"])
