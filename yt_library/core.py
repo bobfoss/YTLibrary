@@ -1873,15 +1873,11 @@ def shorts_lockup_renderers(data: dict[str, Any]) -> list[dict[str, Any]]:
 def hidden_alert_count(data: dict[str, Any]) -> int:
     total = 0
     for node in walk(data):
-        if not isinstance(node, dict):
-            continue
         renderer = node.get("alertWithButtonRenderer")
         if not isinstance(renderer, dict):
             continue
         text = text_from_runs(renderer.get("text"))
-        found = re.search(r"(\d+)\s+unavailable\s+videos?\s+is\s+hidden", text, re.I)
-        if not found:
-            found = re.search(r"(\d+)\s+unavailable\s+videos?\s+are\s+hidden", text, re.I)
+        found = re.search(r"(\d+)\s+unavailable\s+videos?\s+(?:is|are)\s+hidden", text, re.I)
         if found:
             total += int(found.group(1))
     return total
@@ -2024,8 +2020,6 @@ def parse_video_lockup(
     if rows and rows[0]:
         channel = rows[0][0]
     for node in walk(lockup):
-        if not isinstance(node, dict):
-            continue
         badge = node.get("thumbnailBadgeViewModel")
         if isinstance(badge, dict):
             text = badge.get("text")
@@ -2034,8 +2028,6 @@ def parse_video_lockup(
                 break
     watch_url = ""
     for node in walk(lockup):
-        if not isinstance(node, dict):
-            continue
         endpoint = node.get("watchEndpoint")
         if isinstance(endpoint, dict) and isinstance(endpoint.get("index"), int):
             fallback_position = int(endpoint["index"]) + 1
@@ -3936,7 +3928,7 @@ def scan_playlist_videos(
         except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError):
             pass
 
-    explicit_hidden = sum(1 for video in videos if not video["is_playable"])
+    explicit_hidden = sum(video_availability_category(video) == "unavailable" for video in videos)
     for offset in range(max(0, hidden_alerts - explicit_hidden)):
         position = max(seen_positions, default=0) + 1
         seen_positions.add(position)

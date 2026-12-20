@@ -9,8 +9,8 @@ import tempfile
 
 
 # Ratchet independently as characterization grows. These are floors, not targets.
-STATEMENT_FLOOR = 91.2
-BRANCH_FLOOR = 84.9
+STATEMENT_FLOOR = 91.8
+BRANCH_FLOOR = 85.7
 PROTECTED = {
     "yt_library/playlist_dates.py",
     "yt_library/links.py",
@@ -118,6 +118,12 @@ PROTECTED = {
     "yt_library/server.py::LibraryHandler.do_PUT", "yt_library/server.py::LibraryHandler.do_DELETE",
     "yt_library/server.py::LibraryHandler._handle_package_post", "yt_library/server.py::LibraryHandler.translate_path",
     "yt_library/server.py::LibraryHandler._handle_admin_get",
+    "yt_library/core.py::playlist_video_renderers", "yt_library/core.py::playlist_panel_video_renderers",
+    "yt_library/core.py::scan_playlist_videos", "yt_library/core.py::scan_playlist_videos.add_video",
+    "yt_library/core.py::video_lockup_renderers", "yt_library/core.py::shorts_lockup_renderers",
+    "yt_library/core.py::append_playlist_occurrence", "yt_library/core.py::parse_video_renderer",
+    "yt_library/core.py::parse_panel_video_renderer", "yt_library/core.py::parse_shorts_lockup",
+    "yt_library/core.py::hidden_alert_count", "yt_library/core.py::parse_video_lockup",
     "yt_library/sources/archivarix.py", "yt_library/network.py::network_opener",
     "yt_library/server.py::LibraryHandler.parse_request", "yt_library/server.py::LibraryHandler._send_bytes",
     "yt_library/server.py::LibraryHandler.send_json",

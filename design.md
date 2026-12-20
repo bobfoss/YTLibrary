@@ -2232,6 +2232,9 @@ or replace memberships. Enumeration only replaces the stored count with a
 positive count. Liked videos and ordinary scans share video ingestion, not
 membership semantics: Liked videos deduplicate IDs for reactions, while
 ordinary playlists retain occurrences and explicit hidden slots.
+Only rows in the unavailable category offset an explicit hidden-video
+notice. Apply that rule to the selected web or panel rows before either
+writer sees them. Never infer extra slots from the header count.
 
 | Observation | Write and read rule |
 | --- | --- |
