@@ -11,9 +11,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Iterable, Sequence
-from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from itertools import islice
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
@@ -24,10 +24,10 @@ from .network import socks5_proxy_handlers
 from .request_pacing import open_with_request_pacing
 
 
-MY_ACTIVITY_YOUTUBE_URL = "https://myactivity.google.com/product/youtube?hl=en"
-MY_ACTIVITY_CONTINUATION_URL = (
-    "https://myactivity.google.com/_/FootprintsMyactivityUi/data/batchexecute"
-)
+MY_ACTIVITY_ORIGIN = "https://myactivity.google.com"
+MY_ACTIVITY_YOUTUBE_PATH = "/product/youtube?hl=en"
+MY_ACTIVITY_YOUTUBE_URL = MY_ACTIVITY_ORIGIN + MY_ACTIVITY_YOUTUBE_PATH
+MY_ACTIVITY_CONTINUATION_PATH = "/_/FootprintsMyactivityUi/data/batchexecute"
 _CALLBACK_MARKER = "AF_initDataCallback("
 _DATA_PATTERN = re.compile(r"\bdata\s*:\s*")
 _CALLBACK_KEY_PATTERN = re.compile(r"\bkey\s*:\s*['\"]([^'\"]+)['\"]")
@@ -596,12 +596,15 @@ def _fetch_my_activity_page(opener: Any, *, timeout: float) -> str:
     return page_bytes.decode(charset, errors="replace")
 
 
-def _continuation_request(
-    session: MyActivitySession,
-    continuation_token: str,
-) -> urllib.request.Request:
-    request_arguments = deepcopy(session.request_template)
+def activity_continuation_form(
+    session: MyActivitySession, continuation_token: str, *, page_size: int | None = None,
+) -> tuple[str, dict[str, str]]:
+    request_arguments = session.request_template.copy()
     request_arguments[1] = continuation_token
+    if page_size is not None:
+        if len(request_arguments) < 3:
+            raise MyActivityError("My Activity history request has no page-size field")
+        request_arguments[2] = page_size
     rpc_envelope = [[[
         session.rpc_id,
         json.dumps(request_arguments, ensure_ascii=False, separators=(",", ":")),
@@ -619,20 +622,25 @@ def _continuation_request(
             "rt": "c",
         }
     )
-    body = urllib.parse.urlencode(
-        {
-            "f.req": json.dumps(rpc_envelope, ensure_ascii=False, separators=(",", ":")),
-            "at": session.at,
-        }
-    ).encode("utf-8")
+    return f"{MY_ACTIVITY_CONTINUATION_PATH}?{query}", {
+        "f.req": json.dumps(rpc_envelope, ensure_ascii=False, separators=(",", ":")),
+        "at": session.at,
+    }
+
+
+def _continuation_request(
+    session: MyActivitySession,
+    continuation_token: str,
+) -> urllib.request.Request:
+    path, fields = activity_continuation_form(session, continuation_token)
     return urllib.request.Request(
-        f"{MY_ACTIVITY_CONTINUATION_URL}?{query}",
-        data=body,
+        MY_ACTIVITY_ORIGIN + path,
+        data=urllib.parse.urlencode(fields).encode("utf-8"),
         method="POST",
         headers={
             **_request_headers(),
             "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
-            "Origin": "https://myactivity.google.com",
+            "Origin": MY_ACTIVITY_ORIGIN,
             "Referer": MY_ACTIVITY_YOUTUBE_URL,
             "X-Same-Domain": "1",
         },
@@ -665,6 +673,28 @@ def _fetch_my_activity_continuation(
     )
 
 
+def iter_activity_pages(
+    first_page: MyActivityPage,
+    fetch_next: Callable[[str], MyActivityPage],
+) -> Iterator[MyActivityPage]:
+    """Check progress before publishing a page, without prefetching the next one."""
+    seen_record_ids = set(first_page.record_ids)
+    seen_tokens: set[str] = set()
+    page = first_page
+    yield page
+    while token := page.continuation_token:
+        seen_tokens.add(token)
+        page = fetch_next(token)
+        if page.continuation_token in seen_tokens:
+            raise MyActivityError("My Activity returned a continuation loop; collection stopped")
+        if page.activity_records and page.record_ids.issubset(seen_record_ids):
+            raise MyActivityError("My Activity continuation returned no new activity records; collection stopped")
+        if page.continuation_token and not page.activity_records:
+            raise MyActivityError("My Activity returned an empty non-terminal continuation page")
+        seen_record_ids.update(page.record_ids)
+        yield page
+
+
 def _follow_my_activity_continuations(
     first_page: MyActivityPage,
     fetch_next: Callable[[str], MyActivityPage],
@@ -673,30 +703,7 @@ def _follow_my_activity_continuations(
 ) -> list[MyActivityPage]:
     if max_pages < 1:
         raise MyActivityError("--max-pages must be at least 1")
-    pages = [first_page]
-    seen_record_ids = set(first_page.record_ids)
-    seen_tokens: set[str] = set()
-    token = first_page.continuation_token
-    while token and len(pages) < max_pages:
-        seen_tokens.add(token)
-        page = fetch_next(token)
-        if page.continuation_token in seen_tokens:
-            raise MyActivityError(
-                "My Activity returned a continuation loop; collection stopped"
-            )
-        if page.activity_records and not page.record_ids - seen_record_ids:
-            raise MyActivityError(
-                "My Activity continuation returned no new activity records; "
-                "collection stopped"
-            )
-        if page.continuation_token and not page.activity_records:
-            raise MyActivityError(
-                "My Activity returned an empty non-terminal continuation page"
-            )
-        pages.append(page)
-        seen_record_ids.update(page.record_ids)
-        token = page.continuation_token
-    return pages
+    return list(islice(iter_activity_pages(first_page, fetch_next), max_pages))
 
 
 def fetch_my_activity_pages(

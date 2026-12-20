@@ -278,9 +278,8 @@ class TransportTests(unittest.TestCase):
         with self.assertRaisesRegex(my_activity.MyActivityError, "did not expose"):
             next(session.youtube_watch_pages())
         pages = session.youtube_watch_pages()
-        for _ in range(2):
-            self.assertFalse(next(pages)["complete"])
-        with self.assertRaisesRegex(RuntimeError, "repeated"):
+        self.assertFalse(next(pages)["complete"])
+        with self.assertRaisesRegex(my_activity.MyActivityError, "loop"):
             next(pages)
         self.assertEqual(self.opener.open.call_count, 4)
 

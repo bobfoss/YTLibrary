@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import asdict
 import http.cookiejar
 import json
 import re
@@ -15,7 +16,12 @@ from pathlib import Path
 from typing import Any, Iterator, Mapping, NoReturn, Protocol
 
 from .core import YouTubeAuthenticationError, check_youtube_challenge_page
-from .my_activity import MyActivityError, _my_activity_opener, _request_headers, _save_refreshed_cookies
+from .my_activity import (
+    MY_ACTIVITY_CONTINUATION_PATH, MY_ACTIVITY_ORIGIN, MY_ACTIVITY_YOUTUBE_PATH,
+    MyActivityError, MyActivityPage, _my_activity_opener, _request_headers, _save_refreshed_cookies,
+    activity_continuation_form, iter_activity_pages, parse_my_activity_bootstrap,
+    parse_my_activity_continuation_response,
+)
 from .network import ResponseTooLargeError, read_response_bytes, socks5_proxy_handlers
 from .request_pacing import open_with_request_pacing
 
@@ -312,20 +318,20 @@ class PluginMyActivitySession:
         if fields is None:
             allowed = parsed.path == "/page" or parsed.path.startswith("/product/")
         else:
-            allowed = parsed.path == "/_/FootprintsMyactivityUi/data/batchexecute"
+            allowed = parsed.path == MY_ACTIVITY_CONTINUATION_PATH
         if not allowed:
             raise ValueError("Unsupported My Activity request path")
         body = urllib.parse.urlencode(dict(fields)).encode() if fields is not None else None
         if body is not None and len(body) > 65536:
             raise ValueError("My Activity request exceeds 64 KiB")
         request = urllib.request.Request(
-            "https://myactivity.google.com" + path,
+            MY_ACTIVITY_ORIGIN + path,
             data=body,
             headers={
                 **_request_headers(),
                 "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
-                "Origin": "https://myactivity.google.com",
-                "Referer": "https://myactivity.google.com/",
+                "Origin": MY_ACTIVITY_ORIGIN,
+                "Referer": MY_ACTIVITY_ORIGIN + "/",
                 "X-Same-Domain": "1",
             },
         )
@@ -341,37 +347,25 @@ class PluginMyActivitySession:
 
     def youtube_watch_pages(self) -> Iterator[dict[str, Any]]:
         """Yield bounded exact-watch projections; callers own selection and storage."""
-        from dataclasses import asdict, replace
-        from .my_activity import (
-            parse_my_activity_bootstrap, parse_my_activity_continuation_response,
-            _continuation_request,
-        )
-
         try:
-            page, session = parse_my_activity_bootstrap(self.request_text("/product/youtube?hl=en"), allow_empty=True)
+            first, session = parse_my_activity_bootstrap(
+                self.request_text(MY_ACTIVITY_YOUTUBE_PATH), allow_empty=True,
+            )
         except MyActivityError as exc:
             if "signed-out" in str(exc):
                 raise PluginAuthenticationError("My Activity requires a refreshed Google cookie export") from None
             raise
-        template = copy.deepcopy(session.request_template)
-        template[2] = 1000
-        session = replace(session, request_template=template)
-        seen = set()
-        while True:
-            yield {"events": [asdict(event) for event in page.events],
-                   "complete": not bool(page.continuation_token), "activityRecords": page.activity_records}
-            token = page.continuation_token
-            if not token:
-                return
-            if token in seen:
-                raise RuntimeError("My Activity repeated a continuation; history remains incomplete")
-            seen.add(token)
-            request = _continuation_request(session, token)
-            parsed = urllib.parse.urlsplit(request.full_url)
-            fields = {key: values[0] for key, values in urllib.parse.parse_qs(request.data.decode()).items()}
-            page = parse_my_activity_continuation_response(
-                self.request_text(parsed.path + "?" + parsed.query, fields), session.rpc_id,
-            )
+
+        def fetch_next(token: str) -> MyActivityPage:
+            path, fields = activity_continuation_form(session, token, page_size=1000)
+            return parse_my_activity_continuation_response(self.request_text(path, fields), session.rpc_id)
+
+        for page in iter_activity_pages(first, fetch_next):
+            yield {
+                "events": [asdict(event) for event in page.events],
+                "complete": not bool(page.continuation_token),
+                "activityRecords": page.activity_records,
+            }
 
     def __exit__(self, *_args: object) -> None:
         _save_refreshed_cookies(self._session)

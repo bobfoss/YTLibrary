@@ -1729,7 +1729,11 @@ With `my_activity_watch_pages_v1`, the existing context manager returned by
 `context.my_activity_session()` offers `youtube_watch_pages()`. It yields
 `{events, complete, activityRecords}`; each event has stable `event_id`, `video_id`,
 `watched_at` in UTC, `title`, `url` and `source`. After bootstrap, pages request
-up to 1,000 activity records. Continuation/session secrets remain host-owned;
+up to 1,000 activity records. The account collector uses the source page size.
+Both validate continuations before yielding: reject a repeated token, a page
+with records but no new record IDs or an empty page with another token.
+An empty terminal page and new records without watches are valid. The host
+keeps continuation/session details private and never prefetches another page;
 consumers must bound pages and honor cancellation. Credential errors expose
 `authentication_required = True` so providers can distinguish fallback policy
 from transient failures. Opaque record tokens are scoped by timestamp because

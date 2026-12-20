@@ -419,6 +419,7 @@ class MyActivityTests(unittest.TestCase):
         self.assertEqual(query["rpcids"], ["rpc-id"])
         self.assertEqual(body["at"], ["xsrf-token"])
         self.assertEqual(arguments[1], "next-page-token")
+        self.assertEqual(session.request_template[1:3], [None, 100])
 
     def test_continuation_parser_reads_framed_rpc_payload(self) -> None:
         payload = activity_payload(

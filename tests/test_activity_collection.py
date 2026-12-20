@@ -19,6 +19,7 @@ from tests.session_fixture import Response, netscape_cookie
 from yt_library import cli, core, my_activity
 from yt_library.application.paths import LibraryPaths
 from yt_library.config import load_config
+from yt_library.plugin_transport import PluginMyActivitySession
 from yt_library.workers import account
 
 
@@ -91,6 +92,69 @@ class ActivityCollectionTests(unittest.TestCase):
                     "WHERE my_activity_event_id IS NOT NULL ORDER BY rowid",
                 )
             ]
+
+    def test_plugin_rejects_invalid_continuations_before_the_consumer_sees_them(self) -> None:
+        for reply, expected in (
+            (continuation(watch("a")), "no new activity"),
+            (continuation(watch("b", delta=3), token="opaque-continuation"), "loop"),
+            (continuation(token="later"), "empty non-terminal"),
+        ):
+            with self.subTest(expected=expected), PluginMyActivitySession(self.cookie, "") as session:
+                self.opener.open.side_effect = [first_page(watch("a")), reply]
+                pages = session.youtube_watch_pages()
+                self.assertFalse(next(pages)["complete"])
+                with self.assertRaisesRegex(my_activity.MyActivityError, expected):
+                    next(pages)
+                self.assertTrue(reply.closed)
+                self.assertEqual(list(pages), [])
+        self.assertEqual(self.opener.open.call_count, 6)
+
+    def test_plugin_checks_for_page_size_only_when_following_a_continuation(self) -> None:
+        page = bootstrap_page(watch("first")).replace(",100,null,[]", "")
+        self.opener.open.return_value = Response(page, ACTIVITY)
+        with PluginMyActivitySession(self.cookie, "") as session:
+            pages = session.youtube_watch_pages()
+            self.assertFalse(next(pages)["complete"])
+            with self.assertRaisesRegex(my_activity.MyActivityError, "page-size"):
+                next(pages)
+        self.opener.open.assert_called_once()
+
+    def test_plugin_uses_its_own_page_size_and_stops_without_an_extra_request(self) -> None:
+        replies = [
+            first_page(watch("a")),
+            continuation(watch("a"), watch("a", delta=1), token="later"),
+            continuation(watch("later", delta=2)),
+        ]
+        self.opener.open.side_effect = replies
+        with PluginMyActivitySession(self.cookie, "") as session:
+            pages = session.youtube_watch_pages()
+            self.opener.open.assert_not_called()
+            first = next(pages)
+            self.assertEqual(self.opener.open.call_count, 1)
+            second = next(pages)
+            self.assertEqual(second["activityRecords"], 2)
+            self.assertNotEqual(first["events"][0]["event_id"], second["events"][0]["event_id"])
+            self.assertEqual(first["events"][0]["event_id"], second["events"][1]["event_id"])
+            self.assertFalse(second["complete"])
+            pages.close()
+        self.assertEqual(self.opener.open.call_count, 2)
+        self.assertFalse(replies[2].closed)
+        replies[2].close()
+        request = self.opener.open.call_args.args[0]
+        body = urllib.parse.parse_qs(request.data.decode())
+        rpc = json.loads(body["f.req"][0])[0][0]
+        self.assertEqual(json.loads(rpc[1])[1:3], ["opaque-continuation", 1000])
+
+    def test_subscription_only_progress_and_terminal_empty_are_visible_to_plugins(self) -> None:
+        self.opener.open.side_effect = [
+            first_page(), continuation(subscription("sub"), token="last"), continuation(),
+        ]
+        with PluginMyActivitySession(self.cookie, "") as session:
+            self.assertEqual(list(session.youtube_watch_pages()), [
+                {"complete": False, "events": [], "activityRecords": 0},
+                {"complete": False, "events": [], "activityRecords": 1},
+                {"complete": True, "events": [], "activityRecords": 0},
+            ])
 
     def test_worker_and_command_normalize_the_same_overlapping_pages(self) -> None:
         target = self.root / "cli.sqlite3"
