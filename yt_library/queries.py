@@ -26,14 +26,18 @@ from .search_request import (
     bounded_partial_min_percent as _bounded_partial_min_percent,
 )
 from .history_projection import (
-    WATCH_SUMMARY_SQL, apply_history_metadata, history_video_metadata, listen_summaries, prepare_history,
+    apply_history_metadata, history_video_metadata, listen_summaries, prepare_history,
     prepare_search_history,
 )
 from .history import (
+    LATEST_WATCH_SQL,
+    WATCH_SUMMARY_SQL,
     history_match_type_label,
     history_source_type_label,
     history_time_quality_label,
     history_time_quality_note,
+    playback_order_key,
+    playback_order_sql,
 )
 from .library.broadcasts import display_broadcast_status_sql, effective_broadcast_status
 from .library.clips import clip_age_label
@@ -62,7 +66,7 @@ def _history_event_order_sql(alias: str = "he") -> str:
         f"{watch_date} DESC, "
         f"CASE WHEN {alias}.youtube_ordinal IS NULL THEN 1 ELSE 0 END, "
         f"{alias}.youtube_ordinal, "
-        f"{alias}.watched_at DESC, "
+        f"{playback_order_sql(f'{alias}.watched_at')} DESC, "
         f"{alias}.event_id"
     )
 
@@ -574,10 +578,7 @@ def _video_candidate_query(
         )
     history_cte = f"""
       WITH history_stats AS (
-        SELECT video_id,
-               COUNT(*) AS watch_count,
-               MAX(COALESCE(watched_at, watch_date)) AS latest_watch_at,
-               MAX(watch_progress_percent) AS watch_progress_percent
+        SELECT video_id, {WATCH_SUMMARY_SQL}
         FROM history_events
         {history_scope_clause}
         GROUP BY video_id
@@ -1748,7 +1749,7 @@ def _date_only_sort_at(value: str, timezone_name: str) -> str:
 
 def _latest_playback_sort_at(watch_at: str, listen_at: str, timezone_name: str) -> str:
     watch_at = _date_only_sort_at(watch_at, timezone_name)
-    return listen_at if listen_at.removesuffix("Z") > watch_at.removesuffix("Z") else watch_at
+    return listen_at if playback_order_key(listen_at) > playback_order_key(watch_at) else watch_at
 
 
 def _omni_result(
@@ -1835,7 +1836,7 @@ def _sort_omni_results(results: list[dict[str, Any]], sort: str) -> None:
                 result["_history_ordinal"] or result["_feed_ordinal"] or 0,
             )
         )
-        results.sort(key=lambda result: result["_sort_date"].removesuffix("Z"), reverse=True)
+        results.sort(key=lambda result: playback_order_key(result["_sort_date"]), reverse=True)
         results.sort(key=lambda result: result["_sort_date_fallback"])
     elif sort == "oldest":
         results.sort(
@@ -1844,7 +1845,7 @@ def _sort_omni_results(results: list[dict[str, Any]], sort: str) -> None:
                 -result["_feed_ordinal"],
             )
         )
-        results.sort(key=lambda result: result["_sort_date"].removesuffix("Z"))
+        results.sort(key=lambda result: playback_order_key(result["_sort_date"]))
     elif sort == "most_watched":
         results.sort(key=lambda result: result["_watch_count"], reverse=True)
     elif sort == "most_liked":
@@ -2345,7 +2346,7 @@ def _omni_video_sql_data(
                    substr(
                      MAX(
                        CASE WHEN youtube_ordinal IS NOT NULL THEN
-                         COALESCE(watched_at, watch_date, '') || char(31) ||
+                         {playback_order_sql("COALESCE(watched_at, watch_date, '')")} || char(31) ||
                          printf('%019d', 9223372036854775807 - youtube_ordinal)
                        END
                      ),
@@ -2562,7 +2563,7 @@ def _omni_video_sql_data(
         "relevance": "candidate.score, candidate.sort_title, candidate.source_order",
         "title": "candidate.sort_title, candidate.source_order",
         "title_desc": "candidate.sort_title DESC, candidate.source_order",
-        "oldest": "rtrim(candidate.sort_date, 'Z'), candidate.sort_title, candidate.source_order",
+        "oldest": f"{playback_order_sql('candidate.sort_date')}, candidate.sort_title, candidate.source_order",
         "most_watched": (
             "candidate.watch_count DESC, candidate.sort_title, candidate.source_order"
         ),
@@ -2570,7 +2571,7 @@ def _omni_video_sql_data(
         "most_liked": "grouped_like_count DESC, candidate.sort_title, candidate.source_order",
     }.get(
         sort,
-        "candidate.sort_date_fallback, rtrim(candidate.sort_date, 'Z') DESC, "
+        f"candidate.sort_date_fallback, {playback_order_sql('candidate.sort_date')} DESC, "
         "CASE WHEN candidate.latest_youtube_ordinal = 0 THEN 1 ELSE 0 END, "
         "candidate.latest_youtube_ordinal, candidate.sort_title, candidate.source_order",
     )
@@ -2846,7 +2847,7 @@ def _prepare_playables(
                 })
                 if latest_at:
                     latest_listen_dates[video_id] = max(
-                        latest_listen_dates.get(video_id, ""), latest_at.removesuffix("Z"),
+                        latest_listen_dates.get(video_id, ""), latest_at, key=playback_order_key,
                     )
     matches = replace(
         evidence.videos, matches=video_search_match_memberships,
@@ -3770,7 +3771,7 @@ def _hydrate_clips(
         source_watches = {
             row["video_id"]: row for row in conn.execute(f"""
                 SELECT video_id, COUNT(*) AS source_watch_count,
-                       MAX(COALESCE(watched_at, watch_date)) AS source_last_watched_at
+                       {LATEST_WATCH_SQL} AS source_last_watched_at
                 FROM {history_table}
                 WHERE video_id IN (SELECT value FROM json_each(?))
                 GROUP BY video_id

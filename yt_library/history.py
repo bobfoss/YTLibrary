@@ -1,6 +1,25 @@
 """History evidence identity and presentation."""
 
 
+# A trailing 'Z' sorts after '.', making a whole second appear newer than
+# any fraction of it. Use a lower terminator during MAX and return the
+# original spelling, including date-only and NULL observations.
+LATEST_WATCH_SQL = "replace(MAX(replace(COALESCE(watched_at, watch_date), 'Z', '!')), '!', 'Z')"
+WATCH_SUMMARY_SQL = f"""COUNT(*) AS watch_count,
+    COALESCE({LATEST_WATCH_SQL}, '') AS latest_watch_at,
+    MAX(watch_progress_percent) AS watch_progress_percent"""
+
+
+def playback_order_key(value: str) -> str:
+    """Compare UTC seconds plus significant fractional digits, or the date alone."""
+    return value[:19] + value[19:].rstrip("Z0.")
+
+
+def playback_order_sql(value: str) -> str:
+    """SQLite counterpart for ordering before pagination and reconciliation."""
+    return f"(substr({value}, 1, 19) || rtrim(substr({value}, 20), 'Z0.'))"
+
+
 HISTORY_SOURCE_TYPE_LABELS = {
     "takeout_my_activity_youtube": "Takeout + My Activity + YouTube",
     "takeout_my_activity": "Takeout + My Activity",

@@ -188,6 +188,10 @@ an actual SQLite interrupt. Bound collection across providers, distinguish host
 cancellation from provider failure and database errors, and verify release of
 the read connection on interruption. Check [shared projections](test_history_projection.py)
 for identity matches, unlabelled events, missing metadata and date-only watches.
+Use [mixed-precision events](test_history_precision.py) to compare the newest
+watch across History, Search, provider summaries, Liked videos, clip sources,
+queue selection and progress transfer. Cover ties at different precisions
+and compare single-row pages with the combined result sort.
 
 [Feed discovery](test_feed_discovery.py) exercises raw synthetic page sequences
 through the real worker and CLI write paths. Compare stored rows, tombstones,

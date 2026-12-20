@@ -12,10 +12,7 @@ from typing import Any, Iterable, Mapping
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
-
-WATCH_SUMMARY_SQL = """COUNT(*) AS watch_count,
-    MAX(COALESCE(watched_at, watch_date, '')) AS latest_watch_at,
-    MAX(watch_progress_percent) AS watch_progress_percent"""
+from .history import WATCH_SUMMARY_SQL
 
 
 def exact_time(value: str) -> str:
@@ -86,11 +83,12 @@ def _match_history_events(
         batch = ids[start:start + 500]
         for row in conn.execute(f"""SELECT event_id, video_id, watched_at, watch_date, my_activity_event_id
                 FROM main.history_events WHERE video_id IN ({','.join('?' for _ in batch)}) ORDER BY event_id""", batch):
-            core_events[row["video_id"]][row["event_id"]] = row["watched_at"] or row["watch_date"] or ""
+            instant = exact_time(row["watched_at"]) if row["watched_at"] else None
+            core_events[row["video_id"]][row["event_id"]] = instant or row["watch_date"] or ""
             if row["my_activity_event_id"]:
                 by_activity[(row["video_id"], row["my_activity_event_id"])].append(row["event_id"])
-            if row["watched_at"]:
-                by_time[(row["video_id"], exact_time(row["watched_at"]))].append(row["event_id"])
+            if instant:
+                by_time[(row["video_id"], instant)].append(row["event_id"])
     used = set()
     matches = {}
     # Reserve identity matches before timestamp matches can consume them.

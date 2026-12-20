@@ -53,12 +53,14 @@ from .database import (
     migrate_database as migrate_database,
 )
 from .history import (
+    LATEST_WATCH_SQL,
     history_match_type_for_identity as history_match_type_for_identity,
     history_match_type_label as history_match_type_label,
     history_source_type_for_identity as history_source_type_for_identity,
     history_source_type_label as history_source_type_label,
     history_time_quality_label as history_time_quality_label,
     history_time_quality_note as history_time_quality_note,
+    playback_order_sql,
 )
 from .history_reconciliation import (
     history_instant_key,
@@ -7039,7 +7041,7 @@ def feature_backfill_candidate_rows(
               p.playlist_id
         """
     else:
-        sql = """
+        sql = f"""
             WITH playlist_counts AS (
               SELECT video_id, COUNT(DISTINCT playlist_id) AS playlist_count
               FROM playlist_items
@@ -7048,7 +7050,7 @@ def feature_backfill_candidate_rows(
             ),
             history_stats AS (
               SELECT video_id,
-                     MAX(COALESCE(watched_at, watch_date, '')) AS latest_history_at
+                     {LATEST_WATCH_SQL} AS latest_history_at
               FROM history_events
               GROUP BY video_id
             )
@@ -7075,7 +7077,7 @@ def feature_backfill_candidate_rows(
               priority,
               CASE
                 WHEN COALESCE(pc.playlist_count, 0) = 0
-                  THEN COALESCE(hs.latest_history_at, '')
+                  THEN {playback_order_sql("COALESCE(hs.latest_history_at, '')")}
                 ELSE ''
               END DESC,
               COALESCE(v.fetched_at, ''),
@@ -7207,7 +7209,7 @@ def metadata_queue_candidate_rows(
           LEFT JOIN channels ch ON ch.channel_id = v.channel_id
           LEFT JOIN playlist_items pi ON pi.video_id = v.video_id
           LEFT JOIN (
-            SELECT video_id, MAX(COALESCE(watched_at, watch_date, '')) AS latest_history_at
+            SELECT video_id, {LATEST_WATCH_SQL} AS latest_history_at
             FROM history_events
             GROUP BY video_id
           ) h ON h.video_id = v.video_id
@@ -7218,7 +7220,7 @@ def metadata_queue_candidate_rows(
         FROM candidates
         {where}
         ORDER BY priority,
-                 CASE WHEN metadata_source = 'history' THEN latest_history_at ELSE '' END DESC,
+                 CASE WHEN metadata_source = 'history' THEN {playback_order_sql("latest_history_at")} ELSE '' END DESC,
                  CASE WHEN metadata_source = 'history' THEN '' ELSE COALESCE(fetched_at, '') END,
                  current_title COLLATE NOCASE,
                  video_id

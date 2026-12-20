@@ -374,6 +374,7 @@ checks when evaluating that boundary; see [remaining work](TODO.md).
 | P51 | Repeated occurrence IDs or mixed duplicate/hidden evidence could transfer dates or silently replace saved members. | [Scan regressions](tests/test_playlist_added_dates.py) preserve the prior member rows on ambiguous claims and distinguish confirmed re-adds. [Worker tests](tests/test_playlist_jobs.py) verify error reporting and absence of follow-ups. |
 | P52 | Membership reconciliation searched the same rows and movement plan once per item. | A batch-local plan indexes occurrences and positions before the savepoint. [Comparison tests](tests/test_playlist_added_dates.py) bound work independently of elapsed time; see [R12 benchmarks](#r12-measure-repeated-membership-lookups-before-indexing). |
 | P53 | A cancelled or tiny History export could still read every provider in full. SQL cancellation could be lost or mask unrelated errors. | [Snapshot regressions](tests/test_plugin_history_snapshot.py) check preflight, one shared provider budget, lazy cancellation and release of interrupted reads. Provider failures stay separate from a host stop. |
+| P54 | A whole-second watch could appear newer than a later fraction of the same second. Reconciliation could attach progress to the wrong occurrence. | [Precision tests](tests/test_history_precision.py) compare SQL and Python ordering, aggregate timestamps, queue priority, provider matches and occurrence-owned progress. Exact ties retain the event-ID tie-break. No backfill. |
 
 ## Workflow inventory
 

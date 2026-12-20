@@ -6,7 +6,7 @@ from collections import Counter
 from collections.abc import Iterator
 import sqlite3
 
-from .history import history_match_type_for_identity, history_source_type_for_identity
+from .history import history_match_type_for_identity, history_source_type_for_identity, playback_order_sql
 from .storage import begin_write
 from .time_utils import DEFAULT_DISPLAY_TIMEZONE, local_date_for_utc_instant, normalize_utc_timestamp, utc_now
 
@@ -179,13 +179,13 @@ def rebuild_history_reconciliation(
     candidates: dict[tuple[str, str], list[sqlite3.Row]] = {}
     exact_count = takeout_count = activity_count = 0
     for row in conn.execute(
-        """
+        f"""
         SELECT event_id, video_id, watched_at, takeout_history_key, my_activity_event_id
         FROM history_events
         WHERE youtube_ordinal IS NULL
           AND COALESCE(watched_at, '') <> ''
           AND (takeout_history_key IS NOT NULL OR my_activity_event_id IS NOT NULL)
-        ORDER BY watched_at DESC, event_id
+        ORDER BY {playback_order_sql("watched_at")} DESC, event_id
         """
     ):
         exact_count += 1

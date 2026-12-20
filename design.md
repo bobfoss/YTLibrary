@@ -2224,6 +2224,11 @@ The database models the best-known current state of YouTube. Imports and scans r
   for the same video and library-local date. Use newest exact timestamp
   first and event ID ascending to break ties. Each match consumes one
   candidate and transfers only that play's progress and observation time.
+  Compare plays by instant, not by the spelling of the UTC suffix. A
+  whole second ties that second with a zero fraction and precedes every
+  positive fraction. Use the same precision in queue ordering, card
+  summaries, SQL pagination and the combined result sort. Preserve source
+  precision in returned timestamps and keep native feed ordinals authoritative.
   For Takeout versus My Activity, compare video and normalized UTC second.
   Preserve distinct source occurrences at their original precision. Never
   merge ambiguous groups or conflicting ordinal or export identities.
