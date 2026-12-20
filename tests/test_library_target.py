@@ -122,8 +122,8 @@ from unittest.mock import patch
 from yt_library.plugin_installation import Installer
 
 def check(self):
-    for name in ("yt_library.server", "yt_library.workers", "yt_library.plugins"):
-        if name in sys.modules:
+    for name in sys.modules:
+        if name in ("yt_library.server", "yt_library.plugins") or name.startswith("yt_library.workers"):
             raise AssertionError(name)
     raise SystemExit(42)
 
@@ -135,6 +135,23 @@ with patch.object(Installer, "bootstrap", check):
             capture_output=True, text=True, timeout=15,
         )
         self.assertEqual(result.returncode, 42, result.stderr)
+
+    def test_worker_package_can_be_imported_first_in_a_clean_process(self) -> None:
+        script = """
+import sys
+from yt_library import workers
+from yt_library.workers import (
+    ClipWorker, LiveHistoryWorker, MetadataWorker, PlaceholderRecoveryWorker,
+    PlaylistScanWorker, WorkerQueueDispatcher,
+)
+
+assert "yt_library.server" not in sys.modules
+dispatcher = WorkerQueueDispatcher()
+assert type(dispatcher) is workers.WorkerQueueDispatcher
+assert not dispatcher.is_alive()
+"""
+        result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_alternate_launch_cannot_consume_package_work(self) -> None:
         other = create_library(self.root / "cobalt", alternate=True)
@@ -307,7 +324,7 @@ class QueueTargetTests(unittest.TestCase):
         live = self.amber.config
         live.update(archivarix_retry_attempts=7)
         dispatcher = workers.WorkerQueueDispatcher()
-        with patch.object(workers.threading, "Thread") as thread:
+        with patch.object(workers.dispatcher.threading, "Thread") as thread:
             dispatcher.start(*paths.worker_args(live))
         _, db, cookie, thumbs, _, archive_cookie, archive_dir, *rest = thread.call_args.kwargs["args"]
         settings = rest[-2]
@@ -316,7 +333,7 @@ class QueueTargetTests(unittest.TestCase):
         self.assertEqual((archive_cookie, archive_dir), (paths.archivarix_cookies, paths.archivarix_thumbnail_dir))
         self.assertEqual(settings["archivarix_retry_attempts"], 7)
         self.assertEqual(LibraryPaths.from_config(settings), paths)
-        with patch.object(workers, "probe_youtube_authentication_ytdlp", side_effect=["old", "new"]) as check:
+        with patch.object(workers.diagnostics, "probe_youtube_authentication_ytdlp", side_effect=["old", "new"]) as check:
             self.assertEqual(dispatcher._diagnostics.probe(cookie), "old")
             self.assertEqual(dispatcher._diagnostics.probe(cookie), "old")
             paths.youtube_cookies.write_bytes(b"changed")
@@ -352,7 +369,7 @@ class QueueTargetTests(unittest.TestCase):
                 return "amber"
             return "cobalt"
 
-        with (patch.object(workers, "probe_youtube_authentication_ytdlp", side_effect=observe) as check,
+        with (patch.object(workers.diagnostics, "probe_youtube_authentication_ytdlp", side_effect=observe) as check,
               ThreadPoolExecutor(max_workers=3) as pool):
             first = pool.submit(amber._diagnostics.probe, a)
             try:
@@ -372,8 +389,8 @@ class QueueTargetTests(unittest.TestCase):
         stamp = cookie.stat()
         cache = self.amber.dispatcher._diagnostics
         with (
-            patch.object(workers, "probe_youtube_authentication_ytdlp", side_effect=["old", "rotated", "proxy", "expired", "other"]) as check,
-            patch.object(workers.time, "monotonic", return_value=1) as clock,
+            patch.object(workers.diagnostics, "probe_youtube_authentication_ytdlp", side_effect=["old", "rotated", "proxy", "expired", "other"]) as check,
+            patch.object(workers.diagnostics.time, "monotonic", return_value=1) as clock,
         ):
             self.assertEqual(cache.probe(cookie), "old")
             cookie.write_bytes(b"other")

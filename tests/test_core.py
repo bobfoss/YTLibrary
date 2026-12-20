@@ -299,7 +299,7 @@ class CoreHelperTests(unittest.TestCase):
             with (
                 patch.object(dispatcher, "_run", side_effect=hold_dispatcher),
                 patch(
-                    "yt_library.workers.probe_socks5_proxy",
+                    "yt_library.workers.dispatcher.probe_socks5_proxy",
                     return_value=(True, "Proxy available"),
                 ),
             ):
@@ -341,7 +341,7 @@ class CoreHelperTests(unittest.TestCase):
 
             with (
                 patch(
-                    "yt_library.workers.probe_socks5_proxy",
+                    "yt_library.workers.dispatcher.probe_socks5_proxy",
                     return_value=(True, ""),
                 ) as probe,
                 patch.object(
@@ -388,7 +388,7 @@ class CoreHelperTests(unittest.TestCase):
 
             with (
                 patch(
-                    "yt_library.workers.probe_socks5_proxy",
+                    "yt_library.workers.dispatcher.probe_socks5_proxy",
                     return_value=(True, ""),
                 ) as probe,
                 patch.object(
@@ -432,7 +432,7 @@ class CoreHelperTests(unittest.TestCase):
 
             with (
                 patch(
-                    "yt_library.workers.probe_socks5_proxy",
+                    "yt_library.workers.dispatcher.probe_socks5_proxy",
                     return_value=(False, failure),
                 ) as probe,
                 patch.object(dispatcher, "_start_background") as start_background,
@@ -480,7 +480,7 @@ class CoreHelperTests(unittest.TestCase):
 
             with (
                 patch(
-                    "yt_library.workers.probe_socks5_proxy",
+                    "yt_library.workers.dispatcher.probe_socks5_proxy",
                     return_value=(False, failure),
                 ),
                 patch.object(dispatcher, "_start_background") as start_background,

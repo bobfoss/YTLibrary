@@ -10,6 +10,8 @@ from unittest.mock import Mock, patch
 
 from tests.library_fixture import CLIP, VIDEO, create_library
 from yt_library import core, workers
+from yt_library.plugins import PluginTaskWorker
+from yt_library.request_pacing import queue_rate_limit_stop
 from yt_library.application.paths import LibraryPaths
 from yt_library.config import load_config
 
@@ -60,7 +62,7 @@ class DispatchTests(unittest.TestCase):
     def test_clip_completion_and_rejections_keep_the_right_rows_and_counts(self) -> None:
         self.enqueue("clip")
         for proxy, auth, completed in (("offline", "", 0), ("", "expired", 0), ("", "", 1)):
-            with self.subTest(proxy=proxy, auth=auth), patch.object(workers, "ClipWorker") as factory:
+            with self.subTest(proxy=proxy, auth=auth), patch.object(workers.dispatcher, "ClipWorker") as factory:
                 job = factory.return_value
                 job.is_alive.side_effect = [True, False]
                 job.proxy_block_reason.return_value = proxy
@@ -101,7 +103,7 @@ class DispatchTests(unittest.TestCase):
                 self.subTest(kind=cls.__name__),
                 patch.object(cls, "start", return_value={"started": False}),
                 patch.object(cls, "proxy_block_reason", return_value="offline"),
-                patch.object(workers.time, "sleep") as wait,
+                patch.object(workers.dispatcher.time, "sleep") as wait,
             ):
                 self.run_queue(index)
                 wait.assert_called_once()
@@ -111,7 +113,7 @@ class DispatchTests(unittest.TestCase):
     def test_recovery_reaps_proxy_and_quota_without_consuming_jobs(self) -> None:
         self.enqueue("placeholder")
         for reason in ("proxy_block_reason", "blocked_reason"):
-            with self.subTest(reason=reason), patch.object(workers, "PlaceholderRecoveryWorker") as factory:
+            with self.subTest(reason=reason), patch.object(workers.dispatcher, "PlaceholderRecoveryWorker") as factory:
                 job = factory.return_value
                 job.start.return_value = {"started": True}
                 job.is_alive.side_effect = [True, False]
@@ -129,12 +131,12 @@ class DispatchTests(unittest.TestCase):
         opener = Mock()
         opener.open.side_effect = urllib.error.HTTPError("https://www.youtube.com", 429, "Limited", {}, None)
         with (
-            patch.object(workers, "load_cookie_opener", return_value=opener),
-            patch.object(workers, "youtube_session_status", return_value=(True, "")),
+            patch.object(workers.clips, "load_cookie_opener", return_value=opener),
+            patch.object(workers.clips, "youtube_session_status", return_value=(True, "")),
         ):
             self.run_queue()
         self.assertTrue(self.dispatcher._stop.is_set())
-        self.assertIsNone(workers.queue_rate_limit_stop.get())
+        self.assertIsNone(queue_rate_limit_stop.get())
         self.assertFalse(core.external_service_block(self.conn, "youtube")["blocked"])
         self.assertEqual(core.worker_queue_count(self.conn), 1)
         self.assertEqual(self.dispatcher.stats(1)["youtube_in_flight"], 0)
@@ -150,7 +152,7 @@ class DispatchTests(unittest.TestCase):
             d._stop.set()
             return row
 
-        with patch.object(d, "_next_row", side_effect=stop_during_read), patch.object(workers, "MetadataWorker") as job:
+        with patch.object(d, "_next_row", side_effect=stop_during_read), patch.object(workers.dispatcher, "MetadataWorker") as job:
             self.run_queue()
         job.assert_not_called()
         self.assertEqual(core.worker_queue_count(self.conn), 1)
@@ -159,7 +161,7 @@ class DispatchTests(unittest.TestCase):
         self.enqueue("plugin", "plugin")
         d = self.dispatcher
         for service, limit in (("youtube", 2), ("archivarix", 2), ("local", 1)):
-            with self.subTest(service=service), patch.object(workers, "PluginTaskWorker") as factory:
+            with self.subTest(service=service), patch.object(workers.dispatcher, "PluginTaskWorker") as factory:
                 self.manager(service, limit)
                 d.update_dispatch_settings("throttle", 1, 1, 1)
                 self.assertEqual(d.dispatch_settings()["effective_job_dispatch_delay_seconds"], 0)
@@ -194,7 +196,7 @@ class DispatchTests(unittest.TestCase):
         self.enqueue("clip", "placeholder", "metadata", "plugin")
         self.manager("youtube")
         for index, cls in enumerate((workers.ClipWorker, workers.PlaceholderRecoveryWorker,
-                                     workers.MetadataWorker, workers.PluginTaskWorker), 1):
+                                     workers.MetadataWorker, PluginTaskWorker), 1):
             def refuse(*args, **kwargs):
                 self.dispatcher._stop.set()
                 return {"started": False}
@@ -210,7 +212,7 @@ class DispatchTests(unittest.TestCase):
         d = self.dispatcher
         d.update_dispatch_settings("throttle", 0, 2, 1)
         for reason in ("blocked_reason", "proxy_block_reason"):
-            with self.subTest(cause=reason), patch.object(workers, "ClipWorker") as factory:
+            with self.subTest(cause=reason), patch.object(workers.dispatcher, "ClipWorker") as factory:
                 busy, blocked = Mock(), Mock()
                 busy.is_alive.side_effect = [True, True, False]
                 blocked.is_alive.return_value = False
@@ -225,9 +227,9 @@ class DispatchTests(unittest.TestCase):
     def test_metadata_auth_rejection_pauses_youtube_but_allows_recovery(self) -> None:
         self.enqueue("metadata", "clip", "placeholder")
         with (
-            patch.object(workers, "MetadataWorker") as metadata,
-            patch.object(workers, "ClipWorker") as clip,
-            patch.object(workers, "PlaceholderRecoveryWorker") as recovery,
+            patch.object(workers.dispatcher, "MetadataWorker") as metadata,
+            patch.object(workers.dispatcher, "ClipWorker") as clip,
+            patch.object(workers.dispatcher, "PlaceholderRecoveryWorker") as recovery,
         ):
             metadata.return_value.is_alive.return_value = False
             metadata.return_value.proxy_block_reason.return_value = ""
@@ -259,10 +261,10 @@ class DispatchTests(unittest.TestCase):
 
         with (
             patch.object(d, "_next_row", side_effect=fail_after_launch),
-            patch.object(workers, "MetadataWorker", return_value=jobs[0]),
-            patch.object(workers, "ClipWorker", return_value=jobs[1]),
-            patch.object(workers, "PlaceholderRecoveryWorker", return_value=jobs[2]),
-            patch.object(workers, "PluginTaskWorker", return_value=jobs[3]),
+            patch.object(workers.dispatcher, "MetadataWorker", return_value=jobs[0]),
+            patch.object(workers.dispatcher, "ClipWorker", return_value=jobs[1]),
+            patch.object(workers.dispatcher, "PlaceholderRecoveryWorker", return_value=jobs[2]),
+            patch.object(workers.dispatcher, "PluginTaskWorker", return_value=jobs[3]),
             self.assertRaisesRegex(RuntimeError, "planning failed"),
         ):
             jobs[2].start.return_value = {"started": True}
@@ -270,12 +272,12 @@ class DispatchTests(unittest.TestCase):
         for job in jobs:
             job.stop.assert_called_once()
         self.assertEqual(core.worker_queue_count(self.conn), 4)
-        self.assertIsNone(workers.queue_rate_limit_stop.get())
+        self.assertIsNone(queue_rate_limit_stop.get())
         for key in ("youtube_in_flight", "archivarix_in_flight", "plugin_in_flight"):
             self.assertEqual(d.stats(4)[key], 0)
 
     def test_anonymous_background_stop_does_not_publish_a_run_id(self) -> None:
-        job = workers._ThreadWorkerLifecycle()
+        job = workers.lifecycle._ThreadWorkerLifecycle()
         job._start_background(
             job._stop.wait, lambda _: (3,), started_message="started",
             already_running_message="running", create_run_id=False,
@@ -342,7 +344,7 @@ class DispatchTests(unittest.TestCase):
             return {"blocked": True, "message": "daily"}
 
         with patch.object(workers.PlaceholderRecoveryWorker, "start", side_effect=refuse) as launch, \
-                patch.object(workers, "log_worker_event") as log:
+                patch.object(workers.dispatcher, "log_worker_event") as log:
             self.run_queue()
         launch.assert_called_once()
         log.assert_not_called()

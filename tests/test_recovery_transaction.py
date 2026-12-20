@@ -9,6 +9,8 @@ from unittest.mock import patch
 
 from tests.library_fixture import VIDEO, create_library
 from yt_library import core, workers
+from yt_library.network import ProxyUnavailableError
+from yt_library.request_pacing import QueueRateLimitStop
 from yt_library.config import config_path, load_config
 
 
@@ -17,9 +19,9 @@ class RecoveryTransactionTests(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.database = config_path(load_config(create_library(self.root / "library")), "database")
         self.conn = self.enterContext(closing(core.connect(self.database)))
-        self.enterContext(patch.object(workers, "archivarix_session_status", return_value=(True, "")))
-        self.opener = self.enterContext(patch.object(workers, "load_cookie_opener", return_value=object()))
-        self.recover = self.enterContext(patch.object(workers, "recover_archivarix_video"))
+        self.enterContext(patch.object(workers.recovery, "archivarix_session_status", return_value=(True, "")))
+        self.opener = self.enterContext(patch.object(workers.recovery, "load_cookie_opener", return_value=object()))
+        self.recover = self.enterContext(patch.object(workers.recovery, "recover_archivarix_video"))
 
     def run_worker(self, run_id: str, worker: workers.PlaceholderRecoveryWorker | None = None) -> sqlite3.Row:
         (worker or workers.PlaceholderRecoveryWorker())._run(
@@ -46,11 +48,11 @@ class RecoveryTransactionTests(unittest.TestCase):
         self.recover.side_effect = TimeoutError("timed out")
         with patch.object(retry._stop, "wait", return_value=True):
             self.assertEqual(self.run_worker("timeout", retry)["status"], "stopped")
-        self.recover.side_effect = workers.QueueRateLimitStop("HTTP 429")
+        self.recover.side_effect = QueueRateLimitStop("HTTP 429")
         self.assertEqual(self.run_worker("rate")["status"], "stopped")
         self.recover.side_effect = RuntimeError("malformed provider response")
         self.assertEqual(self.run_worker("failure")["status"], "error")
-        self.opener.side_effect = workers.ProxyUnavailableError("offline")
+        self.opener.side_effect = ProxyUnavailableError("offline")
         self.assertEqual(self.run_worker("proxy")["status"], "blocked")
         self.assertEqual(core.worker_queue_count(self.conn), 1)
         self.assertIsNone(self.conn.execute("SELECT searched_at FROM video_recovery").fetchone()[0])
@@ -81,7 +83,7 @@ class RecoveryTransactionTests(unittest.TestCase):
         detached = dict(core.placeholder_worker_queue_rows(self.conn)[0], queue_id=0)
         for task, result in (("thumbnail", "error"), ("recover", "not_found")):
             self.recover.return_value = (None, "", "", result, "")
-            with patch.object(workers, "placeholder_worker_queue_rows", return_value=[dict(detached, task_type=task)]):
+            with patch.object(workers.recovery, "placeholder_worker_queue_rows", return_value=[dict(detached, task_type=task)]):
                 self.assertEqual(self.run_worker(task)["status"], "complete")
             self.assertEqual(core.worker_queue_count(self.conn), 1)
 

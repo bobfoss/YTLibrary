@@ -67,7 +67,7 @@ The compatibility CLI shim is `yt_library_manager.py`. Use these owners in
 | Membership identity and date enrichment | `playlist_membership.py`, `playlist_dates.py` |
 | History identities, merged occurrences and playback summaries | `history.py`, `history_projection.py` |
 | HTTP routing, search requests, read models, annotations and match evidence | `server.py`, `search_request.py`, `queries.py`, `annotations.py`, `search_hits.py` |
-| Dispatch, run persistence, network policy and pacing | `workers.py`, `worker_runs.py`, `network.py`, `request_pacing.py` |
+| Dispatch, run persistence, network policy and pacing | `workers/`, `worker_runs.py`, `network.py`, `request_pacing.py` |
 | Optional integrations and package management | `plugins.py`, `plugin_storage.py`, `plugin_transport.py`, `plugin_history.py`, `plugin_packages.py`, `plugin_installation.py` |
 | Browser, Admin and shared rendering | `templates/`; see [shared presentation](#shared-presentation) |
 
@@ -163,10 +163,14 @@ on the ordinary Admin start route. It cannot resume holds. Only a refused
 initial connection permits local fallback; an explicitly different database
 is local-only by design. Do not switch runners mid-batch.
 
-The process shares one outbound pacing budget. The short-lived diagnostic
-authentication probe is keyed by cookie path, file metadata and proxy; it
-does not establish account identity. The plugin host's account lookup
-separately validates cookie content and rejects a mid-request replacement.
+The process shares one outbound pacing budget. The plugin host's account
+lookup separately validates cookie content and rejects a mid-request replacement.
+
+Import job classes and the dispatcher from `yt_library.workers`. Keep resource
+arbitration in `workers/dispatcher.py`, thread and stop behavior in
+`workers/lifecycle.py` and per-library probes in `workers/diagnostics.py`.
+Job modules own their queue outcomes. Do not create a second dispatcher or
+eagerly import it during CLI package maintenance.
 
 ### Browser routes and search context
 
@@ -362,7 +366,7 @@ Do not infer capabilities from the application version or a plugin name.
 
 This section is the handoff for designing and implementing another plugin. The
 authoritative implementation is `yt_library/plugins.py`; HTTP integration lives
-in `yt_library/server.py`, queue dispatch lives in `yt_library/workers.py`, and
+in `yt_library/server.py`, queue dispatch lives in `yt_library/workers/dispatcher.py`, and
 the browser host lives in `yt_library/templates/index.js`. YT Subtitles is the
 reference implementation in the sibling `YT Subtitles` repository, especially
 `yt_subtitles/plugin.py`, `yt_subtitles/browser.js`, and `pyproject.toml`.

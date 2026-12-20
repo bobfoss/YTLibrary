@@ -59,7 +59,9 @@ the one that must not be started.
 [Batch checks](test_batch_jobs.py) exercise History stop and completion
 boundaries, overlap, progress guards and account-source failures. Test cookie
 rotation even at unchanged file size and timestamp. A slow diagnostic must
-not block a second dispatcher.
+not block a second dispatcher. Every module in [workers](../yt_library/workers/)
+is protected at 100% statements and branches. Mock collaborators at their
+lookup site, including both job modules for a mixed queue.
 
 [Feed discovery](test_feed_discovery.py) exercises raw synthetic page sequences
 through the real worker and CLI write paths. Compare stored rows, tombstones,
@@ -94,7 +96,7 @@ both playlist writers, Liked videos, worker retry and API reads. Use identical
 IDs in separate libraries and verify notes and account state survive.
 [Recovery transaction tests](test_recovery_transaction.py) inject a failure
 after an identity write. Check rollback, queue retention and successful retry,
-not just the logged error. Gate `yt_library/workers.py::PlaceholderRecoveryWorker._run`
+not just the logged error. Gate `yt_library/workers/recovery.py::PlaceholderRecoveryWorker._run`
 explicitly when changing this path.
 
 [Search pipeline (R9)](test_search_pipeline.py) compares full HTTP and

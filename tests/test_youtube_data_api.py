@@ -262,7 +262,7 @@ class YouTubeDataApiTests(unittest.TestCase):
                 queue_id = conn.execute(
                     "SELECT queue_id FROM worker_queue WHERE subject_key='account:sync'"
                 ).fetchone()[0]
-                workers.run_optional_account_sync(
+                workers.account.run_optional_account_sync(
                     db_path,
                     config,
                     "UTC",
@@ -299,10 +299,10 @@ class YouTubeDataApiTests(unittest.TestCase):
                     "SELECT queue_id FROM worker_queue WHERE subject_key='account:sync'"
                 ).fetchone()[0]
                 with patch(
-                    "yt_library.workers.fetch_my_activity_pages",
+                    "yt_library.workers.account.fetch_my_activity_pages",
                     side_effect=MyActivityError("refresh the cookie export"),
                 ):
-                    result = workers.run_optional_account_sync(
+                    result = workers.account.run_optional_account_sync(
                         db_path,
                         config,
                         "UTC",

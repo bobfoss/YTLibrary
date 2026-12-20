@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from yt_library import core, network, workers
+from yt_library.my_activity import MyActivityError
 from yt_library.config import load_config
 from yt_library.workers import (
     ClipWorker,
@@ -41,8 +42,8 @@ class WorkerQueueTests(unittest.TestCase):
                 opener = Mock()
                 opener.open.side_effect = urllib.error.HTTPError("https://www.youtube.com", 429, "Too Many Requests", {}, None)
                 with (
-                    patch("yt_library.workers.load_cookie_opener", return_value=opener),
-                    patch("yt_library.workers.youtube_session_status", return_value=(True, "")),
+                    patch("yt_library.workers.clips.load_cookie_opener", return_value=opener),
+                    patch("yt_library.workers.clips.youtube_session_status", return_value=(True, "")),
                 ):
                     ClipWorker()._run("clip-run", db, cookie, row, "")
                 self.assertEqual(core.worker_queue_rows(conn)[0]["queue_id"], row["queue_id"])
@@ -92,8 +93,8 @@ class WorkerQueueTests(unittest.TestCase):
                 "fetch_status": "ok",
             }
             with (
-                patch("yt_library.workers.load_cookie_opener", return_value=object()),
-                patch("yt_library.workers.fetch_clip_metadata", return_value=metadata),
+                patch("yt_library.workers.clips.load_cookie_opener", return_value=object()),
+                patch("yt_library.workers.clips.fetch_clip_metadata", return_value=metadata),
             ):
                 plugin_manager = Mock()
                 ClipWorker()._run(
@@ -202,13 +203,13 @@ class WorkerQueueTests(unittest.TestCase):
             conn = migrated_connection(Path(temp_dir) / "library.sqlite3")
             try:
                 with conn:
-                    workers.log_history_date_conflicts(
+                    workers.diagnostics.log_history_date_conflicts(
                         conn,
                         "history-run",
                         [conflict, conflict],
                         worker_type="history",
                     )
-                    workers.log_history_date_conflicts(
+                    workers.diagnostics.log_history_date_conflicts(
                         conn,
                         "metadata-run",
                         [conflict],
@@ -282,7 +283,7 @@ class WorkerQueueTests(unittest.TestCase):
             fetched_rows.append({"video_id": "older-new", "watch_date": "2026-07-25"})
 
             worker = LiveHistoryWorker()
-            with patch.object(workers, "fetch_youtube_history_web", return_value=fetched_rows) as fetch:
+            with patch.object(workers.history, "fetch_youtube_history_web", return_value=fetched_rows) as fetch:
                 worker._run(
                     "recent-history-run",
                     db_path,
@@ -292,7 +293,7 @@ class WorkerQueueTests(unittest.TestCase):
                 )
 
             second_worker = LiveHistoryWorker()
-            with patch.object(workers, "fetch_youtube_history_web", return_value=fetched_rows) as second_fetch:
+            with patch.object(workers.history, "fetch_youtube_history_web", return_value=fetched_rows) as second_fetch:
                 second_worker._run(
                     "second-recent-history-run",
                     db_path,
@@ -422,8 +423,8 @@ class WorkerQueueTests(unittest.TestCase):
                 }
             )
             with (
-                patch("yt_library.workers.fetch_watch_metadata", side_effect=fetch_metadata),
-                patch("yt_library.workers.fetch_new_channel_metadata_if_needed", return_value=({}, "", "")),
+                patch("yt_library.workers.metadata.fetch_watch_metadata", side_effect=fetch_metadata),
+                patch("yt_library.workers.metadata.fetch_new_channel_metadata_if_needed", return_value=({}, "", "")),
             ):
                 result = dispatcher.start(
                     db_path,
@@ -530,8 +531,8 @@ class WorkerQueueTests(unittest.TestCase):
                 dispatcher._plugin_manager = manager
                 dispatcher.update_dispatch_settings("throttle", 0, 2, 1)
                 with (
-                    patch("yt_library.workers.PluginTaskWorker", FakePluginWorker),
-                    patch("yt_library.workers.run_optional_account_sync", side_effect=lambda *_args: consume("account")),
+                    patch("yt_library.workers.dispatcher.PluginTaskWorker", FakePluginWorker),
+                    patch("yt_library.workers.dispatcher.run_optional_account_sync", side_effect=lambda *_args: consume("account")),
                     patch.object(dispatcher.playlist_worker, "start", side_effect=lambda *_args, **_kwargs: consume("playlist")),
                     patch.object(dispatcher.playlist_worker, "is_running", return_value=False),
                     patch.object(dispatcher.playlist_worker, "proxy_block_reason", return_value=""),
@@ -606,8 +607,8 @@ class WorkerQueueTests(unittest.TestCase):
                 }
             )
             with (
-                patch("yt_library.workers.fetch_watch_metadata", side_effect=fetch_metadata),
-                patch("yt_library.workers.fetch_new_channel_metadata_if_needed", return_value=({}, "", "")),
+                patch("yt_library.workers.metadata.fetch_watch_metadata", side_effect=fetch_metadata),
+                patch("yt_library.workers.metadata.fetch_new_channel_metadata_if_needed", return_value=({}, "", "")),
             ):
                 result = dispatcher.start(
                     db_path,
@@ -784,13 +785,14 @@ class WorkerQueueTests(unittest.TestCase):
             dispatcher.update_dispatch_settings("delay", 5.0, 1, 1)
             with (
                 patch(
-                    "yt_library.workers.youtube_session_status",
+                    "yt_library.workers.metadata.youtube_session_status",
                     return_value=(False, "YouTube login session is not accepted by YouTube"),
                 ),
-                patch("yt_library.workers.archivarix_session_status", return_value=(True, "ok")),
-                patch("yt_library.workers.load_cookie_opener", return_value=object()),
+                patch("yt_library.workers.recovery.archivarix_session_status", return_value=(True, "ok")),
+                patch("yt_library.workers.metadata.load_cookie_opener", return_value=object()),
+                patch("yt_library.workers.recovery.load_cookie_opener", return_value=object()),
                 patch(
-                    "yt_library.workers.recover_archivarix_video",
+                    "yt_library.workers.recovery.recover_archivarix_video",
                     return_value=(None, "", "", "not_found", ""),
                 ),
             ):
@@ -863,16 +865,17 @@ class WorkerQueueTests(unittest.TestCase):
                 return None, "", "", "stopped", "Stop requested"
 
             with (
-                patch("yt_library.workers.load_cookie_opener", return_value=object()),
-                patch("yt_library.workers.archivarix_session_status", return_value=(True, "")),
+                patch("yt_library.workers.metadata.load_cookie_opener", return_value=object()),
+                patch("yt_library.workers.recovery.load_cookie_opener", return_value=object()),
+                patch("yt_library.workers.recovery.archivarix_session_status", return_value=(True, "")),
                 patch(
-                    "yt_library.workers.fetch_watch_metadata",
+                    "yt_library.workers.metadata.fetch_watch_metadata",
                     side_effect=network.ProxyUnavailableError(
                         "SOCKS5 proxy 127.0.0.1:1081 is unavailable"
                     ),
                 ),
                 patch(
-                    "yt_library.workers.recover_archivarix_video",
+                    "yt_library.workers.recovery.recover_archivarix_video",
                     side_effect=wait_for_stop,
                 ),
             ):
@@ -1007,9 +1010,9 @@ class WorkerQueueTests(unittest.TestCase):
 
             worker = PlaylistScanWorker()
             with (
-                patch("yt_library.workers.load_cookie_opener", return_value=object()),
+                patch("yt_library.workers.playlists.load_cookie_opener", return_value=object()),
                 patch(
-                    "yt_library.workers.request_text",
+                    "yt_library.workers.playlists.request_text",
                     side_effect=network.ProxyUnavailableError(
                         "SOCKS5 proxy 127.0.0.1:1081 is unavailable"
                     ),
@@ -1051,7 +1054,7 @@ class WorkerQueueTests(unittest.TestCase):
 
             worker = LiveHistoryWorker()
             with patch(
-                "yt_library.workers.fetch_youtube_history_web",
+                "yt_library.workers.history.fetch_youtube_history_web",
                 side_effect=network.ProxyUnavailableError(
                     "SOCKS5 proxy 127.0.0.1:1081 is unavailable"
                 ),
@@ -1100,10 +1103,10 @@ class WorkerQueueTests(unittest.TestCase):
 
             worker = PlaceholderRecoveryWorker()
             with (
-                patch("yt_library.workers.archivarix_session_status", return_value=(True, "")),
-                patch("yt_library.workers.load_cookie_opener", return_value=object()),
+                patch("yt_library.workers.recovery.archivarix_session_status", return_value=(True, "")),
+                patch("yt_library.workers.recovery.load_cookie_opener", return_value=object()),
                 patch(
-                    "yt_library.workers.recover_archivarix_video",
+                    "yt_library.workers.recovery.recover_archivarix_video",
                     side_effect=network.ProxyUnavailableError(
                         "SOCKS5 proxy 127.0.0.1:1081 is unavailable"
                     ),
@@ -1156,12 +1159,12 @@ class WorkerQueueTests(unittest.TestCase):
             worker = MetadataWorker()
             plugin_manager = Mock()
             with (
-                patch("yt_library.workers.load_cookie_opener", return_value=object()),
+                patch("yt_library.workers.metadata.load_cookie_opener", return_value=object()),
                 patch(
-                    "yt_library.workers.fetch_watch_metadata",
+                    "yt_library.workers.metadata.fetch_watch_metadata",
                     return_value={"video_id": "unavailable1", "title": "", "yt_status": "ERROR"},
                 ),
-                patch("yt_library.workers.recover_archivarix_video") as recover,
+                patch("yt_library.workers.recovery.recover_archivarix_video") as recover,
             ):
                 worker._run(
                     "test-archivarix-handoff",
@@ -1223,9 +1226,9 @@ class WorkerQueueTests(unittest.TestCase):
 
             worker = MetadataWorker()
             with (
-                patch("yt_library.workers.load_cookie_opener", return_value=object()),
+                patch("yt_library.workers.metadata.load_cookie_opener", return_value=object()),
                 patch(
-                    "yt_library.workers.fetch_watch_metadata",
+                    "yt_library.workers.metadata.fetch_watch_metadata",
                     return_value={"video_id": "unavailable1", "title": "", "yt_status": "ERROR"},
                 ),
             ):
@@ -1329,10 +1332,10 @@ class WorkerQueueTests(unittest.TestCase):
             plugin_manager = Mock()
             plugin_manager.enqueue_hook.return_value = []
             with (
-                patch("yt_library.workers.load_cookie_opener", return_value=object()),
-                patch("yt_library.workers.fetch_watch_metadata", return_value=metadata),
+                patch("yt_library.workers.metadata.load_cookie_opener", return_value=object()),
+                patch("yt_library.workers.metadata.fetch_watch_metadata", return_value=metadata),
                 patch(
-                    "yt_library.workers.fetch_new_channel_metadata_if_needed",
+                    "yt_library.workers.metadata.fetch_new_channel_metadata_if_needed",
                     return_value=({}, "", ""),
                 ),
             ):
@@ -1398,18 +1401,18 @@ class WorkerQueueTests(unittest.TestCase):
             worker = MetadataWorker()
             with (
                 patch(
-                    "yt_library.workers.youtube_session_status",
+                    "yt_library.workers.metadata.youtube_session_status",
                     return_value=(True, ""),
                 ) as session_status,
                 patch(
-                    "yt_library.workers.probe_youtube_authentication_ytdlp",
+                    "yt_library.workers.diagnostics.probe_youtube_authentication_ytdlp",
                     return_value=(
                         "yt_dlp_probe=cookies_rotated; deno=available; ejs=available"
                     ),
                 ) as ytdlp_probe,
-                patch("yt_library.workers.load_cookie_opener", return_value=object()),
+                patch("yt_library.workers.metadata.load_cookie_opener", return_value=object()),
                 patch(
-                    "yt_library.workers.fetch_watch_metadata",
+                    "yt_library.workers.metadata.fetch_watch_metadata",
                     side_effect=[
                         metadata,
                         core.YouTubeAuthenticationError(
@@ -1418,7 +1421,7 @@ class WorkerQueueTests(unittest.TestCase):
                         ),
                     ],
                 ) as fetch_metadata,
-                patch("yt_library.workers.fetch_new_channel_metadata_if_needed", return_value=({}, "", "")),
+                patch("yt_library.workers.metadata.fetch_new_channel_metadata_if_needed", return_value=({}, "", "")),
             ):
                 worker._run(
                     "test-auth-expired",
@@ -1503,9 +1506,9 @@ class WorkerQueueTests(unittest.TestCase):
             ]
             worker = PlaylistScanWorker()
             with (
-                patch("yt_library.workers.load_cookie_opener", return_value=object()),
+                patch("yt_library.workers.playlists.load_cookie_opener", return_value=object()),
                 patch(
-                    "yt_library.workers.fetch_current_youtube_playlists",
+                    "yt_library.workers.playlists.fetch_current_youtube_playlists",
                     return_value=(object(), records),
                 ) as discover,
             ):
@@ -1596,9 +1599,9 @@ class WorkerQueueTests(unittest.TestCase):
             ]
             worker = PlaylistScanWorker()
             with (
-                patch("yt_library.workers.load_cookie_opener", return_value=object()),
+                patch("yt_library.workers.playlists.load_cookie_opener", return_value=object()),
                 patch(
-                    "yt_library.workers.fetch_current_youtube_playlists",
+                    "yt_library.workers.playlists.fetch_current_youtube_playlists",
                     return_value=(object(), records),
                 ),
             ):
@@ -1669,9 +1672,9 @@ class WorkerQueueTests(unittest.TestCase):
             ]
             worker = PlaylistScanWorker()
             with (
-                patch("yt_library.workers.load_cookie_opener", return_value=object()),
+                patch("yt_library.workers.playlists.load_cookie_opener", return_value=object()),
                 patch(
-                    "yt_library.workers.fetch_current_youtube_playlists",
+                    "yt_library.workers.playlists.fetch_current_youtube_playlists",
                     return_value=(object(), records),
                 ),
             ):
@@ -1771,18 +1774,18 @@ class WorkerQueueTests(unittest.TestCase):
             ]
             worker = PlaylistScanWorker()
             with (
-                patch("yt_library.workers.load_cookie_opener", return_value=object()),
+                patch("yt_library.workers.playlists.load_cookie_opener", return_value=object()),
                 patch(
-                    "yt_library.workers.fetch_current_youtube_playlists",
+                    "yt_library.workers.playlists.fetch_current_youtube_playlists",
                     return_value=(object(), discovered),
                 ),
-                patch("yt_library.workers.request_text", return_value="playlist page"),
-                patch("yt_library.workers.extract_playlist_metadata", return_value=metadata),
+                patch("yt_library.workers.playlists.request_text", return_value="playlist page"),
+                patch("yt_library.workers.playlists.extract_playlist_metadata", return_value=metadata),
                 patch(
-                    "yt_library.workers.scan_playlist_ytdlp",
+                    "yt_library.workers.playlists.scan_playlist_ytdlp",
                     return_value=(videos, metadata),
                 ),
-                patch("yt_library.workers.scan_playlist_videos") as scan_web,
+                patch("yt_library.workers.playlists.scan_playlist_videos") as scan_web,
             ):
                 worker._run(
                     "test-foreign-library-removal",
@@ -1843,20 +1846,20 @@ class WorkerQueueTests(unittest.TestCase):
 
             worker = PlaylistScanWorker()
             with (
-                patch("yt_library.workers.load_cookie_opener", return_value=object()),
-                patch("yt_library.workers.request_text", return_value="header page"),
+                patch("yt_library.workers.playlists.load_cookie_opener", return_value=object()),
+                patch("yt_library.workers.playlists.request_text", return_value="header page"),
                 patch(
-                    "yt_library.workers.extract_playlist_metadata",
+                    "yt_library.workers.playlists.extract_playlist_metadata",
                     return_value={"video_count": 2, "has_video_count": True},
                 ),
                 patch(
-                    "yt_library.workers.scan_playlist_ytdlp",
+                    "yt_library.workers.playlists.scan_playlist_ytdlp",
                     return_value=([{"video_id": "first"}, {"video_id": "second"}], {}),
                 ),
-                patch("yt_library.workers.scan_playlist_videos"),
-                patch("yt_library.workers.save_playlist_scan", return_value=(2, 0)),
+                patch("yt_library.workers.playlists.scan_playlist_videos"),
+                patch("yt_library.workers.playlists.save_playlist_scan", return_value=(2, 0)),
                 patch(
-                    "yt_library.workers.enqueue_placeholder_recovery_targets",
+                    "yt_library.workers.playlists.enqueue_placeholder_recovery_targets",
                     return_value={"inserted": 0},
                 ),
             ):
@@ -1944,23 +1947,23 @@ class WorkerQueueTests(unittest.TestCase):
             ]
             worker = PlaylistScanWorker()
             with (
-                patch("yt_library.workers.load_cookie_opener", return_value=object()),
-                patch("yt_library.workers.request_text", return_value="header page"),
+                patch("yt_library.workers.playlists.load_cookie_opener", return_value=object()),
+                patch("yt_library.workers.playlists.request_text", return_value="header page"),
                 patch(
-                    "yt_library.workers.extract_playlist_metadata",
+                    "yt_library.workers.playlists.extract_playlist_metadata",
                     return_value={"video_count": 2, "has_video_count": True},
                 ),
                 patch(
-                    "yt_library.workers.fetch_playlist_collaboration_metadata",
+                    "yt_library.workers.playlists.fetch_playlist_collaboration_metadata",
                     return_value={},
                 ),
                 patch(
-                    "yt_library.workers.scan_playlist_ytdlp",
+                    "yt_library.workers.playlists.scan_playlist_ytdlp",
                     return_value=(videos, {}),
                 ),
-                patch("yt_library.workers.scan_playlist_videos") as scan_web,
+                patch("yt_library.workers.playlists.scan_playlist_videos") as scan_web,
                 patch(
-                    "yt_library.workers.enqueue_placeholder_recovery_targets",
+                    "yt_library.workers.playlists.enqueue_placeholder_recovery_targets",
                     return_value={"inserted": 0},
                 ),
             ):
@@ -2034,10 +2037,10 @@ class WorkerQueueTests(unittest.TestCase):
             ]
             worker = PlaylistScanWorker()
             with (
-                patch("yt_library.workers.load_cookie_opener", return_value=object()),
-                patch("yt_library.workers.request_text", return_value="header page"),
+                patch("yt_library.workers.playlists.load_cookie_opener", return_value=object()),
+                patch("yt_library.workers.playlists.request_text", return_value="header page"),
                 patch(
-                    "yt_library.workers.extract_playlist_metadata",
+                    "yt_library.workers.playlists.extract_playlist_metadata",
                     return_value={
                         "video_count": 3,
                         "has_video_count": True,
@@ -2045,12 +2048,12 @@ class WorkerQueueTests(unittest.TestCase):
                     },
                 ),
                 patch(
-                    "yt_library.workers.scan_playlist_ytdlp",
+                    "yt_library.workers.playlists.scan_playlist_ytdlp",
                     return_value=(ytdlp_videos, {}),
                 ),
-                patch("yt_library.workers.youtube_session_status", return_value=(True, "")),
+                patch("yt_library.workers.playlists.youtube_session_status", return_value=(True, "")),
                 patch(
-                    "yt_library.workers.scan_playlist_videos",
+                    "yt_library.workers.playlists.scan_playlist_videos",
                     return_value=[ytdlp_videos[0]],
                 ),
             ):
@@ -2127,16 +2130,16 @@ class WorkerQueueTests(unittest.TestCase):
             ]
             opener = object()
             with (
-                patch("yt_library.workers.load_cookie_opener", return_value=opener),
-                patch("yt_library.workers.request_text", return_value="header page"),
+                patch("yt_library.workers.playlists.load_cookie_opener", return_value=opener),
+                patch("yt_library.workers.playlists.request_text", return_value="header page"),
                 patch(
-                    "yt_library.workers.extract_playlist_metadata",
+                    "yt_library.workers.playlists.extract_playlist_metadata",
                     return_value=header,
                 ) as extract_header,
-                patch("yt_library.workers.scan_playlist_ytdlp", return_value=(videos, {})),
-                patch("yt_library.workers.scan_playlist_videos") as scan_web,
-                patch("yt_library.workers.cache_thumbnail", return_value="thumbs/PLexample.jpg") as cache_thumb,
-                patch("yt_library.workers.enqueue_placeholder_recovery_targets", return_value={"inserted": 0}),
+                patch("yt_library.workers.playlists.scan_playlist_ytdlp", return_value=(videos, {})),
+                patch("yt_library.workers.playlists.scan_playlist_videos") as scan_web,
+                patch("yt_library.workers.playlists.cache_thumbnail", return_value="thumbs/PLexample.jpg") as cache_thumb,
+                patch("yt_library.workers.playlists.enqueue_placeholder_recovery_targets", return_value={"inserted": 0}),
             ):
                 worker._run(
                     "test-playlist-thumbnail",
@@ -2184,14 +2187,14 @@ class WorkerQueueTests(unittest.TestCase):
                 conn.close()
                 worker = PlaylistScanWorker()
                 with (
-                    patch("yt_library.workers.load_cookie_opener", return_value=object()),
-                    patch("yt_library.workers.request_text", return_value="header page"),
-                    patch("yt_library.workers.extract_playlist_metadata", return_value={"title": "Dates", "video_count": 1, "has_video_count": True, "visibility": "public"}),
-                    patch("yt_library.workers.fetch_playlist_collaboration_metadata", return_value={}),
-                    patch("yt_library.workers.scan_playlist_ytdlp", return_value=([{"video_id": "one"}], {})),
-                    patch("yt_library.workers.enqueue_placeholder_recovery_targets", return_value={"inserted": 0}),
-                    patch("yt_library.workers.enqueue_playlist_metadata_targets", return_value={"queued_count": 0, "inserted_count": 0}) as metadata,
-                    patch("yt_library.workers.collect_playlist_dates", return_value=0) as collect,
+                    patch("yt_library.workers.playlists.load_cookie_opener", return_value=object()),
+                    patch("yt_library.workers.playlists.request_text", return_value="header page"),
+                    patch("yt_library.workers.playlists.extract_playlist_metadata", return_value={"title": "Dates", "video_count": 1, "has_video_count": True, "visibility": "public"}),
+                    patch("yt_library.workers.playlists.fetch_playlist_collaboration_metadata", return_value={}),
+                    patch("yt_library.workers.playlists.scan_playlist_ytdlp", return_value=([{"video_id": "one"}], {})),
+                    patch("yt_library.workers.playlists.enqueue_placeholder_recovery_targets", return_value={"inserted": 0}),
+                    patch("yt_library.workers.playlists.enqueue_playlist_metadata_targets", return_value={"queued_count": 0, "inserted_count": 0}) as metadata,
+                    patch("yt_library.workers.playlists.collect_playlist_dates", return_value=0) as collect,
                 ):
                     worker._run("date-run", db_path, Path(temp_dir) / "cookies.txt", delay=0, limit=1,
                                 force=True, record_summary=False, date_config={"youtube_data_api_enabled": True})
@@ -2213,8 +2216,8 @@ class WorkerQueueTests(unittest.TestCase):
                 core.enqueue_playlist_discovery_item(conn, mode="new")
             conn.close()
             with (
-                patch("yt_library.workers.load_cookie_opener", return_value=object()),
-                patch("yt_library.workers.fetch_current_youtube_playlists", return_value=(object(), [{"playlist_id": "PLknown", "title": "Known", "video_count": 1}])),
+                patch("yt_library.workers.playlists.load_cookie_opener", return_value=object()),
+                patch("yt_library.workers.playlists.fetch_current_youtube_playlists", return_value=(object(), [{"playlist_id": "PLknown", "title": "Known", "video_count": 1}])),
             ):
                 PlaylistScanWorker()._run("manual-discovery", db_path, Path(temp_dir) / "cookies.txt",
                                           delay=0, limit=1, force=False, record_summary=False)
@@ -2269,25 +2272,25 @@ class WorkerQueueTests(unittest.TestCase):
             }
             worker = PlaylistScanWorker()
             with (
-                patch("yt_library.workers.load_cookie_opener", return_value=object()),
-                patch("yt_library.workers.request_text", return_value="header page"),
+                patch("yt_library.workers.playlists.load_cookie_opener", return_value=object()),
+                patch("yt_library.workers.playlists.request_text", return_value="header page"),
                 patch(
-                    "yt_library.workers.extract_playlist_metadata",
+                    "yt_library.workers.playlists.extract_playlist_metadata",
                     return_value=header,
                 ),
                 patch(
-                    "yt_library.workers.fetch_playlist_collaboration_metadata",
+                    "yt_library.workers.playlists.fetch_playlist_collaboration_metadata",
                     return_value={},
                 ),
-                patch("yt_library.workers.scan_playlist_ytdlp") as scan_ytdlp,
-                patch("yt_library.workers.scan_playlist_videos") as scan_web,
+                patch("yt_library.workers.playlists.scan_playlist_ytdlp") as scan_ytdlp,
+                patch("yt_library.workers.playlists.scan_playlist_videos") as scan_web,
                 patch(
-                    "yt_library.workers.enqueue_playlist_metadata_targets"
+                    "yt_library.workers.playlists.enqueue_playlist_metadata_targets"
                 ) as enqueue_members,
                 patch(
-                    "yt_library.workers.enqueue_placeholder_recovery_targets"
+                    "yt_library.workers.playlists.enqueue_placeholder_recovery_targets"
                 ) as enqueue_placeholders,
-                patch("yt_library.workers.collect_playlist_dates") as collect_dates,
+                patch("yt_library.workers.playlists.collect_playlist_dates") as collect_dates,
             ):
                 worker._run(
                     "test-playlist-metadata-only",
@@ -2370,10 +2373,10 @@ class WorkerQueueTests(unittest.TestCase):
             ]
             worker = PlaylistScanWorker()
             with (
-                patch("yt_library.workers.load_cookie_opener", return_value=object()),
-                patch("yt_library.workers.request_text", return_value="header page"),
+                patch("yt_library.workers.playlists.load_cookie_opener", return_value=object()),
+                patch("yt_library.workers.playlists.request_text", return_value="header page"),
                 patch(
-                    "yt_library.workers.extract_playlist_metadata",
+                    "yt_library.workers.playlists.extract_playlist_metadata",
                     return_value={
                         "title": "New manual playlist",
                         "video_count": 1,
@@ -2381,18 +2384,18 @@ class WorkerQueueTests(unittest.TestCase):
                     },
                 ),
                 patch(
-                    "yt_library.workers.scan_playlist_ytdlp",
+                    "yt_library.workers.playlists.scan_playlist_ytdlp",
                     return_value=(
                         videos,
                         {"title": "New manual playlist", "video_count": 1},
                     ),
                 ),
                 patch(
-                    "yt_library.workers.enqueue_playlist_metadata_targets",
+                    "yt_library.workers.playlists.enqueue_playlist_metadata_targets",
                     return_value={"queued_count": 0},
                 ),
                 patch(
-                    "yt_library.workers.enqueue_placeholder_recovery_targets",
+                    "yt_library.workers.playlists.enqueue_placeholder_recovery_targets",
                     return_value={"inserted": 0},
                 ),
             ):
@@ -2478,9 +2481,9 @@ class WorkerQueueTests(unittest.TestCase):
 
             worker = PlaylistScanWorker()
             with (
-                patch("yt_library.workers.load_cookie_opener", return_value=object()),
+                patch("yt_library.workers.playlists.load_cookie_opener", return_value=object()),
                 patch(
-                    "yt_library.workers.request_text",
+                    "yt_library.workers.playlists.request_text",
                     side_effect=RuntimeError("unexpected failure"),
                 ),
             ):
@@ -2534,14 +2537,14 @@ class WorkerQueueTests(unittest.TestCase):
             ytdlp_videos = [{"video_id": "first"}]
             web_videos = [{"video_id": "first"}, {"video_id": "second"}]
             with (
-                patch("yt_library.workers.load_cookie_opener", return_value=object()),
-                patch("yt_library.workers.request_text", return_value="header page"),
-                patch("yt_library.workers.extract_playlist_metadata", return_value=header),
-                patch("yt_library.workers.scan_playlist_ytdlp", return_value=(ytdlp_videos, {})),
-                patch("yt_library.workers.youtube_session_status", return_value=(True, "")),
-                patch("yt_library.workers.scan_playlist_videos", return_value=web_videos) as scan_web,
-                patch("yt_library.workers.save_playlist_scan", return_value=(2, 0)),
-                patch("yt_library.workers.enqueue_placeholder_recovery_targets", return_value={"inserted": 0}),
+                patch("yt_library.workers.playlists.load_cookie_opener", return_value=object()),
+                patch("yt_library.workers.playlists.request_text", return_value="header page"),
+                patch("yt_library.workers.playlists.extract_playlist_metadata", return_value=header),
+                patch("yt_library.workers.playlists.scan_playlist_ytdlp", return_value=(ytdlp_videos, {})),
+                patch("yt_library.workers.playlists.youtube_session_status", return_value=(True, "")),
+                patch("yt_library.workers.playlists.scan_playlist_videos", return_value=web_videos) as scan_web,
+                patch("yt_library.workers.playlists.save_playlist_scan", return_value=(2, 0)),
+                patch("yt_library.workers.playlists.enqueue_placeholder_recovery_targets", return_value={"inserted": 0}),
             ):
                 worker._run(
                     "test-playlist-fallback",
@@ -2597,23 +2600,23 @@ class WorkerQueueTests(unittest.TestCase):
             )
             try:
                 with (
-                    patch("yt_library.workers.load_cookie_opener", return_value=object()),
-                    patch("yt_library.workers.request_text", return_value="header page"),
+                    patch("yt_library.workers.playlists.load_cookie_opener", return_value=object()),
+                    patch("yt_library.workers.playlists.request_text", return_value="header page"),
                     patch(
-                        "yt_library.workers.extract_playlist_metadata",
+                        "yt_library.workers.playlists.extract_playlist_metadata",
                         return_value=header,
                     ),
                     patch(
-                        "yt_library.workers.scan_playlist_ytdlp",
+                        "yt_library.workers.playlists.scan_playlist_ytdlp",
                         return_value=(videos, {}),
                     ) as scan_ytdlp,
-                    patch("yt_library.workers.scan_playlist_videos") as scan_web,
+                    patch("yt_library.workers.playlists.scan_playlist_videos") as scan_web,
                     patch(
-                        "yt_library.workers.save_playlist_scan",
+                        "yt_library.workers.playlists.save_playlist_scan",
                         return_value=(1, 0),
                     ),
                     patch(
-                        "yt_library.workers.enqueue_placeholder_recovery_targets",
+                        "yt_library.workers.playlists.enqueue_placeholder_recovery_targets",
                         return_value={"inserted": 0},
                     ),
                 ):
@@ -2649,11 +2652,11 @@ class WorkerQueueTests(unittest.TestCase):
 
             worker = PlaylistScanWorker()
             with (
-                patch("yt_library.workers.load_cookie_opener", return_value=object()),
-                patch("yt_library.workers.request_text", return_value="header page"),
-                patch("yt_library.workers.extract_playlist_metadata", return_value={"video_count": 0, "has_video_count": False}),
-                patch("yt_library.workers.scan_playlist_ytdlp", return_value=([], {})) as scan_ytdlp,
-                patch("yt_library.workers.scan_playlist_videos") as scan_web,
+                patch("yt_library.workers.playlists.load_cookie_opener", return_value=object()),
+                patch("yt_library.workers.playlists.request_text", return_value="header page"),
+                patch("yt_library.workers.playlists.extract_playlist_metadata", return_value={"video_count": 0, "has_video_count": False}),
+                patch("yt_library.workers.playlists.scan_playlist_ytdlp", return_value=([], {})) as scan_ytdlp,
+                patch("yt_library.workers.playlists.scan_playlist_videos") as scan_web,
             ):
                 worker._run(
                     "test-playlist-no-header",
@@ -2691,22 +2694,22 @@ class WorkerQueueTests(unittest.TestCase):
             worker = PlaylistScanWorker()
             videos = [{"video_id": "first"}]
             with (
-                patch("yt_library.workers.load_cookie_opener", return_value=object()),
+                patch("yt_library.workers.playlists.load_cookie_opener", return_value=object()),
                 patch(
-                    "yt_library.workers.request_text",
+                    "yt_library.workers.playlists.request_text",
                     return_value='ytcfg.set({"LOGGED_IN":true}); ServiceLogin recaptcha',
                 ),
                 patch(
-                    "yt_library.workers.extract_playlist_metadata",
+                    "yt_library.workers.playlists.extract_playlist_metadata",
                     return_value={"video_count": 0, "has_video_count": False},
                 ),
                 patch(
-                    "yt_library.workers.scan_playlist_ytdlp",
+                    "yt_library.workers.playlists.scan_playlist_ytdlp",
                     return_value=(videos, {"video_count": 1, "title": "Example"}),
                 ) as scan_ytdlp,
-                patch("yt_library.workers.scan_playlist_videos") as scan_web,
-                patch("yt_library.workers.save_playlist_scan", return_value=(1, 0)),
-                patch("yt_library.workers.enqueue_placeholder_recovery_targets", return_value={"inserted": 0}),
+                patch("yt_library.workers.playlists.scan_playlist_videos") as scan_web,
+                patch("yt_library.workers.playlists.save_playlist_scan", return_value=(1, 0)),
+                patch("yt_library.workers.playlists.enqueue_placeholder_recovery_targets", return_value={"inserted": 0}),
             ):
                 worker._run(
                     "test-playlist-authenticated-header-shell",
@@ -2776,20 +2779,20 @@ class WorkerQueueTests(unittest.TestCase):
             )
             worker = PlaylistScanWorker()
             with (
-                patch("yt_library.workers.load_cookie_opener", return_value=object()),
+                patch("yt_library.workers.playlists.load_cookie_opener", return_value=object()),
                 patch(
-                    "yt_library.workers.request_text",
+                    "yt_library.workers.playlists.request_text",
                     return_value='ytcfg.set({"LOGGED_IN":true});',
                 ),
                 patch(
-                    "yt_library.workers.extract_playlist_metadata",
+                    "yt_library.workers.playlists.extract_playlist_metadata",
                     return_value={"video_count": 0, "has_video_count": False},
                 ),
                 patch(
-                    "yt_library.workers.scan_playlist_ytdlp",
+                    "yt_library.workers.playlists.scan_playlist_ytdlp",
                     side_effect=RuntimeError(missing_error),
                 ),
-                patch("yt_library.workers.scan_playlist_videos") as scan_web,
+                patch("yt_library.workers.playlists.scan_playlist_videos") as scan_web,
             ):
                 worker._run(
                     "test-playlist-missing",
@@ -2864,11 +2867,11 @@ class WorkerQueueTests(unittest.TestCase):
             }
             videos = [{"video_id": "first"}]
             with (
-                patch("yt_library.workers.load_cookie_opener", return_value=object()),
-                patch("yt_library.workers.request_text", return_value="ServiceLogin header page"),
-                patch("yt_library.workers.extract_playlist_metadata", return_value=header),
+                patch("yt_library.workers.playlists.load_cookie_opener", return_value=object()),
+                patch("yt_library.workers.playlists.request_text", return_value="ServiceLogin header page"),
+                patch("yt_library.workers.playlists.extract_playlist_metadata", return_value=header),
                 patch(
-                    "yt_library.workers.fetch_playlist_collaboration_metadata",
+                    "yt_library.workers.playlists.fetch_playlist_collaboration_metadata",
                     return_value={
                         "owner": "Panel Owner",
                         "owner_channel_id": "UCpanelowner123456789012",
@@ -2881,10 +2884,10 @@ class WorkerQueueTests(unittest.TestCase):
                         ],
                     },
                 ),
-                patch("yt_library.workers.scan_playlist_ytdlp", return_value=(videos, {})) as scan_ytdlp,
-                patch("yt_library.workers.scan_playlist_videos") as scan_web,
-                patch("yt_library.workers.save_playlist_scan", return_value=(1, 0)) as save_scan,
-                patch("yt_library.workers.enqueue_placeholder_recovery_targets", return_value={"inserted": 0}),
+                patch("yt_library.workers.playlists.scan_playlist_ytdlp", return_value=(videos, {})) as scan_ytdlp,
+                patch("yt_library.workers.playlists.scan_playlist_videos") as scan_web,
+                patch("yt_library.workers.playlists.save_playlist_scan", return_value=(1, 0)) as save_scan,
+                patch("yt_library.workers.playlists.enqueue_placeholder_recovery_targets", return_value={"inserted": 0}),
             ):
                 worker._run(
                     "test-playlist-valid-header-with-login-marker",
@@ -2926,17 +2929,17 @@ class WorkerQueueTests(unittest.TestCase):
 
             worker = PlaylistScanWorker()
             with (
-                patch("yt_library.workers.load_cookie_opener", return_value=object()),
+                patch("yt_library.workers.playlists.load_cookie_opener", return_value=object()),
                 patch(
-                    "yt_library.workers.request_text",
+                    "yt_library.workers.playlists.request_text",
                     return_value=(
                         'ytcfg.set({"LOGGED_IN":false}); '
                         "<a href='https://accounts.google.com/ServiceLogin'>Sign in</a>"
                     ),
                 ),
-                patch("yt_library.workers.extract_playlist_metadata", return_value={"video_count": 0, "has_video_count": False}),
-                patch("yt_library.workers.scan_playlist_ytdlp") as scan_ytdlp,
-                patch("yt_library.workers.scan_playlist_videos") as scan_web,
+                patch("yt_library.workers.playlists.extract_playlist_metadata", return_value={"video_count": 0, "has_video_count": False}),
+                patch("yt_library.workers.playlists.scan_playlist_ytdlp") as scan_ytdlp,
+                patch("yt_library.workers.playlists.scan_playlist_videos") as scan_web,
             ):
                 worker._run(
                     "test-playlist-signed-out-header",
@@ -2976,14 +2979,14 @@ class WorkerQueueTests(unittest.TestCase):
             ytdlp_videos = [{"video_id": f"video{i}"} for i in range(100)]
             web_videos = [{"video_id": f"video{i}"} for i in range(167)]
             with (
-                patch("yt_library.workers.load_cookie_opener", return_value=object()),
-                patch("yt_library.workers.request_text", return_value="header page"),
-                patch("yt_library.workers.extract_playlist_metadata", return_value=header),
-                patch("yt_library.workers.scan_playlist_ytdlp", return_value=(ytdlp_videos, {})),
-                patch("yt_library.workers.youtube_session_status", return_value=(True, "")),
-                patch("yt_library.workers.scan_playlist_videos", return_value=web_videos) as scan_web,
-                patch("yt_library.workers.save_playlist_scan", return_value=(167, 1)) as save_scan,
-                patch("yt_library.workers.enqueue_placeholder_recovery_targets", return_value={"inserted": 0}),
+                patch("yt_library.workers.playlists.load_cookie_opener", return_value=object()),
+                patch("yt_library.workers.playlists.request_text", return_value="header page"),
+                patch("yt_library.workers.playlists.extract_playlist_metadata", return_value=header),
+                patch("yt_library.workers.playlists.scan_playlist_ytdlp", return_value=(ytdlp_videos, {})),
+                patch("yt_library.workers.playlists.youtube_session_status", return_value=(True, "")),
+                patch("yt_library.workers.playlists.scan_playlist_videos", return_value=web_videos) as scan_web,
+                patch("yt_library.workers.playlists.save_playlist_scan", return_value=(167, 1)) as save_scan,
+                patch("yt_library.workers.playlists.enqueue_placeholder_recovery_targets", return_value={"inserted": 0}),
             ):
                 worker._run(
                     "test-foreign-short",
@@ -3433,9 +3436,9 @@ class WorkerQueueTests(unittest.TestCase):
                 return None, "", "", "stopped", "Stop requested"
 
             with (
-                patch("yt_library.workers.archivarix_session_status", return_value=(True, "")),
-                patch("yt_library.workers.load_cookie_opener", return_value=object()),
-                patch("yt_library.workers.recover_archivarix_video", side_effect=stop_during_recovery),
+                patch("yt_library.workers.recovery.archivarix_session_status", return_value=(True, "")),
+                patch("yt_library.workers.recovery.load_cookie_opener", return_value=object()),
+                patch("yt_library.workers.recovery.recover_archivarix_video", side_effect=stop_during_recovery),
             ):
                 worker._run(
                     "test-placeholder-stopped",
@@ -3483,10 +3486,10 @@ class WorkerQueueTests(unittest.TestCase):
 
             worker = PlaceholderRecoveryWorker()
             with (
-                patch("yt_library.workers.archivarix_session_status", return_value=(True, "")),
-                patch("yt_library.workers.load_cookie_opener", return_value=object()),
+                patch("yt_library.workers.recovery.archivarix_session_status", return_value=(True, "")),
+                patch("yt_library.workers.recovery.load_cookie_opener", return_value=object()),
                 patch(
-                    "yt_library.workers.recover_archivarix_video",
+                    "yt_library.workers.recovery.recover_archivarix_video",
                     return_value=(None, "", "", "rate_limited", "Archivarix daily search limit reached"),
                 ),
             ):
@@ -3615,10 +3618,10 @@ class WorkerQueueTests(unittest.TestCase):
 
             worker = PlaceholderRecoveryWorker()
             with (
-                patch("yt_library.workers.archivarix_session_status", return_value=(True, "")),
-                patch("yt_library.workers.load_cookie_opener", return_value=object()),
+                patch("yt_library.workers.recovery.archivarix_session_status", return_value=(True, "")),
+                patch("yt_library.workers.recovery.load_cookie_opener", return_value=object()),
                 patch(
-                    "yt_library.workers.recover_archivarix_video",
+                    "yt_library.workers.recovery.recover_archivarix_video",
                     side_effect=[
                         (None, "", "", "timeout", "The read operation timed out"),
                         (None, "", "", "not_found", ""),
@@ -3690,10 +3693,10 @@ class WorkerQueueTests(unittest.TestCase):
                 conn.close()
 
             with (
-                patch("yt_library.workers.archivarix_session_status", return_value=(True, "")),
-                patch("yt_library.workers.load_cookie_opener", return_value=object()),
+                patch("yt_library.workers.recovery.archivarix_session_status", return_value=(True, "")),
+                patch("yt_library.workers.recovery.load_cookie_opener", return_value=object()),
                 patch(
-                    "yt_library.workers.recover_archivarix_video",
+                    "yt_library.workers.recovery.recover_archivarix_video",
                     return_value=(
                         {
                             "title": recovered_title,
@@ -3756,10 +3759,10 @@ class WorkerQueueTests(unittest.TestCase):
 
             worker = PlaceholderRecoveryWorker()
             with (
-                patch("yt_library.workers.archivarix_session_status", return_value=(True, "")),
-                patch("yt_library.workers.load_cookie_opener", return_value=object()),
+                patch("yt_library.workers.recovery.archivarix_session_status", return_value=(True, "")),
+                patch("yt_library.workers.recovery.load_cookie_opener", return_value=object()),
                 patch(
-                    "yt_library.workers.recover_archivarix_video",
+                    "yt_library.workers.recovery.recover_archivarix_video",
                     return_value=(None, "", "", "timeout", "The read operation timed out"),
                 ) as recover,
             ):
@@ -3816,10 +3819,10 @@ class WorkerQueueTests(unittest.TestCase):
 
             worker = PlaceholderRecoveryWorker()
             with (
-                patch("yt_library.workers.archivarix_session_status", return_value=(True, "")),
-                patch("yt_library.workers.load_cookie_opener", return_value=object()),
+                patch("yt_library.workers.recovery.archivarix_session_status", return_value=(True, "")),
+                patch("yt_library.workers.recovery.load_cookie_opener", return_value=object()),
                 patch(
-                    "yt_library.workers.recover_archivarix_video",
+                    "yt_library.workers.recovery.recover_archivarix_video",
                     return_value=(None, "", "", "error", "connection reset"),
                 ) as recover,
             ):
@@ -3872,10 +3875,10 @@ class WorkerQueueTests(unittest.TestCase):
             worker = PlaceholderRecoveryWorker()
             with (
                 patch(
-                    "yt_library.workers.archivarix_session_status",
+                    "yt_library.workers.recovery.archivarix_session_status",
                     return_value=(False, "Archivarix cookie expired"),
                 ),
-                patch("yt_library.workers.recover_archivarix_video") as recover,
+                patch("yt_library.workers.recovery.recover_archivarix_video") as recover,
             ):
                 worker._run(
                     "test-placeholder-auth-blocked",
@@ -3948,7 +3951,7 @@ class WorkerQueueTests(unittest.TestCase):
             with (
                 patch("yt_library.workers.PlaceholderRecoveryWorker.start") as start_placeholder,
                 patch(
-                    "yt_library.workers.fetch_watch_metadata",
+                    "yt_library.workers.metadata.fetch_watch_metadata",
                     return_value={
                         "video_id": "youtubeStillRuns",
                         "title": "YouTube still runs",
@@ -3956,7 +3959,7 @@ class WorkerQueueTests(unittest.TestCase):
                         "yt_status": "OK",
                     },
                 ),
-                patch("yt_library.workers.fetch_new_channel_metadata_if_needed", return_value=({}, "", "")),
+                patch("yt_library.workers.metadata.fetch_new_channel_metadata_if_needed", return_value=({}, "", "")),
             ):
                 dispatcher._run(
                     db_path,
@@ -4109,9 +4112,9 @@ class WorkerQueueTests(unittest.TestCase):
             worker = MetadataWorker()
             plugin_manager = Mock()
             with (
-                patch("yt_library.workers.load_cookie_opener", return_value=object()),
+                patch("yt_library.workers.metadata.load_cookie_opener", return_value=object()),
                 patch(
-                    "yt_library.workers.fetch_watch_metadata",
+                    "yt_library.workers.metadata.fetch_watch_metadata",
                     side_effect=urllib.error.URLError("offline for test"),
                 ),
             ):
@@ -4201,9 +4204,9 @@ class WorkerQueueTests(unittest.TestCase):
 
             worker = MetadataWorker()
             with (
-                patch("yt_library.workers.load_cookie_opener", return_value=object()),
-                patch("yt_library.workers.fetch_watch_metadata", side_effect=watch_metadata),
-                patch("yt_library.workers.fetch_new_channel_metadata_if_needed", return_value=({}, "", "")),
+                patch("yt_library.workers.metadata.load_cookie_opener", return_value=object()),
+                patch("yt_library.workers.metadata.fetch_watch_metadata", side_effect=watch_metadata),
+                patch("yt_library.workers.metadata.fetch_new_channel_metadata_if_needed", return_value=({}, "", "")),
             ):
                 worker._run(
                     "test-watch-progress-log",
@@ -4298,8 +4301,8 @@ class WorkerQueueTests(unittest.TestCase):
             worker = MetadataWorker()
             plugin_manager = Mock()
             with (
-                patch("yt_library.workers.load_cookie_opener", return_value=object()),
-                patch("yt_library.workers.fetch_channel_metadata", return_value=channel_metadata),
+                patch("yt_library.workers.metadata.load_cookie_opener", return_value=object()),
+                patch("yt_library.workers.metadata.fetch_channel_metadata", return_value=channel_metadata),
             ):
                 worker._run(
                     "test-channel-id-log",
@@ -4402,9 +4405,9 @@ class WorkerQueueTests(unittest.TestCase):
 
                 worker = MetadataWorker()
                 with (
-                    patch("yt_library.workers.load_cookie_opener", return_value=object()),
+                    patch("yt_library.workers.metadata.load_cookie_opener", return_value=object()),
                     patch(
-                        "yt_library.workers.fetch_channel_metadata",
+                        "yt_library.workers.metadata.fetch_channel_metadata",
                         side_effect=failure,
                     ),
                 ):
@@ -4482,9 +4485,9 @@ class WorkerQueueTests(unittest.TestCase):
             }
             worker = MetadataWorker()
             with (
-                patch("yt_library.workers.load_cookie_opener", return_value=object()),
+                patch("yt_library.workers.metadata.load_cookie_opener", return_value=object()),
                 patch(
-                    "yt_library.workers.fetch_channel_metadata",
+                    "yt_library.workers.metadata.fetch_channel_metadata",
                     return_value=channel_metadata,
                 ),
             ):
@@ -4565,8 +4568,8 @@ class WorkerQueueTests(unittest.TestCase):
 
             worker = MetadataWorker()
             with (
-                patch("yt_library.workers.load_cookie_opener", return_value=object()),
-                patch("yt_library.workers.fetch_watch_metadata", return_value=watch_metadata),
+                patch("yt_library.workers.metadata.load_cookie_opener", return_value=object()),
+                patch("yt_library.workers.metadata.fetch_watch_metadata", return_value=watch_metadata),
                 patch("yt_library.core.fetch_channel_metadata", return_value=channel_metadata) as fetch_channel,
             ):
                 worker._run(
@@ -4642,8 +4645,8 @@ class WorkerQueueTests(unittest.TestCase):
 
             worker = MetadataWorker()
             with (
-                patch("yt_library.workers.load_cookie_opener", return_value=object()),
-                patch("yt_library.workers.fetch_watch_metadata", return_value=watch_metadata),
+                patch("yt_library.workers.metadata.load_cookie_opener", return_value=object()),
+                patch("yt_library.workers.metadata.fetch_watch_metadata", return_value=watch_metadata),
                 patch("yt_library.core.fetch_channel_metadata") as fetch_channel,
             ):
                 worker._run(
@@ -4713,7 +4716,7 @@ class WorkerQueueTests(unittest.TestCase):
                 }
             )
             with patch(
-                "yt_library.workers.fetch_my_activity_pages",
+                "yt_library.workers.account.fetch_my_activity_pages",
                 side_effect=network.ProxyUnavailableError(
                     "SOCKS5 proxy 127.0.0.1:1081 is unavailable"
                 ),
@@ -4771,8 +4774,8 @@ class WorkerQueueTests(unittest.TestCase):
             dispatcher = WorkerQueueDispatcher()
             config = load_config(root / "config.json")
             with patch(
-                "yt_library.workers.fetch_my_activity_pages",
-                side_effect=workers.MyActivityError("refresh the cookie export"),
+                "yt_library.workers.account.fetch_my_activity_pages",
+                side_effect=MyActivityError("refresh the cookie export"),
             ) as fetch_activity:
                 dispatcher._run(
                     db_path,
@@ -4825,23 +4828,23 @@ class WorkerQueueTests(unittest.TestCase):
 
             worker = PlaylistScanWorker()
             with (
-                patch("yt_library.workers.load_cookie_opener", return_value=object()) as load_opener,
-                patch("yt_library.workers.request_text", return_value="playlist header"),
+                patch("yt_library.workers.playlists.load_cookie_opener", return_value=object()) as load_opener,
+                patch("yt_library.workers.playlists.request_text", return_value="playlist header"),
                 patch(
-                    "yt_library.workers.extract_playlist_metadata",
+                    "yt_library.workers.playlists.extract_playlist_metadata",
                     return_value={"video_count": 1, "has_video_count": True},
                 ),
                 patch(
-                    "yt_library.workers.scan_playlist_ytdlp",
+                    "yt_library.workers.playlists.scan_playlist_ytdlp",
                     return_value=([{"video_id": "selectedvid1"}], {}),
                 ) as scan_ytdlp,
-                patch("yt_library.workers.save_playlist_scan", return_value=(1, 0)),
+                patch("yt_library.workers.playlists.save_playlist_scan", return_value=(1, 0)),
                 patch(
-                    "yt_library.workers.enqueue_playlist_metadata_targets",
+                    "yt_library.workers.playlists.enqueue_playlist_metadata_targets",
                     return_value={"queued_count": 0},
                 ),
                 patch(
-                    "yt_library.workers.enqueue_placeholder_recovery_targets",
+                    "yt_library.workers.playlists.enqueue_placeholder_recovery_targets",
                     return_value={"inserted": 0},
                 ),
             ):
@@ -4916,10 +4919,10 @@ class WorkerQueueTests(unittest.TestCase):
 
             worker = PlaceholderRecoveryWorker()
             with (
-                patch("yt_library.workers.archivarix_session_status") as session_status,
-                patch("yt_library.workers.load_cookie_opener", return_value=object()) as load_opener,
+                patch("yt_library.workers.recovery.archivarix_session_status") as session_status,
+                patch("yt_library.workers.recovery.load_cookie_opener", return_value=object()) as load_opener,
                 patch(
-                    "yt_library.workers.recover_archivarix_video",
+                    "yt_library.workers.recovery.recover_archivarix_video",
                     return_value=(None, "", "", "not_found", ""),
                 ) as recover,
             ):
@@ -4973,9 +4976,9 @@ class WorkerQueueTests(unittest.TestCase):
                 conn.close()
 
             with (
-                patch("yt_library.workers.load_cookie_opener", return_value=object()),
+                patch("yt_library.workers.recovery.load_cookie_opener", return_value=object()),
                 patch(
-                    "yt_library.workers.recover_archivarix_video",
+                    "yt_library.workers.recovery.recover_archivarix_video",
                     return_value=(None, "", "", "error", "thumbnail request failed"),
                 ),
             ):

@@ -8,6 +8,8 @@ from unittest.mock import patch
 
 from tests.library_fixture import CHANNEL, PLAYLIST, VIDEO, create_library
 from yt_library import core, workers
+from yt_library.network import ProxyUnavailableError
+from yt_library.request_pacing import QueueRateLimitStop
 from yt_library.application.paths import LibraryPaths
 from yt_library.config import load_config
 
@@ -25,19 +27,19 @@ class PlaylistJobTests(unittest.TestCase):
         self.paths = LibraryPaths.from_config(self.config)
         self.db = self.enterContext(closing(core.connect(self.paths.database)))
         self.worker = workers.PlaylistScanWorker()
-        self.enterContext(patch.object(workers, "load_cookie_opener"))
-        self.page = self.enterContext(patch.object(workers, "request_text", return_value='{"LOGGED_IN":true}'))
-        self.header = self.enterContext(patch.object(workers, "extract_playlist_metadata", return_value={
+        self.enterContext(patch.object(workers.playlists, "load_cookie_opener"))
+        self.page = self.enterContext(patch.object(workers.playlists, "request_text", return_value='{"LOGGED_IN":true}'))
+        self.header = self.enterContext(patch.object(workers.playlists, "extract_playlist_metadata", return_value={
             "video_count": 2, "has_video_count": True, "visibility": "private", "title": "Verified playlist",
         }))
-        self.collaboration = self.enterContext(patch.object(workers, "fetch_playlist_collaboration_metadata",
+        self.collaboration = self.enterContext(patch.object(workers.playlists, "fetch_playlist_collaboration_metadata",
                                                             return_value={}))
-        self.extract = self.enterContext(patch.object(workers, "scan_playlist_ytdlp", return_value=(videos(VIDEO), {})))
-        self.web = self.enterContext(patch.object(workers, "scan_playlist_videos", return_value=[]))
-        self.session = self.enterContext(patch.object(workers, "youtube_session_status", return_value=(True, "")))
-        self.dates = self.enterContext(patch.object(workers, "collect_playlist_dates"))
-        self.cover = self.enterContext(patch.object(workers, "cache_thumbnail", return_value="thumbs/playlist.png"))
-        self.avatar = self.enterContext(patch.object(workers, "cache_channel_thumbnail", return_value="video_thumbs/channel.png"))
+        self.extract = self.enterContext(patch.object(workers.playlists, "scan_playlist_ytdlp", return_value=(videos(VIDEO), {})))
+        self.web = self.enterContext(patch.object(workers.playlists, "scan_playlist_videos", return_value=[]))
+        self.session = self.enterContext(patch.object(workers.playlists, "youtube_session_status", return_value=(True, "")))
+        self.dates = self.enterContext(patch.object(workers.playlists, "collect_playlist_dates"))
+        self.cover = self.enterContext(patch.object(workers.playlists, "cache_thumbnail", return_value="thumbs/playlist.png"))
+        self.avatar = self.enterContext(patch.object(workers.playlists, "cache_channel_thumbnail", return_value="video_thumbs/channel.png"))
 
     def enqueue(self, playlist: str = PLAYLIST, *, metadata: bool = False, manual: bool = False, priority: int = 100) -> None:
         with self.db:
@@ -151,9 +153,9 @@ class PlaylistJobTests(unittest.TestCase):
         self.enqueue()
         before = self.members()
         for label, target, error, status in (
-            ("collaboration", self.collaboration, workers.ProxyUnavailableError("offline"), "blocked"),
+            ("collaboration", self.collaboration, ProxyUnavailableError("offline"), "blocked"),
             ("extract", self.extract, core.YouTubeAuthenticationError("expired"), "blocked"),
-            ("rate-limit", self.extract, workers.QueueRateLimitStop("429"), "stopped"),
+            ("rate-limit", self.extract, QueueRateLimitStop("429"), "stopped"),
         ):
             with self.subTest(label=label):
                 target.side_effect = error
@@ -204,7 +206,7 @@ class PlaylistJobTests(unittest.TestCase):
         with self.db:
             core.enqueue_playlist_discovery_item(self.db)
             self.db.execute("UPDATE worker_queue SET source_key='legacy'")
-        with patch.object(workers, "fetch_current_youtube_playlists", return_value=(object(), [
+        with patch.object(workers.playlists, "fetch_current_youtube_playlists", return_value=(object(), [
             {"playlist_id": PLAYLIST, "title": "Present", "video_count": 5},
         ])):
             self.assertEqual(self.run_job(delay=0.001)[0], "complete")

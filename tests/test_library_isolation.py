@@ -194,7 +194,7 @@ class LibraryIsolationTests(unittest.TestCase):
             core.enqueue_metadata_item(conn, video_id=VIDEO, manual=True)
         checkout = self.first.parent.parent
         plugin_installation.Installer(checkout).transition({"id": "b" * 32}, "prepared", "paused")
-        with patch.object(plugin_installation, "ROOT", checkout), patch.object(workers.threading, "Thread") as thread:
+        with patch.object(plugin_installation, "ROOT", checkout), patch.object(workers.dispatcher.threading, "Thread") as thread:
             for config in (self.amber, self.cobalt):
                 paths = LibraryPaths.from_config(config)
                 result = workers.WorkerQueueDispatcher().start(*paths.worker_args(config))
@@ -220,7 +220,7 @@ class DispatcherLifecycleTests(unittest.TestCase):
         dispatcher._plugin_workers[4] = (jobs[3], "youtube", "example", "video")
         dispatcher._plugin_workers[5] = (jobs[4], "archivarix", "example", "archive")
         other._metadata_workers[1] = (Mock(), "metadata")
-        with patch.object(workers.time, "monotonic", return_value=20):
+        with patch.object(workers.dispatcher.time, "monotonic", return_value=20):
             stats = dispatcher.stats(3)
         self.assertEqual((stats["youtube_in_flight"], stats["archivarix_in_flight"], stats["plugin_in_flight"]),
                          (3, 2, 2))

@@ -257,7 +257,7 @@ class LibraryRouteTests(unittest.TestCase):
             self.assertFalse(result["dispatcher"]["started"])
         with closing(core.connect(self.amber.database)) as conn, conn:
             core.set_external_service_block(conn, "proxy", "proxy_unavailable", "offline")
-        with patch.object(workers, "probe_socks5_proxy", return_value=(False, "offline")):
+        with patch.object(workers.dispatcher, "probe_socks5_proxy", return_value=(False, "offline")):
             refused = self.api(self.amber, "/api/admin/queue/resume", method="POST")
         self.assertEqual(refused["dispatcher"]["blocked_by"], "proxy")
         self.assertEqual(self.admin_status()["youtubeBlock"], hold)
@@ -281,7 +281,7 @@ class LibraryRouteTests(unittest.TestCase):
         block = self.admin_status()["proxyBlock"]
         self.assertEqual(block["reason_code"], "proxy_unavailable")
         schedule = self.assert_scheduled_block("proxy", block["message"])
-        with patch.object(workers, "probe_socks5_proxy", return_value=(True, "")):
+        with patch.object(workers.dispatcher, "probe_socks5_proxy", return_value=(True, "")):
             retry = self.api(self.amber, "/api/admin/proxy/retry", method="POST")
         self.assertTrue(retry["cleared"])
         self.assertTrue(retry["ok"])

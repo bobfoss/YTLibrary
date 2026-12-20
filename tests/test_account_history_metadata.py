@@ -36,8 +36,8 @@ class AccountHistoryMetadataTests(unittest.TestCase):
                 with conn:
                     core.enqueue_account_sync_task(conn, manual=True)
                 queue_id = conn.execute("SELECT queue_id FROM worker_queue WHERE subject_key='account:sync'").fetchone()[0]
-                with patch('yt_library.workers.fetch_my_activity_pages', return_value=[page]):
-                    return workers.run_optional_account_sync(db_path, config, 'UTC', queue_id)
+                with patch('yt_library.workers.account.fetch_my_activity_pages', return_value=[page]):
+                    return workers.account.run_optional_account_sync(db_path, config, 'UTC', queue_id)
 
             self.assertTrue(sync()['completed'])
             rows = conn.execute('SELECT queue_id,video_id,worker_type FROM worker_queue').fetchall()

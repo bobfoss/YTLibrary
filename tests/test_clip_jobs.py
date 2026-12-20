@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 
 from tests.library_fixture import CLIP, VIDEO, create_library
 from yt_library import core, workers
+from yt_library.network import ProxyUnavailableError
 from yt_library.application.paths import LibraryPaths
 from yt_library.config import load_config
 
@@ -21,10 +22,10 @@ class ClipJobTests(unittest.TestCase):
         self.paths = LibraryPaths.from_config(self.config)
         self.db = self.enterContext(closing(core.connect(self.paths.database)))
         self.worker = workers.ClipWorker()
-        self.opener = self.enterContext(patch.object(workers, "load_cookie_opener"))
-        self.session = self.enterContext(patch.object(workers, "youtube_session_status", return_value=(True, "")))
-        self.feed = self.enterContext(patch.object(workers, "fetch_current_youtube_clips"))
-        self.fetch = self.enterContext(patch.object(workers, "fetch_clip_metadata"))
+        self.opener = self.enterContext(patch.object(workers.clips, "load_cookie_opener"))
+        self.session = self.enterContext(patch.object(workers.clips, "youtube_session_status", return_value=(True, "")))
+        self.feed = self.enterContext(patch.object(workers.clips, "fetch_current_youtube_clips"))
+        self.fetch = self.enterContext(patch.object(workers.clips, "fetch_clip_metadata"))
         self.images = self.enterContext(patch.object(core, "request_bytes", return_value=(b"fixture", "image/png")))
         self.manager = Mock()
 
@@ -119,7 +120,7 @@ class ClipJobTests(unittest.TestCase):
     def test_authentication_and_proxy_failures_retain_retryable_work(self) -> None:
         row = self.enqueue()
         for exc, service in ((core.YouTubeAuthenticationError("session rejected"), "youtube"),
-                             (workers.ProxyUnavailableError("proxy offline"), "proxy")):
+                             (ProxyUnavailableError("proxy offline"), "proxy")):
             with self.subTest(service=service):
                 self.fetch.side_effect = exc
                 self.run_job(row)

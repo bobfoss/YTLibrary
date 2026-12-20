@@ -306,7 +306,7 @@ checks when evaluating that boundary; see [remaining work](TODO.md).
 | P6 | Different database names under one configuration directory can still share sibling files. | Check conflicting storage before operating multiple libraries. |
 | P7 | Pacing, diagnostic state and service resume intent had a wider lifetime than a runtime. | [Check diagnostics per dispatcher](tests/test_library_target.py); verify pacing and controller replacement separately. |
 | P8 | Folder and ZIP playlist imports differ on current scanned membership. | Converge shared evidence and preserve source-specific handling. |
-| P9 | Large worker and source functions still obscure transaction boundaries. | Characterize behavior, then extract by responsibility and raise coverage floors. |
+| P9 | Large worker and source functions still obscure transaction boundaries. | [Worker modules](yt_library/workers/) split with 100% line and branch checks. Extract job phases separately. |
 | P10 | Independent unit fixtures do not exercise every combined transition. | Demonstrate two running synthetic libraries and a restart without cross-writes. |
 
 ## Workflow inventory
@@ -316,11 +316,11 @@ the next change, not a list of independent layers to rewrite.
 
 | Workflow | Entry → shared path → result | Preserve and challenge |
 |---|---|---|
-| Initialize, Update, Rebuild | `server.py:1068,2789,2865` and scheduler `:873` → `core.py:10199,10252,10410–10450` → `plugins.py:1975`, persistent queue → `workers.py:2794` → Admin `server.py:1260` | Update origin reaches hooks; Initialize alone includes LL in these plans. Rebuild replaces selected automatic work. Assert commit before start, rollback before dispatch, interruption and resume. |
-| Manual and batch metadata | `server.py:1088,2810` → worker `workers.py:353` → `core.py:4476,703,565` → detail `queries.py:1677` | No invented watch progress. Validate positive, inconclusive and negative evidence, newly discovered channel and plugin callbacks, no duplicate work on retry. |
-| Playlist scans | `server.py:1135`, `cli.py:253` → `workers.py:1038` → `core.py:7890,8268,8373` → `playlist_membership.py:28`, `playlist_dates.py:194` → `queries.py:496,754` | Header-only vs enumeration; preserve order, duplicate occurrences, authoritative visibility and missing slot evidence. Test short/ambiguous scans, cancellation, R1 and R2. |
-| History | `core.py:11465`, `my_activity.py:744`, `workers.py:1889` → `core.py:7244,7681` → `history_projection.py:31,60,223` → `queries.py:4388,4562` | Match one-to-one; exact UTC, date-only and undated are different. Preserve repeated watches, zero ordinals, heatmap offsets and independent provider history. |
-| Clips and recovery | `server.py:2813`, `cli.py:296` → `workers.py:785,2232` → `core.py:6264,6509` → `queries.py:1677,4334` | Clip identity differs from source. Verify automatic vs explicit, terminal suppression, thumbnail-only, authoritative media absence and later YouTube changes. |
+| Initialize, Update, Rebuild | `server.py:1068,2789,2865` and scheduler `:873` → `core.py:10199,10252,10410–10450` → `plugins.py:1975`, persistent queue → `workers/dispatcher.py` → Admin `server.py:1260` | Update origin reaches hooks; Initialize alone includes LL in these plans. Rebuild replaces selected automatic work. Assert commit before start, rollback before dispatch, interruption and resume. |
+| Manual and batch metadata | `server.py:1088,2810` → worker `workers/metadata.py` → `core.py:4476,703,565` → detail `queries.py:1677` | No invented watch progress. Validate positive, inconclusive and negative evidence, newly discovered channel and plugin callbacks, no duplicate work on retry. |
+| Playlist scans | `server.py:1135`, `cli.py:253` → `workers/playlists.py` → `core.py:7890,8268,8373` → `playlist_membership.py:28`, `playlist_dates.py:194` → `queries.py:496,754` | Header-only vs enumeration; preserve order, duplicate occurrences, authoritative visibility and missing slot evidence. Test short/ambiguous scans, cancellation, R1 and R2. |
+| History | `core.py:11465`, `my_activity.py:744`, `workers/history.py` → `core.py:7244,7681` → `history_projection.py:31,60,223` → `queries.py:4388,4562` | Match one-to-one; exact UTC, date-only and undated are different. Preserve repeated watches, zero ordinals, heatmap offsets and independent provider history. |
+| Clips and recovery | `server.py:2813`, `cli.py:296` → `workers/clips.py`, `workers/recovery.py` → `core.py:6264,6509` → `queries.py:1677,4334` | Clip identity differs from source. Verify automatic vs explicit, terminal suppression, thumbnail-only, authoritative media absence and later YouTube changes. |
 | Search, channel and playlist scope | `templates/index.js:5508,5525,5770` → `server.py:1535,1596,1796` → `queries.py:754,2540,3106` → `server.py:314` and browser cards | Group matching playables before paging; do not collapse watches or playlist positions. Exercise R9, including stable facets and provider failure. |
 | Notes, tags and details | `server.py:3183,2185` → `annotations.py:136` → FTS and links → `server.py:1683`, `annotations.py:208,253` | Test invalid input, edit, clear, search, reload, old note markup and segmented hits. Preserve removal and rollback safeguards (R1/R3). |
 | Settings | `server.py:2269,2450,999` → `config.py:760,784` → `server.py:733,2653` | Serialize concurrent writes; failed replacement leaves memory/disk aligned. Preserve live settings versus restart-required ones. |
@@ -356,7 +356,7 @@ plugin in its own integration pass. Do not import sibling code into core tests.
   `server.py:3467` → configuration, migration, recovery, plugin host,
   handler and scheduler. The server imports core, plugins, queries and
   workers (`server.py:85,131,132,150`). Workers in turn use core and
-  plugins (`workers.py:33,136`). `core.py:80` references worker types under
+  plugins (`workers/dispatcher.py`). `core.py:80` references worker types under
   `TYPE_CHECKING`, not a runtime dependency. Stream reconfiguration at
   `core.py:88` is an import side effect; test CLI/redirected output before
   moving process setup to the entry point.
@@ -438,7 +438,8 @@ yt_library/
     library/      videos.py  channels.py  playlists.py  recovery.py  clips.py  history.py  annotations.py
     sources/      youtube.py  my_activity.py  takeout.py  archivarix.py  youtube_data_api.py
     queries/      search.py  filters.py  collections.py  history.py  details.py
-    workers/      dispatcher.py  planning.py  metadata.py  playlists.py  history.py  recovery.py
+    workers/      dispatcher.py  lifecycle.py  diagnostics.py
+                  account.py  metadata.py  playlists.py  clips.py  history.py  recovery.py
     plugins/      host.py  contracts.py  transport.py  installation.py
 ```
 
@@ -446,7 +447,7 @@ Only create a file when it has a coherent responsibility. Keep good existing
 boundaries in place where a move would add no value. Prefer explicit Python
 dependencies and focused data types. The runtime constructs collaborators;
 it is not a global registry or a parameter to every helper. Keep the CLI
-shim and versioned public contracts. For `queries.py`, `workers.py` and
+shim and versioned public contracts. As with `workers/`, for `queries.py` and
 `plugins.py`, switch each module to a package in a single verified step with
 intentional exports; do not leave a same-named module and package competing
 for resolution. Check imports, patch targets, resource lookup, console

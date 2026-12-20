@@ -262,9 +262,9 @@ class ObservationTests(unittest.TestCase):
 
     def run_metadata(self, run_id: str, payload: dict, hooks: Mock) -> None:
         with (
-            patch.object(workers, "load_cookie_opener", return_value=object()),
-            patch.object(workers, "fetch_watch_metadata", return_value=dict(payload, video_id=VIDEO)),
-            patch.object(workers, "fetch_new_channel_metadata_if_needed", return_value=({}, "", "")),
+            patch.object(workers.metadata, "load_cookie_opener", return_value=object()),
+            patch.object(workers.metadata, "fetch_watch_metadata", return_value=dict(payload, video_id=VIDEO)),
+            patch.object(workers.metadata, "fetch_new_channel_metadata_if_needed", return_value=({}, "", "")),
         ):
             workers.MetadataWorker()._run(
                 run_id, self.host.database, self.root / "cookies", self.root / "thumbs",
@@ -273,9 +273,9 @@ class ObservationTests(unittest.TestCase):
 
     def run_recovery(self, run_id: str, payload: dict) -> None:
         with (
-            patch.object(workers, "archivarix_session_status", return_value=(True, "")),
-            patch.object(workers, "load_cookie_opener", return_value=object()),
-            patch.object(workers, "recover_archivarix_video", return_value=(payload, "", "", "found", "")),
+            patch.object(workers.recovery, "archivarix_session_status", return_value=(True, "")),
+            patch.object(workers.recovery, "load_cookie_opener", return_value=object()),
+            patch.object(workers.recovery, "recover_archivarix_video", return_value=(payload, "", "", "found", "")),
         ):
             workers.PlaceholderRecoveryWorker()._run(
                 run_id, self.host.database, self.root / "cookies", self.root / "thumbs",

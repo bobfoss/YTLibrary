@@ -11,6 +11,7 @@ from unittest.mock import patch
 from tests.library_fixture import VIDEO, create_library
 from tests.test_library_routes import OfflineService
 from yt_library import core, workers
+from yt_library.plugins import PluginTaskWorker
 
 
 class RuntimeIsolationTests(unittest.TestCase):
@@ -40,7 +41,7 @@ class RuntimeIsolationTests(unittest.TestCase):
             ("metadata", workers.MetadataWorker, "metadata"),
             ("clip", workers.ClipWorker, ""),
             ("placeholder", workers.PlaceholderRecoveryWorker, ""),
-            ("plugin", workers.PluginTaskWorker, ""),
+            ("plugin", PluginTaskWorker, ""),
         ):
             with self.subTest(kind=kind):
                 self.exercise_stop(kind, worker, prefix)
@@ -112,7 +113,7 @@ class RuntimeIsolationTests(unittest.TestCase):
         def launch():
             result.update(service.dispatcher.start(*service.paths.worker_args(service.config)))
 
-        with patch.object(workers, "probe_socks5_proxy", side_effect=check_proxy):
+        with patch.object(workers.dispatcher, "probe_socks5_proxy", side_effect=check_proxy):
             thread = threading.Thread(target=launch)
             thread.start()
             try:

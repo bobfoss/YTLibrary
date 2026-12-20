@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from tests.library_fixture import CHANNEL, VIDEO, create_library
 from yt_library import core, workers
+from yt_library.request_pacing import QueueRateLimitStop
 from yt_library.application.paths import LibraryPaths
 from yt_library.config import load_config
 
@@ -22,16 +23,16 @@ class ChannelJobTests(unittest.TestCase):
         self.paths = LibraryPaths.from_config(self.settings)
         self.conn = self.enterContext(closing(core.connect(self.paths.database)))
         self.worker = workers.MetadataWorker()
-        self.youtube = self.enterContext(patch.object(workers, "load_cookie_opener"))
+        self.youtube = self.enterContext(patch.object(workers.metadata, "load_cookie_opener"))
         self.archive = self.enterContext(patch.object(core, "load_cookie_opener"))
         self.anonymous = self.enterContext(patch.object(core, "network_opener"))
         self.page = self.enterContext(patch.object(core, "request_text", return_value='{"LOGGED_IN":true}'))
         self.lookup = self.enterContext(patch.object(core, "archivarix_lookup_channel", return_value={}))
         self.cache = self.enterContext(patch.object(core, "cache_channel_thumbnail", return_value=""))
-        self.watch = self.enterContext(patch.object(workers, "fetch_watch_metadata", return_value={
+        self.watch = self.enterContext(patch.object(workers.metadata, "fetch_watch_metadata", return_value={
             "video_id": VIDEO, "title": "New observation", "channel_id": DISCOVERED, "channel": "Watch title",
         }))
-        self.enterContext(patch.object(workers, "probe_youtube_authentication_ytdlp", return_value="fixture"))
+        self.enterContext(patch.object(workers.diagnostics, "probe_youtube_authentication_ytdlp", return_value="fixture"))
 
     def enqueue(self, *items: str) -> None:
         with self.conn:
@@ -93,7 +94,7 @@ class ChannelJobTests(unittest.TestCase):
 
     def test_missing_channel_metadata_has_the_same_status_on_both_paths(self) -> None:
         self.enqueue(CHANNEL, VIDEO)
-        with (patch.object(workers, "fetch_channel_metadata", return_value={"channel_id": CHANNEL}),
+        with (patch.object(workers.metadata, "fetch_channel_metadata", return_value={"channel_id": CHANNEL}),
               patch.object(core, "fetch_channel_metadata", return_value={"channel_id": DISCOVERED})):
             self.assertEqual(self.run_jobs(), ("complete", 2, 2, 0))
         self.assertCountEqual([row[0] for row in self.conn.execute(
@@ -126,7 +127,7 @@ class ChannelJobTests(unittest.TestCase):
 
     def test_rate_limit_during_optional_channel_fallback_keeps_the_video_job(self) -> None:
         self.enqueue(VIDEO)
-        self.lookup.side_effect = workers.QueueRateLimitStop("Rate limited")
+        self.lookup.side_effect = QueueRateLimitStop("Rate limited")
         self.assertEqual(self.run_jobs(), ("stopped", 0, 0, 0))
         self.assertEqual(core.worker_queue_count(self.conn), 1)
         self.assertIn("Queue stopped", self.conn.execute(
@@ -167,7 +168,7 @@ class ChannelJobTests(unittest.TestCase):
                 self.lookup.return_value = {"channelTitle": "Archived", "channelDescription": paths.database.parent.name}
                 dispatcher = workers.WorkerQueueDispatcher()
                 config = dict(settings, dispatch_mode="throttle", youtube_max_in_flight=1, use_proxy=True, proxy=PROXY)
-                with patch.object(workers, "probe_socks5_proxy", return_value=(True, "")):
+                with patch.object(workers.dispatcher, "probe_socks5_proxy", return_value=(True, "")):
                     self.assertTrue(dispatcher.start(*paths.worker_args(config))["started"])
                     try:
                         dispatcher.join(timeout=5)

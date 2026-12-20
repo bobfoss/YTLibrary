@@ -133,7 +133,8 @@ core to implement. Availability depends on the installed package and settings.
   queue stop, restart or authorized recovery. Custom launches cannot manage
   the standard installation.
 - The [library runtime](design.md#worker-model) owns its scheduler and
-  dispatcher. Stop requests cancellation; wait for draining to finish before
+  [dispatcher](yt_library/workers/dispatcher.py) and per-library diagnostics.
+  Stop requests cancellation; wait for draining to finish before
   clearing or rebuilding a queue. Request pacing remains process-wide.
 - [Initialize, Update and Rebuild](design.md#worker-model) share one planner.
   Update promotes its batch ahead of older backlog. It does not poll Liked

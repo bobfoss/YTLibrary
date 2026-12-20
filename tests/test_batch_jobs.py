@@ -8,6 +8,8 @@ from unittest.mock import patch
 
 from tests.library_fixture import VIDEO, create_library
 from yt_library import core, workers
+from yt_library.network import ProxyUnavailableError
+from yt_library.request_pacing import QueueRateLimitStop
 from yt_library.application.paths import LibraryPaths
 from yt_library.config import load_config
 
@@ -19,11 +21,11 @@ class BatchTests(unittest.TestCase):
         self.paths = LibraryPaths.from_config(self.config)
         self.db = self.enterContext(closing(core.connect(self.paths.database)))
         self.worker = workers.LiveHistoryWorker()
-        self.fetch = self.enterContext(patch.object(workers, "fetch_youtube_history_web"))
-        self.enterContext(patch.object(workers, "probe_youtube_authentication_ytdlp", return_value="fixture"))
-        self.enterContext(patch.object(workers, "HISTORY_BATCH_SIZE", 2))
-        self.enterContext(patch.object(workers, "RECENT_HISTORY_BATCH_SIZE", 3))
-        self.enterContext(patch.object(workers, "HISTORY_BATCH_DELAY_SECONDS", 0))
+        self.fetch = self.enterContext(patch.object(workers.history, "fetch_youtube_history_web"))
+        self.enterContext(patch.object(workers.diagnostics, "probe_youtube_authentication_ytdlp", return_value="fixture"))
+        self.enterContext(patch.object(workers.history, "HISTORY_BATCH_SIZE", 2))
+        self.enterContext(patch.object(workers.history, "RECENT_HISTORY_BATCH_SIZE", 3))
+        self.enterContext(patch.object(workers.history, "HISTORY_BATCH_DELAY_SECONDS", 0))
 
     def run_history(self, run_id: str = "test", mode: str = "verify"):
         with self.db:
@@ -105,11 +107,11 @@ class BatchTests(unittest.TestCase):
 
     def test_failure_diagnostics_and_rate_limit_retain_job(self) -> None:
         for name, failure, status in (
-            ("rate_limit", workers.QueueRateLimitStop("429"), "stopped"),
+            ("rate_limit", QueueRateLimitStop("429"), "stopped"),
             ("timeout", TimeoutError("offline"), "error"),
             ("expired", core.YouTubeAuthenticationError("session expired"), "error"),
-            ("proxy", workers.ProxyUnavailableError("unreachable"), "blocked"),
-            ("proxy-again", workers.ProxyUnavailableError("unreachable"), "blocked"),
+            ("proxy", ProxyUnavailableError("unreachable"), "blocked"),
+            ("proxy-again", ProxyUnavailableError("unreachable"), "blocked"),
         ):
             with self.subTest(name=name):
                 self.fetch.side_effect = failure
@@ -127,12 +129,12 @@ class BatchTests(unittest.TestCase):
         with self.db:
             core.enqueue_account_sync_task(self.db)
         job_id = core.worker_queue_rows(self.db)[0]["queue_id"]
-        with patch.object(workers, "fetch_my_activity_pages", side_effect=workers.QueueRateLimitStop("429")):
-            result = workers.run_optional_account_sync(self.paths.database, self.config, "UTC", job_id)
+        with patch.object(workers.account, "fetch_my_activity_pages", side_effect=QueueRateLimitStop("429")):
+            result = workers.account.run_optional_account_sync(self.paths.database, self.config, "UTC", job_id)
         self.assertEqual(result, {"completed": False, "source_failed": True})
         self.assertEqual(core.worker_queue_rows(self.db)[0]["queue_id"], job_id)
 
     def test_unreadable_recovery_delay_uses_zero_without_losing_thumbnail_intent(self) -> None:
-        options = workers.placeholder_recovery_options({"task_type": "thumbnail", "payload_json": '{"delay_seconds":"bad"}'})
+        options = workers.recovery.placeholder_recovery_options({"task_type": "thumbnail", "payload_json": '{"delay_seconds":"bad"}'})
         self.assertEqual(options["delay_seconds"], 0)
         self.assertTrue(options["no_api"])
