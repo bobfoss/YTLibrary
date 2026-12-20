@@ -6,7 +6,7 @@ from pathlib import Path
 import tempfile
 
 from tests.library_fixture import CHANNEL, CLIP, PLAYLIST, VIDEO, create_library
-from tests.test_library_routes import OfflineService
+from tests.offline_service import OfflineService
 
 
 class ScriptSources(HTMLParser):

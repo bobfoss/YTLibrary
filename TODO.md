@@ -15,8 +15,8 @@ from these preparations.
   before exercising multiple libraries together.
 - Reduce large workflow owners behind stronger behavioral tests and coverage
   gates (P9). Keep reader, transaction and dispatch responsibilities distinct.
-- Verify simultaneous synthetic libraries, including a restart, and document
-  the remaining account identity decisions (P10, P2).
+- Separate account identity evidence from enrollment decisions (P2). Keep
+  the [two-runtime acceptance test](tests/test_concurrent_libraries.py) passing.
 
 ## Ranked Remaining Cleanup
 

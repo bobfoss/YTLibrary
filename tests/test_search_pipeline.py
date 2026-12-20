@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 from urllib.parse import urlencode
 
 from tests.library_fixture import CHANNEL, CLIP, PLAYLIST, VIDEO, create_library
-from tests.test_library_routes import OfflineService
+from tests.offline_service import OfflineService
 from yt_library import core, queries, server
 from yt_library.history_projection import normalize_events
 from yt_library.plugins import DisabledSearchPluginError, PartialVideoSearchError

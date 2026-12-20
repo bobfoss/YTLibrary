@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from tests.library_fixture import VIDEO, create_library
-from tests.test_library_routes import OfflineService
+from tests.offline_service import OfflineService
 from yt_library import server
 from yt_library.application.paths import LIBRARY_ID_HEADER
 
@@ -99,3 +99,9 @@ class DocumentBindingTests(unittest.TestCase):
     def test_malformed_http_still_uses_standard_parser_response(self) -> None:
         with self.cobalt.request("/bad path") as response:
             self.assertEqual(response.status, 400)
+
+    def test_rejected_edit_closes_a_persistent_connection_with_an_unread_body(self) -> None:
+        headers = {LIBRARY_ID_HEADER: self.source, "Connection": "keep-alive"}
+        with self.cobalt.request("/api/plugins/demo/save", method="POST", body=b'{"value":1}', **headers) as response:
+            self.assertEqual(response.status, 409)
+            self.assertTrue(response.will_close)

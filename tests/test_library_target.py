@@ -18,7 +18,7 @@ from unittest.mock import Mock, patch
 
 from tests.library_fixture import create_library
 from tests.test_cookie_files import netscape_cookie
-from tests.test_library_routes import OfflineService
+from tests.offline_service import OfflineService
 from yt_library import cli, config as settings, core, plugin_installation, server, workers
 from yt_library.application.paths import BOUND_QUEUE_START, LIBRARY_ID_HEADER, LibraryPaths
 from yt_library.config import config_path, load_config, save_config
@@ -292,7 +292,7 @@ class QueueTargetTests(unittest.TestCase):
         self.assertEqual(replace(paths, database=alias).routing_id(), identifier)
         with self.assertRaises(FrozenInstanceError):
             paths.database = self.cobalt.database
-        self.amber.store.update(lambda settings: settings.update(page_size=50))
+        self.amber.config_store.update(lambda settings: settings.update(page_size=50))
         reloaded = load_config(paths.config_file)
         self.assertEqual(reloaded["page_size"], 50)
         self.assertEqual(LibraryPaths.from_config(reloaded), paths)

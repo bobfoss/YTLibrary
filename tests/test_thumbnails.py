@@ -14,7 +14,7 @@ import urllib.error
 from unittest.mock import patch
 
 from tests.library_fixture import CHANNEL, PLAYLIST, VIDEO, create_library
-from tests.test_library_routes import OfflineService
+from tests.offline_service import OfflineService
 from yt_library import core, server, thumbnails
 from yt_library.application.paths import LibraryPaths
 from yt_library.config import load_config

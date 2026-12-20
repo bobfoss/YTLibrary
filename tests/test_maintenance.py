@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from tests.library_fixture import VIDEO, create_library
-from tests.test_library_routes import OfflineService
+from tests.offline_service import OfflineService
 from yt_library import plugin_installation as installation, server
 
 

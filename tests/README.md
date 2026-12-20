@@ -41,7 +41,8 @@ and four distinct results, including a repeated video, a members-only item,
 one unavailable video and one unresolved slot. Notes, tags, channel, clip,
 history precision and progress let tests detect accidental crossover.
 
-For no-listener HTTP QA see [the route tests](test_library_routes.py).
+For no-listener HTTP QA use [OfflineService](offline_service.py) and see
+[the route tests](test_library_routes.py).
 They exercise HTTP parsing and serialization, the handler, plugin host with
 no installed providers, SQL and response bodies. They do not test real
 browser rendering or the Windows service lifecycle.
@@ -60,6 +61,14 @@ hold the work open while Admin stops one library and checks the other.
 refusals, cancellation, plugin failure and interruption, cleanup and retry.
 Use synchronization events and bounded joins, not assumptions about thread
 speed. No provider or network access is required.
+
+[Combined acceptance (P10)](test_concurrent_libraries.py) starts both real
+schedulers and dispatchers with [a synthetic hosted plugin](plugin_fixture.py).
+Exercise simultaneous HTTP writes, settings and artwork with colliding IDs.
+Restart one runtime, check its persisted hold, resume and retry it while
+the sibling is still working, and reopen both core and plugin state. Use
+events, not sleeps; keep the handler transport in memory. Pair with the
+isolated controller and browser checks for actual process replacement.
 
 [Target selection (R6)](test_library_target.py) connects the real CLI to
 the in-memory HTTP handler, including listener swaps between discovery,

@@ -2,54 +2,16 @@
 
 from contextlib import closing
 from datetime import datetime, timezone
-from http.client import HTTPResponse
-from io import BytesIO
 import json
 from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
-from unittest.mock import ANY, Mock, patch
+from unittest.mock import ANY, patch
 
 from tests.library_fixture import CHANNEL, CLIP, PLAYLIST, VIDEO, create_library
+from tests.offline_service import OfflineService
 from yt_library import annotations, core, server, workers
-from yt_library.application.paths import LibraryPaths
-from yt_library.config import load_config
-from yt_library.plugins import PluginManager
-
-
-class OfflineService(server.LibraryRuntime):
-    def __init__(self, config_file: Path) -> None:
-        self.config = load_config(config_file)
-        paths = LibraryPaths.from_config(self.config)
-        self.database = paths.database
-        self.plugins = PluginManager(self.config, db_path=self.database, entry_points=[])
-        super().__init__(paths, self.config, self.plugins)
-        self.store = self.config_store
-        self.installer = None
-        self.request_restart = Mock(side_effect=AssertionError("Unexpected restart"))
-
-    def request(self, path: str, *, method: str = "GET", body: bytes = b"", **headers: str) -> HTTPResponse:
-        fields = {
-            "Host": f"127.0.0.1:{self.config['port']}", "Connection": "close",
-            "Content-Length": str(len(body)), "Content-Type": "application/json", **headers,
-        }
-        head = [f"{method} {path} HTTP/1.1", *(f"{k}: {v}" for k, v in fields.items())]
-        request = Mock()
-        request.makefile.return_value = BytesIO(("\r\n".join(head) + "\r\n\r\n").encode() + body)
-        reply = BytesIO()
-        request.sendall.side_effect = reply.write
-        with patch.object(server.LibraryHandler, "log_message"):
-            server.LibraryHandler(
-                request, ("127.0.0.1", 12000), Mock(), directory=str(self.database.parent),
-                runtime=self, library_id=self.paths.routing_id(),
-                service_started_at="2026-07-02T12:00:00Z", restart_pending=lambda: False,
-                request_restart=self.request_restart, plugin_installer=self.installer,
-            )
-        reply.seek(0)
-        response = HTTPResponse(Mock(makefile=Mock(return_value=reply)), method=method)
-        response.begin()
-        return response
 
 
 class LibraryRouteTests(unittest.TestCase):

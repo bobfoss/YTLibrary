@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from tests.library_fixture import CHANNEL, PLAYLIST, VIDEO, create_library
-from tests.test_library_routes import OfflineService
+from tests.offline_service import OfflineService
 from yt_library import core, queries, workers
 
 FIRST = "2026-08-01T00:00:00Z"
