@@ -31,7 +31,7 @@ function setup(fetch) {
     metaFilterParamValue: () => '', allMetaFiltersEnabled: () => true,
     fetchBrowserPluginSearches: async () => ({remaining: 50, coreOffset: 0, total: 0,
       totalIsExact: true, results: [], counts: {}, errors: []}),
-    fetch,
+    YTLibraryClient: { request: fetch },
   };
   context.browserState = browserState();
   return load(context, 'videoSearchParams',
@@ -97,7 +97,7 @@ test('restrictive search failures show the server explanation and are retryable'
     json: async () => ({error: 'Video filter unavailable', message: 'Selected filter cannot be applied. Retry.'})}));
   await assert.rejects(context.fetchOmniSearch('needle'), /Selected filter cannot be applied/);
   assert.equal(context.browserState.reads.search.pages.size, 0);
-  context.fetch = async () => ({ok: false, status: 503, json: async () => { throw new Error('not json'); }});
+  context.YTLibraryClient.request = async () => ({ok: false, status: 503, json: async () => { throw new Error('not json'); }});
   await assert.rejects(context.fetchOmniSearch('needle'), /Search failed: 503/);
 });
 

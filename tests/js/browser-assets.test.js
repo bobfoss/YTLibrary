@@ -8,6 +8,7 @@ const browserState = require('./browser-state');
 const templateDirectory = path.join(process.cwd(), 'yt_library', 'templates');
 const assetNames = [
   'theme.js',
+  'library-client.js',
   'timezone.js',
   'video-card.js',
   'collection-card.js',
@@ -49,7 +50,7 @@ function timezoneHelpers(displayTimezone) {
 }
 
 function videoCardHelpers(overrides = {}) {
-  const context = { console, window: {}, ...overrides };
+  const context = { console, window: {}, YTLibraryClient: { image: path => '/' + path }, ...overrides };
   vm.runInNewContext(source('video-card.js'), context, { filename: 'video-card.js' });
   return context.window.YTLibraryVideoCard;
 }
@@ -601,7 +602,7 @@ test('scoped searches surface incomplete results without caching their facet cou
     pageSizeNumber: () => 100,
     remotePageInfo: (total, length, limit) => ({total, length, limit}),
     browserState: browserState(),
-    fetch: async () => ({ok: false, status: 404, json: async () => ({message: 'Item missing'})}),
+    YTLibraryClient: { request: async () => ({ok: false, status: 404, json: async () => ({message: 'Item missing'})}) },
   };
   vm.createContext(context);
   vm.runInContext(namedFunctionSource(indexSource, 'remotePayloadPageInfo'), context);
@@ -2260,9 +2261,7 @@ test('copying an entity ID supports HTTPS and the local HTTP app', async () => {
 test('shared cards prefer cached thumbnails, use safe remote artwork, and preserve progress', () => {
   const element = tag => ({tagName: tag, children: [], style: {}, classList: {add() {}},
     append(...children) { this.children.push(...children); }});
-  const context = {document: {createElement: element}, window: {}};
-  vm.runInNewContext(source('video-card.js'), context);
-  const create = context.window.YTLibraryVideoCard.create;
+  const {create} = videoCardHelpers({document: {createElement: element}});
   const local = create({thumbnailPath: 'thumbs/local.jpg', thumbnailUrl: 'https://example.test/art.jpg', progressVideo: {watch_progress_percent: 50}});
   assert.equal(local.children[0].children[0].src, '/thumbs/local.jpg');
   assert.equal(local.children[0].children[1].style.width, '50%');

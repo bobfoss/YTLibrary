@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
-from .application.paths import BOUND_QUEUE_START, QUEUE_ID_HEADER, LibraryPaths
+from .application.paths import BOUND_QUEUE_START, LIBRARY_ID_HEADER, LibraryPaths
 from .config import (
     config_int,
     configured_proxy,
@@ -59,7 +59,7 @@ class _QueueService:
         # Contact only this listener. Never follow redirects or a system HTTP proxy.
         headers = {"Accept": "application/json"}
         if method == "POST":
-            headers[QUEUE_ID_HEADER] = self.library_id
+            headers[LIBRARY_ID_HEADER] = self.library_id
         try:
             with closing(HTTPConnection(self.address, timeout=timeout)) as connection:
                 connection.request(method, path, headers=headers)
@@ -108,7 +108,7 @@ def _queue_service(args: argparse.Namespace) -> _QueueService | None:
     try:
         if Path(args.db).resolve() != paths.database.resolve():
             return None  # An explicit alternate database is a local-only command.
-        library_id = paths.queue_identity()
+        library_id = paths.routing_id()
     except (OSError, RuntimeError) as exc:
         raise SystemExit("Cannot resolve the selected library. Check --config and --db. Queued tasks were retained.") from exc
     config = args.config_data

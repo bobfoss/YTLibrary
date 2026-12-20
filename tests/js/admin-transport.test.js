@@ -10,8 +10,8 @@ const transportSource = fs.readFileSync(
 );
 
 function loadTransport(fetchImpl) {
-  const window = { fetch: fetchImpl };
-  const context = { URLSearchParams, window };
+  const window = {};
+  const context = { URLSearchParams, window, YTLibraryClient: { request: fetchImpl } };
   vm.runInNewContext(transportSource, context, { filename: 'admin-transport.js' });
   return window.YTLibraryAdminTransport;
 }

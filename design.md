@@ -171,6 +171,22 @@ rotation and restarts at the same locations. It does not identify a database
 replacement at the same path. No path or credential is part of the status
 identifier's wire format.
 
+Both HTML shells give `templates/library-client.js` the original routing
+ID. Use its `request` for local API calls; it sends `X-YT-Library-Id`,
+preserves headers and abort signals, and requires the same origin. Use
+`resource` for plugin assets and Admin event streams, and `image` for cached
+artwork: these carry `_ytl` because the browser sets their request headers.
+Keep external artwork, browser links and plugin API parameters unchanged.
+Tab Search retention is scoped to that ID; the local color theme is not
+library data. Never adopt another library's binding in a running document.
+
+The HTTP parser rejects mismatches before dispatch (409 and
+`X-YT-Library-Changed: 1`); reload deliberately to open the new library.
+Do not automatically replay failed edits or discard unsaved notes.
+Unbound public links and existing API clients continue to work. This
+protects updated documents on a matching server version; it is not access
+control or protection against an older listener that ignores the binding.
+
 For queued CLI work, require a running match at `/api/admin/service/status`,
 send `X-YT-Library-Id` to `POST /api/admin/queue/start-bound`, and check
 identity again on the start response and `/api/admin/runtime/status` polls.
@@ -1041,6 +1057,8 @@ are rejected. A browser feature should name a backend capability; the host
 enables it only when the plugin is enabled, ready, and advertises that
 capability.
 
+Use the browser host for plugin API requests rather than raw `fetch`. The
+host supplies the same document routing checks as native views.
 The browser `host` object passed to extension functions contains:
 
 - `pluginId`: current plugin ID.

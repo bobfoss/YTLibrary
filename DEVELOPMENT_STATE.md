@@ -76,6 +76,9 @@ layout is not the current implementation map.
   The shared pager adds page numbers to the title, not the heading. Keep the
   prior page visible while loading and reject old responses, including after
   browser sleep and wake.
+- `templates/library-client.js` binds API calls, Admin streams, plugin assets
+  and cached artwork to the library that served the document. A mismatch
+  requires a deliberate reload, not a retry against a new library.
 - `templates/browser-state.js` owns document reads, prefetch, render generations,
   tab Search retention and reusable request slots. Admin keeps separate status,
   log and stream lifetimes. Run the [full-document tests](tests/README.md#browser-documents)

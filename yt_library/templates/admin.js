@@ -279,7 +279,7 @@ function renderUpdateCookieStatuses(statuses = {}) {
 }
 
 async function loadCookieStatuses() {
-  const response = await fetch('/api/admin/cookies/status', { cache: 'no-store' });
+  const response = await YTLibraryClient.request('/api/admin/cookies/status', { cache: 'no-store' });
   const payload = await response.json();
   if (!response.ok) throw new Error(payload.error || `Cookie status failed: ${response.status}`);
   for (const kind of ['youtube', 'google', 'archivarix']) {
@@ -297,7 +297,7 @@ async function saveCookieFile(kind, button) {
   button.disabled = true;
   editor.status.textContent = 'Validating and saving';
   try {
-    const response = await fetch(`/api/admin/cookies/${encodeURIComponent(kind)}`, {
+    const response = await YTLibraryClient.request(`/api/admin/cookies/${encodeURIComponent(kind)}`, {
       method: 'POST',
       headers: {
         'Content-Type': 'text/plain; charset=utf-8',
@@ -1248,7 +1248,7 @@ async function fetchStatusJson(endpoint, controller, timeoutMs) {
     controller.abort();
   }, timeoutMs);
   try {
-    const response = await fetch(endpoint, {
+    const response = await YTLibraryClient.request(endpoint, {
       cache: 'no-store',
       signal: controller.signal,
     });
@@ -1331,7 +1331,7 @@ async function waitForServiceRestart(previousPid) {
   while (Date.now() < deadline) {
     await sleep(500);
     try {
-      const response = await fetch('/api/admin/service/status', { cache: 'no-store' });
+      const response = await YTLibraryClient.request('/api/admin/service/status', { cache: 'no-store' });
       if (!response.ok) continue;
       const payload = await response.json();
       const service = payload.service || {};
@@ -2024,7 +2024,7 @@ for (const button of document.querySelectorAll('.save-cookie')) {
 }
 
 function adminEvents(path, target, handlers) {
-  const stream = new EventSource(path);
+  const stream = new EventSource(YTLibraryClient.resource(path));
   for (const [type, receive] of Object.entries(handlers)) {
     stream.addEventListener(type, event => {
       if (stream === target.stream) receive(event);

@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
 from . import __version__
-from .application.paths import BOUND_QUEUE_START, QUEUE_ID_HEADER, LibraryPaths
+from .application.paths import BOUND_QUEUE_START, LIBRARY_ID_HEADER, LibraryPaths
 from .thumbnails import resolve_thumbnail
 from .annotations import attach_search_hits, attach_video_note_matches, save_entity_annotation, tag_suggestions
 from .plugin_installation import Installer, maintenance_pending
@@ -171,6 +171,7 @@ ENTITY_CARD_EXTENSIONS_JS = load_template("entity-card-extensions.js")
 SEARCH_RESULT_PRESENTATIONS_JS = load_template("search-result-presentations.js")
 HISTORY_WORKFLOW_JS = load_template("history-workflow.js")
 BROWSER_STATE_JS = load_template("browser-state.js")
+LIBRARY_CLIENT_JS = load_template("library-client.js")
 INDEX_JS = load_template("index.js")
 ADMIN_TRANSPORT_JS = load_template("admin-transport.js")
 ADMIN_JS = load_template("admin.js")
@@ -894,6 +895,24 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
         self.request_restart = request_restart
         super().__init__(*args, directory=directory, **kwargs)
 
+    def parse_request(self) -> bool:
+        """Check an optional document binding before dispatch, including file HEAD requests."""
+        if not super().parse_request():
+            return False
+        targets = self.headers.get_all(LIBRARY_ID_HEADER, [])
+        path, _, query = self.path.partition("?")
+        # EventSource and resource elements cannot set request headers.
+        if not path.startswith("/api/") or path in {"/api/admin/queue/events", "/api/admin/logs/events"}:
+            targets.extend(urllib.parse.parse_qs(query, keep_blank_values=True).get("_ytl", []))
+        if any(target != self.library_id for target in targets):
+            self.close_connection = True
+            self.send_json(
+                {"error": "The library changed. Reload the page before continuing."},
+                status=409, headers=(("X-YT-Library-Changed", "1"), ("Connection", "close")),
+            )
+            return False
+        return True
+
     def _update_config(
         self,
         mutation: Callable[[dict[str, Any]], Any],
@@ -1060,19 +1079,24 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
         *,
         cache_control: str,
         status: int = 200,
+        headers: tuple[tuple[str, str], ...] = (),
     ) -> None:
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Cache-Control", cache_control)
         self.send_header("Content-Length", str(len(body)))
+        for name, value in headers:
+            self.send_header(name, value)
         self.end_headers()
-        self.wfile.write(body)
+        if self.command != "HEAD":
+            self.wfile.write(body)
 
     def _handle_page_get(self, path: str) -> bool:
         static_assets = {
             "/favicon.svg": (FAVICON_SVG, "image/svg+xml"),
             "/timezone.js": (TIMEZONE_JS, "text/javascript; charset=utf-8"),
             "/theme.js": (THEME_JS, "text/javascript; charset=utf-8"),
+            "/library-client.js": (LIBRARY_CLIENT_JS, "text/javascript; charset=utf-8"),
             "/video-card.js": (VIDEO_CARD_JS, "text/javascript; charset=utf-8"),
             "/collection-card.js": (
                 COLLECTION_CARD_JS,
@@ -2834,7 +2858,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
 
     def _start_bound_queue(self) -> None:
         service = self.service_status()
-        if self.headers.get(QUEUE_ID_HEADER) != self.library_id or service["status"] != "running":
+        if self.headers.get(LIBRARY_ID_HEADER) != self.library_id or service["status"] != "running":
             self.send_json({"error": "Queue target changed or is restarting"}, status=409)
             return
         self.send_json({"ok": True, "service": service, "dispatcher": self._start_worker_queue()})
@@ -2934,6 +2958,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             {
                 "displayTimezone": timezone_name,
                 "appVersion": __version__,
+                "libraryId": self.library_id,
                 **({"browserSections": BROWSER_SECTIONS} if template == INDEX_HTML else {}),
                 **self.layout_settings(),
             },
@@ -2941,6 +2966,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
         )
         scripts = (
             f"<script>window.YT_LIBRARY_CONFIG={config};</script>"
+            '<script src="/library-client.js"></script>'
             '<script src="/timezone.js"></script>'
             '<script src="/video-card.js"></script>'
             '<script src="/collection-card.js"></script>'
@@ -3043,14 +3069,11 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             "serverTime": utc_timestamp(datetime.now(timezone.utc)),
         }
 
-    def send_json(self, data: Any, status: int = 200) -> None:
+    def send_json(
+        self, data: Any, status: int = 200, *, headers: tuple[tuple[str, str], ...] = (),
+    ) -> None:
         body = json.dumps(data, ensure_ascii=False).encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+        self._send_bytes(body, "application/json; charset=utf-8", cache_control="no-store", status=status, headers=headers)
 
     def send_sse(self, event: str, data: Any, event_id: int | None = None) -> None:
         payload = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
@@ -3189,7 +3212,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
 def serve(args: argparse.Namespace, *, plugin_installer: Installer) -> None:
     paths: LibraryPaths = args.paths
     db_path = paths.database
-    library_id = paths.queue_identity()
+    library_id = paths.routing_id()
     ensure_config_file(args.config_data)
     configure_request_pacing(args.config_data)
     migrate_database(db_path)

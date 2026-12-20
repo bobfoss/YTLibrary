@@ -71,6 +71,7 @@ class BrowserCollectionTests(unittest.TestCase):
 
     def test_shell_uses_declared_labels_for_new_collections_items_and_custom_pages(self) -> None:
         handler = object.__new__(LibraryHandler)
+        handler.library_id = "fixture"
         handler.plugin_manager = self.manager
         handler.display_timezone_name = Mock(return_value="UTC")
         handler.layout_settings = Mock(return_value={})
@@ -85,6 +86,7 @@ class BrowserCollectionTests(unittest.TestCase):
                 label = "Reports" if path == "/reports" else "New &lt;records&gt; &amp; notes"
                 self.assertTrue(handler._handle_page_get(path))
                 shell = handler._send_bytes.call_args.args[0].decode()
+                self.assertIn('"libraryId": "fixture"', shell)
                 self.assertIn(f"<title>YT Library - {label}</title>", shell)
                 self.assertIn(f'<h2 id="view-title" class="title">{label}</h2>', shell)
         self.plugin.status.assert_not_called()

@@ -12,7 +12,7 @@
   }
 
   async function post(path, options) {
-    const response = await global.fetch(path, { method: 'POST', ...options });
+    const response = await YTLibraryClient.request(path, { method: 'POST', ...options });
     let payload = {};
     try {
       payload = await response.json();

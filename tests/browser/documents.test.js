@@ -53,6 +53,7 @@ async function open(t, route, options = {}) {
     await settle();
   }
   Object.assign(window, {
+    Headers,
     // Keep both fixture watches in the current heatmap, regardless of the host clock.
     Date: class extends Date {
       static now() { return Date.UTC(2026, 11, 20, 12); }
@@ -74,9 +75,9 @@ async function open(t, route, options = {}) {
       const { resolve, reject, promise } = Promise.withResolvers();
       const request = {
         path: pathname, params: searchParams, ...init, reject,
-        reply(payload = responses[pathname], status = 200) {
+        reply(payload = responses[pathname], status = 200, fields = {}) {
           assert.notEqual(payload, undefined, pathname);
-          resolve({ ok: status === 200, status,
+          resolve({ ok: status === 200, status, headers: new Headers(fields),
             json: async () => typeof payload === 'string' ? JSON.parse(payload) : structuredClone(payload) });
         },
       };
@@ -258,7 +259,8 @@ for (const target of ['videos/example0001', 'clips/UgkxExampleClip']) {
   test(target + ' hides filters and restores tab search without another detail request', async t => {
     const seed = '/search?q=session&sort=title';
     const { click, window, $, last, requests, tick } = await open(t, '/' + target, {
-      setup: win => win.sessionStorage.setItem('yt-library-retained-search-url', seed),
+      config: {libraryId: 'amber'},
+      setup: win => win.sessionStorage.setItem('yt-library-retained-search-url:amber', seed),
     });
     last(target).reply();
     await settle();
@@ -885,6 +887,9 @@ test('Admin sends selected version for a fresh install', async t => {
   last(catalogPath).reply(data);
   await settle();
   click('[data-action=install]');
+  assert.equal(last(catalogPath).headers.get('X-YT-Library-Token'), 'offline');
+  assert.equal(last(catalogPath).headers.get('X-YT-Library-Admin'), '1');
+  assert.equal(last(catalogPath).headers.get('X-YT-Library-Id'), window.YTLibraryClient.libraryId);
   assert.deepEqual(JSON.parse(last(catalogPath).body), {
     action: 'install', plugin_id: 'empty', version: '1', expected_version: '',
   });
@@ -935,4 +940,104 @@ test('Admin disables the workstream toggle during a pending action and restores 
   last(catalogPath).reply(catalog());
   await settle();
   assert.equal($('.plugin-enabled-toggle').disabled, false);
+});
+
+
+test('shell and Admin bind their requests and streams to the document, not mutable settings', async t => {
+  const page = await open(t, '/search?q=session');
+  const id = page.window.YT_LIBRARY_CONFIG.libraryId;
+  assert.match(id, /^[0-9a-f]{64}$/);
+  const assertBound = request => {
+    assert.equal(request.headers.get('X-YT-Library-Id'), id);
+    assert.equal(request.mode, 'same-origin');
+  };
+  assertBound(page.last('bootstrap'));
+  assertBound(page.last('search'));
+  const admin = await open(t, '/admin');
+  assertBound(admin.last('admin/cookies/status'));
+  assertBound(admin.last('admin/plugin-packages'));
+  for (const stream of admin.streams) assert.equal(new URL(stream.url).searchParams.get('_ytl'), id);
+  admin.window.YT_LIBRARY_CONFIG.libraryId = 'replacement';
+  const work = admin.window.YTLibraryAdminTransport.postBody('/api/admin/demo', {enabled: true});
+  const post = admin.last('admin/demo');
+  assertBound(post);
+  assert.equal(post.method, 'POST');
+  assert.equal(post.headers.get('Content-Type'), 'application/json');
+  assert.equal(post.body, '{"enabled":true}');
+  post.reply({ok: true});
+  assert.ok((await work).ok);
+});
+
+test('retained Search ignores another library and legacy unscoped history', async t => {
+  const page = await open(t, '/videos/example0001', {
+    config: {libraryId: 'cobalt'},
+    setup(win) {
+      win.sessionStorage.setItem('yt-library-retained-search-url:amber', '/search?q=amber');
+      win.sessionStorage.setItem('yt-library-retained-search-url', '/search?q=old');
+    },
+  });
+  page.last('videos/example0001').reply();
+  await settle();
+  page.click('#search-nav');
+  await page.tick(16);
+  assert.equal(page.window.location.search, '');
+  assert.equal(page.window.sessionStorage.getItem('yt-library-retained-search-url:amber'), '/search?q=amber');
+});
+
+
+test('changed target reports one reload notice, distinct from a maintenance conflict', async t => {
+  const page = await open(t, '/admin');
+  const client = page.window.YTLibraryClient;
+  const route = '/api/settings/timezone';
+  const maintenance = client.request(route);
+  page.last('settings/timezone').reply({error: 'busy'}, 409);
+  assert.equal((await maintenance).status, 409);
+  assert.ok(page.$('[role=alert]#library-changed').hidden);
+  for (let i = 0; i < 2; ++i) {
+    const changed = client.request(route, {method: 'DELETE'});
+    page.last('settings/timezone').reply({error: 'changed'}, 409, {'X-YT-Library-Changed': '1'});
+    await assert.rejects(changed, /Request stopped/);
+  }
+  assert.equal(page.requests('settings/timezone').length, 3);
+  assert.equal(page.document.querySelectorAll('[role=alert]#library-changed').length, 1);
+  assert.match(page.$('#library-changed').textContent, /library changed.*Reload/);
+});
+
+test('Refresh keeps the last detail on target change and does not replay the request', async t => {
+  const page = await open(t, '/videos/example0001', {holdBootstrap: true});
+  page.last('bootstrap').reply();
+  await settle();
+  page.last('videos/example0001').reply();
+  await settle();
+  page.click('#refresh');
+  page.last('bootstrap').reply({error: 'wrong library'}, 409, {'X-YT-Library-Changed': '1'});
+  await settle();
+  assert.match(page.$('#grid').textContent, /Amber/);
+  assert.match(page.$('#view-meta').textContent, /Request stopped/);
+  assert.match(page.$('#library-changed').textContent, /library changed.*Reload/);
+  assert.equal(page.requests('bootstrap').length, 2);
+});
+
+test('binding is local to the library for cached images and versioned assets', async t => {
+  const page = await open(t, '/search');
+  const {YTLibraryClient: client, YTLibraryVideoCard: cards, YTLibraryCollectionCard: collections} = page.window;
+  const paths = [cards.create({thumbnailPath: '/thumbs/cached.jpg'}),
+    collections.create({title: 'local', thumbnailPath: 'thumbs/cached.jpg'})];
+  for (const card of paths) {
+    const src = new URL(card.querySelector('img').src);
+    assert.equal(src.pathname, '/thumbs/cached.jpg');
+    assert.equal(src.searchParams.get('_ytl'), client.libraryId);
+  }
+  const remote = 'https://images.example.com/photo.png';
+  assert.equal(cards.create({thumbnailUrl: remote}).querySelector('img').src, remote);
+  const plugin = new URL(client.resource('/plugins/demo/assets/demo.js?v=2'));
+  assert.equal(plugin.searchParams.get('v'), '2');
+  assert.equal(plugin.searchParams.get('_ytl'), client.libraryId);
+  assert.throws(() => client.resource('//elsewhere.test/asset'), /local library/);
+  await assert.rejects(client.request(remote), /local library/);
+});
+
+
+test('a document without an identity cannot silently create an unbound client', async t => {
+  await assert.rejects(open(t, '/search', {config: {libraryId: ''}}), /Missing library identity/);
 });

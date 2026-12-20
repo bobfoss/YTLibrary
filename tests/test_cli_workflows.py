@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 from tests.library_fixture import PLAYLIST, VIDEO, create_library
 from yt_library import cli, core, workers
-from yt_library.application.paths import BOUND_QUEUE_START, QUEUE_ID_HEADER, LibraryPaths
+from yt_library.application.paths import BOUND_QUEUE_START, LIBRARY_ID_HEADER, LibraryPaths
 from yt_library.config import config_path, load_config
 from yt_library.worker_runs import WorkerRunRecorder
 from yt_library.youtube_data_api import YouTubeAccountSnapshot, YouTubeDataApiError
@@ -27,7 +27,7 @@ def response(body: bytes, status: int = 200) -> BytesIO:
 
 
 def service_reply(paths: LibraryPaths, **data) -> BytesIO:
-    service = {"status": "running", "libraryId": paths.queue_identity()}
+    service = {"status": "running", "libraryId": paths.routing_id()}
     return response(json.dumps({"service": service, **data}).encode())
 
 
@@ -159,7 +159,7 @@ class BatchTests(unittest.TestCase):
         for reply in [
             response(b"[]"), response(b"invalid response"), response(b"\xff"), response(b'{"service":null}'),
             response(b'{"service":{"status":"running"}}'), response(b"{}", 302), response(b"{}", 503),
-            service_reply(self.paths, service={"status": "restarting", "libraryId": self.paths.queue_identity()}),
+            service_reply(self.paths, service={"status": "restarting", "libraryId": self.paths.routing_id()}),
             TimeoutError(), ConnectionResetError(), cli.HTTPException("bad response"),
         ]:
             self.http.side_effect = [reply]
@@ -255,7 +255,7 @@ class BatchTests(unittest.TestCase):
         self.assertIn("failed scan", output.getvalue())
         start = self.connection.return_value.request.call_args_list[1]
         self.assertEqual(start.args, ("POST", BOUND_QUEUE_START))
-        self.assertEqual(start.kwargs["headers"][QUEUE_ID_HEADER], self.paths.queue_identity())
+        self.assertEqual(start.kwargs["headers"][LIBRARY_ID_HEADER], self.paths.routing_id())
 
     def test_remote_poll_retains_jobs_after_stop_or_interrupt(self) -> None:
         target = self.target(playlist=True)

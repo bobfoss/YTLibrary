@@ -148,7 +148,7 @@
   }
 
   function tabSearch() {
-    const key = 'yt-library-retained-search-url';
+    const key = `yt-library-retained-search-url:${YTLibraryClient.libraryId}`;
     let url = '/search';
     try {
       const saved = global.sessionStorage.getItem(key);

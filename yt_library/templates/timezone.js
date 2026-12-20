@@ -9,7 +9,7 @@
 
   async function persist(timeZone) {
     const params = new URLSearchParams({ value: timeZone });
-    const response = await fetch(`/api/settings/timezone?${params}`, { method: 'POST' });
+    const response = await YTLibraryClient.request(`/api/settings/timezone?${params}`, { method: 'POST' });
     if (!response.ok) throw new Error(`Could not save timezone (${response.status})`);
     return apply(timeZone);
   }

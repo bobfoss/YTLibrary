@@ -42,7 +42,7 @@ class OfflineService(server.LibraryRuntime):
         with patch.object(server.LibraryHandler, "log_message"):
             server.LibraryHandler(
                 request, ("127.0.0.1", 12000), Mock(), directory=str(self.database.parent),
-                runtime=self, library_id=self.paths.queue_identity(),
+                runtime=self, library_id=self.paths.routing_id(),
                 service_started_at="2026-07-02T12:00:00Z", restart_pending=lambda: False,
                 request_restart=self.request_restart, plugin_installer=self.installer,
             )

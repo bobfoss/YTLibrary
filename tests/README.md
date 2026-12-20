@@ -168,8 +168,13 @@ providers, rapid navigation, partial reads, canceled work that completes late,
 independent documents, back/forward restoration and interrupted Admin polling.
 Prefer event-driven tests over extracting functions or matching source text.
 
+[Document binding](test_browser_binding.py) pairs real HTTP parsing with
+the two synthetic databases. Change the listener target beneath a loaded tab
+in isolated QA: verify that edits, reads and streams cannot follow it, then
+reload and check the replacement library's own Search, notes and queue.
+
 [Istanbul](browser/coverage.js) instruments whole served assets and gates the
-state module and named integration scopes at 95% each for statements and
+state module, library client and named integration scopes at 95% each for statements and
 branches. Update scopes with the owners. This supplements the dependency-free
 `tests/js` suite in unittest; it does not measure every renderer, installed
 plugins or browser layout. Test the real UI separately on an isolated service.

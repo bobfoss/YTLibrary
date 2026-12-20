@@ -15,7 +15,7 @@ const data = () => ({ token: 'nonce', supported: true, busy: false, operation: n
 function setup(fetch) {
   const root = {innerHTML: '', dataset: {}, querySelector: () => null, addEventListener: (_, fn) => {root.click = fn;}};
   const context = {document: {getElementById: () => root, querySelectorAll: () => []}, window: {dispatchEvent() {}}, Event: function () {},
-    fetch, setTimeout: () => 1, clearTimeout() {}, confirm: () => true, alert: message => {throw new Error(message);}};
+    YTLibraryClient: { request: fetch }, setTimeout: () => 1, clearTimeout() {}, confirm: () => true, alert: message => {throw new Error(message);}};
   vm.runInNewContext(source, context);
   return {root, context};
 }

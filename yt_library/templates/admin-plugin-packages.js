@@ -53,7 +53,7 @@
   async function load() {
     clearTimeout(timer);
     try {
-      const response = await fetch('/api/admin/plugin-packages', { cache: 'no-store' });
+      const response = await YTLibraryClient.request('/api/admin/plugin-packages', { cache: 'no-store' });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || 'Package status unavailable');
       state = data;
@@ -80,7 +80,7 @@
     pending = true;
     render();
     try {
-      const response = await fetch('/api/admin/plugin-packages', {
+      const response = await YTLibraryClient.request('/api/admin/plugin-packages', {
         method: 'POST', headers: { 'Content-Type': 'application/json',
           'X-YT-Library-Admin': '1', 'X-YT-Library-Token': state.token }, body: JSON.stringify(payload),
       });

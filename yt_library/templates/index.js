@@ -527,7 +527,7 @@ async function renderBrowserPage(plugin, generation) {
         const previous = pluginPreferenceSaves.get(plugin.id) || Promise.resolve();
         const pending = previous.catch(() => {}).then(async () => {
           const params = new URLSearchParams({ plugin_id: plugin.id, preferences: JSON.stringify(values) });
-          const response = await fetch(`/api/settings/plugin-page-preferences?${params}`, { method: 'POST' });
+          const response = await YTLibraryClient.request(`/api/settings/plugin-page-preferences?${params}`, { method: 'POST' });
           const payload = await response.json();
           if (!response.ok) throw new Error(payload.error || 'Preferences could not be saved');
           pageConfig.pluginPagePreferences ||= {};
@@ -748,7 +748,7 @@ async function loadBrowserPluginAsset(pluginId, asset, version = '') {
   const path = String(asset?.path || '');
   const type = String(asset?.type || '');
   if (!path || !['script', 'style'].includes(type)) return;
-  const url = browserPluginAssetUrl(pluginId, path, version);
+  const url = YTLibraryClient.resource(browserPluginAssetUrl(pluginId, path, version));
   if (loadedBrowserPluginAssets.has(url)) return;
   const element = type === 'style'
     ? document.createElement('link')
@@ -1067,7 +1067,7 @@ async function loadData({ preserveSearchContent = false } = {}) {
   refresh.textContent = 'Refreshing';
   try {
     await browserState.bootstrap.run(async controller => {
-      const response = await fetch('/api/bootstrap', { cache: 'no-store', signal: controller.signal });
+      const response = await YTLibraryClient.request('/api/bootstrap', { cache: 'no-store', signal: controller.signal });
       if (!response.ok) throw new Error(`Data refresh failed: ${response.status}`);
       const payload = await response.json();
       if (!controller.signal.aborted) await loadBrowserPlugins(payload.plugins || []);
@@ -1116,7 +1116,7 @@ async function loadData({ preserveSearchContent = false } = {}) {
 
 async function fetchViewData(path) {
   return browserState.reads.views.read(path, async () => {
-    const response = await fetch(path, { cache: 'no-store' });
+    const response = await YTLibraryClient.request(path, { cache: 'no-store' });
     if (!response.ok) {
       const payload = await response.json().catch(() => ({}));
       const error = new Error(payload.message || payload.error || `View fetch failed: ${response.status}`);
@@ -3317,7 +3317,7 @@ async function fetchHistoryPage(channelId = '', page = currentPage) {
     if (channelId) params.set('channel_id', channelId);
     if (query) params.set('q', query);
     if (!channelId) params.set('search_fields', searchFieldsValue);
-    const response = await fetch(`/api/history/search?${params}`, { cache: 'no-store' });
+    const response = await YTLibraryClient.request(`/api/history/search?${params}`, { cache: 'no-store' });
     if (!response.ok) throw new Error(`History fetch failed: ${response.status}`);
     return response.json();
   });
@@ -3355,7 +3355,7 @@ async function fetchChannelTabCount(channel, channelReference, tabKey, pluginTab
     }
     if (tabKey === 'history') {
       const params = new URLSearchParams({ channel_id: channelId, limit: '1' });
-      const response = await fetch(`/api/history/search?${params}`, { cache: 'no-store' });
+      const response = await YTLibraryClient.request(`/api/history/search?${params}`, { cache: 'no-store' });
       if (!response.ok) throw new Error(`Channel history fetch failed: ${response.status}`);
       const payload = await response.json();
       return Number(payload.totals?.filtered_watch_rows ?? payload.totals?.watch_rows ?? 0);
@@ -3505,7 +3505,7 @@ async function fetchHistoryActivity(channelId = '', yearOffset = historyActivity
     if (channelId) params.set('channel_id', channelId);
     if (query) params.set('q', query);
     if (!channelId) params.set('search_fields', searchFieldsValue);
-    const response = await fetch(`/api/history/activity?${params}`, { cache: 'no-store' });
+    const response = await YTLibraryClient.request(`/api/history/activity?${params}`, { cache: 'no-store' });
     if (!response.ok) throw new Error(`History activity fetch failed: ${response.status}`);
     return response.json();
   });
@@ -5048,7 +5048,7 @@ async function libraryVideos(videoIds) {
   for (let start = 0; start < ids.length; start += 100) {
     const query = new URLSearchParams();
     for (const videoId of ids.slice(start, start + 100)) query.append('id', videoId);
-    const response = await fetch(`/api/videos/batch?${query}`, { cache: 'no-store' });
+    const response = await YTLibraryClient.request(`/api/videos/batch?${query}`, { cache: 'no-store' });
     const payload = await response.json().catch(() => ({}));
     if (!response.ok) {
       throw new Error(payload.error || `Library video request failed (${response.status})`);
@@ -5066,7 +5066,7 @@ async function libraryChannels(channelIds) {
   for (let start = 0; start < ids.length; start += 100) {
     const query = new URLSearchParams();
     for (const channelId of ids.slice(start, start + 100)) query.append('id', channelId);
-    const response = await fetch(`/api/channels/batch?${query}`, { cache: 'no-store' });
+    const response = await YTLibraryClient.request(`/api/channels/batch?${query}`, { cache: 'no-store' });
     const payload = await response.json().catch(() => ({}));
     if (!response.ok) {
       throw new Error(payload.error || `Library channel request failed (${response.status})`);
@@ -5116,7 +5116,7 @@ function browserPluginHost(pluginId) {
     enqueueWorker: async processId => {
       const processes = browserPluginStatus(pluginId)?.workerProcesses || [];
       if (!processes.some(process => process.id === processId)) throw new Error('Unknown plugin process');
-      const response = await fetch(`/api/admin/plugins/${encodeURIComponent(pluginId)}/processes/${encodeURIComponent(processId)}/enqueue`, { method: 'POST' });
+      const response = await YTLibraryClient.request(`/api/admin/plugins/${encodeURIComponent(pluginId)}/processes/${encodeURIComponent(processId)}/enqueue`, { method: 'POST' });
       const payload = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(payload.error || `Could not queue work (${response.status})`);
       return payload;
@@ -5127,7 +5127,7 @@ function browserPluginHost(pluginId) {
       return render();
     },
     requestJson: async (path, params = {}) => {
-      const response = await fetch(
+      const response = await YTLibraryClient.request(
         browserPluginRequestUrl(pluginId, path, params),
         { cache: 'no-store' },
       );
@@ -5141,7 +5141,7 @@ function browserPluginHost(pluginId) {
       if (!body || typeof body !== 'object' || Array.isArray(body)) {
         throw new TypeError('Plugin JSON body must be an object');
       }
-      const response = await fetch(
+      const response = await YTLibraryClient.request(
         browserPluginRequestUrl(pluginId, path, params),
         {
           method: 'POST',
@@ -5489,7 +5489,7 @@ async function fetchOmniSearch(query, page = currentPage) {
     const pluginPayload = await fetchBrowserPluginSearches(query, limit, offset);
     requestParams.set('limit', String(Math.max(1, pluginPayload.remaining)));
     requestParams.set('offset', String(pluginPayload.coreOffset));
-    const response = await fetch(`/api/search?${requestParams}`, { cache: 'no-store' });
+    const response = await YTLibraryClient.request(`/api/search?${requestParams}`, { cache: 'no-store' });
     if (!response.ok) {
       const detail = await response.json().catch(() => ({}));
       throw new Error(detail.message || detail.error || `Search failed: ${response.status}`);
@@ -6206,7 +6206,7 @@ function channelDetailCardFor(channel) {
   const media = document.createElement(channel.thumbnail_path ? 'img' : 'div');
   media.className = 'channel-avatar-large';
   if (channel.thumbnail_path) {
-    media.src = `/${channel.thumbnail_path}`;
+    media.src = YTLibraryClient.image(channel.thumbnail_path);
     media.alt = '';
   }
   return CollectionCard.create({
@@ -6426,7 +6426,7 @@ document.addEventListener('input', event => {
     annotationTagSuggestionTimer = null;
     const query = input.value.split(',').at(-1)?.trim() || '';
     try {
-      const response = await fetch(`/api/tags?q=${encodeURIComponent(query)}&limit=20`, {
+      const response = await YTLibraryClient.request(`/api/tags?q=${encodeURIComponent(query)}&limit=20`, {
         cache: 'no-store',
       });
       if (!response.ok || !input.isConnected) return;
@@ -6461,7 +6461,7 @@ document.addEventListener('submit', async event => {
   status.classList.remove('error');
   status.textContent = 'Saving';
   try {
-    const response = await fetch(
+    const response = await YTLibraryClient.request(
       `/api/annotations/${encodeURIComponent(editor.dataset.annotationEditor || '')}/${encodeURIComponent(editor.dataset.annotationEntityId || '')}`,
       {
         method: 'PUT',
@@ -7378,7 +7378,7 @@ function playlistPersonAvatarHtml(person) {
   const href = playlistPersonHref(person);
   const name = cleanPlaylistOwnerName(person.title || '');
   const image = person.thumbnail_path
-    ? `<img class="channel-avatar" src="/${escapeHtml(person.thumbnail_path)}" alt="${escapeHtml(name)}">`
+    ? `<img class="channel-avatar" src="${escapeHtml(YTLibraryClient.image(person.thumbnail_path))}" alt="${escapeHtml(name)}">`
     : '<span class="channel-avatar playlist-creator-avatar-placeholder"></span>';
   return href
     ? `<a class="playlist-creator-avatar" href="${escapeHtml(href)}"${playlistPersonLinkAttributes(href)}>${image}</a>`
@@ -8219,7 +8219,7 @@ function applyCardLayoutPreference(context, layout) {
 function persistCardLayoutPreference(context, layout) {
   const save = async () => {
     const params = new URLSearchParams({ context, value: layout });
-    const response = await fetch(`/api/settings/layout?${params.toString()}`, { method: 'POST' });
+    const response = await YTLibraryClient.request(`/api/settings/layout?${params.toString()}`, { method: 'POST' });
     const result = await response.json().catch(() => ({}));
     if (!response.ok || !result.ok) {
       throw new Error(result.error || `Layout save failed (${response.status})`);
@@ -8233,7 +8233,7 @@ function persistCardLayoutPreference(context, layout) {
 function persistSortPreference(context, value) {
   const save = async () => {
     const params = new URLSearchParams({ context, value });
-    const response = await fetch(`/api/settings/sort?${params.toString()}`, { method: 'POST' });
+    const response = await YTLibraryClient.request(`/api/settings/sort?${params.toString()}`, { method: 'POST' });
     const result = await response.json().catch(() => ({}));
     if (!response.ok || !result.ok) {
       throw new Error(result.error || `Sort preference save failed (${response.status})`);
@@ -8263,7 +8263,7 @@ function saveSortPreference(context, value, previousPreference, onFailure) {
 function persistPageSizePreference(value) {
   const save = async () => {
     const params = new URLSearchParams({ value });
-    const response = await fetch(`/api/settings/page-size?${params.toString()}`, { method: 'POST' });
+    const response = await YTLibraryClient.request(`/api/settings/page-size?${params.toString()}`, { method: 'POST' });
     const result = await response.json().catch(() => ({}));
     if (!response.ok || !result.ok) {
       throw new Error(result.error || `Page size save failed (${response.status})`);
@@ -8277,7 +8277,7 @@ function persistPageSizePreference(value) {
 function persistPartialCompletionMinimum(value) {
   const save = async () => {
     const params = new URLSearchParams({ value });
-    const response = await fetch(
+    const response = await YTLibraryClient.request(
       `/api/settings/partial-completion-minimum?${params.toString()}`,
       { method: 'POST' },
     );
@@ -8299,7 +8299,7 @@ function persistFilterPreference(preferenceKey, enabled) {
       key: preferenceKey,
       enabled: enabled ? '1' : '0',
     });
-    const response = await fetch(
+    const response = await YTLibraryClient.request(
       `/api/settings/filter-preference?${params.toString()}`,
       { method: 'POST' },
     );
@@ -8316,7 +8316,7 @@ function persistFilterPreference(preferenceKey, enabled) {
 function persistSearchFilterTreePreference(expandedNodes) {
   const save = async () => {
     const params = new URLSearchParams({ expanded: expandedNodes.join(',') });
-    const response = await fetch(
+    const response = await YTLibraryClient.request(
       `/api/settings/search-filter-tree?${params.toString()}`,
       { method: 'POST' },
     );
@@ -8346,7 +8346,7 @@ function persistNavigationGroupTreePreference(collapsedNodes) {
   const save = async () => {
     const params = new URLSearchParams();
     for (const nodeId of collapsedNodes) params.append('collapsed', nodeId);
-    const response = await fetch(
+    const response = await YTLibraryClient.request(
       `/api/settings/navigation-group-tree?${params.toString()}`,
       { method: 'POST' },
     );

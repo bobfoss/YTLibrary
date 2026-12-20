@@ -11,7 +11,7 @@ from typing import Any
 from ..config import config_path
 
 
-QUEUE_ID_HEADER = "X-YT-Library-Id"
+LIBRARY_ID_HEADER = "X-YT-Library-Id"
 BOUND_QUEUE_START = "/api/admin/queue/start-bound"
 
 
@@ -37,7 +37,7 @@ class LibraryPaths:
             **{field.name: config_path(config, field.name) for field in fields(cls) if field.name != "config_file"},
         )
 
-    def queue_identity(self) -> str:
+    def routing_id(self) -> str:
         """Opaque routing check, not an account identifier or authorization token."""
         locations = (os.path.normcase(path.resolve()) for path in (self.config_file, self.database))
         return hashlib.sha256("\0".join(locations).encode("utf-8")).hexdigest()

@@ -5,6 +5,7 @@ const { Script } = require('node:vm');
 const { createInstrumenter } = require('istanbul-lib-instrument');
 
 const scopes = {
+  '/library-client.js': [],
   '/browser-state.js': [],
   '/admin-plugin-packages.js': ['render', 'change', 'syncToggles'],
   '/admin.js': [

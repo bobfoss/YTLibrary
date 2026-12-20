@@ -46,7 +46,7 @@ test('page failures are contained in the shell',async()=>{
 
 test('page preferences use query POSTs and serialize rapid saves',async()=>{
   const {context}=setup();const requests=[];let host;
-  context.fetch=(url,options)=>new Promise(resolve=>requests.push({url,options,resolve}));
+  context.YTLibraryClient={request:(url,options)=>new Promise(resolve=>requests.push({url,options,resolve}))};
   await context.renderBrowserPage({id:'example',page:{mount:(_root,value)=>{host=value;return {update(){}};}}},1);
   const first=host.savePreferences({period:'week'});
   const second=host.savePreferences({period:'month'});

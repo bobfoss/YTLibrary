@@ -8,7 +8,7 @@
       media = document.createElement('img');
       media.loading = 'lazy';
       media.alt = '';
-      media.src = `/${options.thumbnailPath}`;
+      media.src = YTLibraryClient.image(options.thumbnailPath);
     } else {
       media = document.createElement('div');
       media.setAttribute('aria-hidden', 'true');

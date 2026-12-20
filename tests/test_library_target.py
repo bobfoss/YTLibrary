@@ -20,7 +20,7 @@ from tests.library_fixture import create_library
 from tests.test_cookie_files import netscape_cookie
 from tests.test_library_routes import OfflineService
 from yt_library import cli, config as settings, core, plugin_installation, server, workers
-from yt_library.application.paths import BOUND_QUEUE_START, QUEUE_ID_HEADER, LibraryPaths
+from yt_library.application.paths import BOUND_QUEUE_START, LIBRARY_ID_HEADER, LibraryPaths
 from yt_library.config import config_path, load_config, save_config
 
 
@@ -87,7 +87,7 @@ class ServiceEntryTests(unittest.TestCase):
         self.assertIs(self.scheduler.start.call_args.args[0], paths)
         self.assertEqual((paths.database, paths.youtube_cookies, paths.video_thumbnail_dir,
                           paths.takeout_dir), (db, cookie, thumbs, takeout))
-        self.assertEqual(options["library_id"], paths.queue_identity())
+        self.assertEqual(options["library_id"], paths.routing_id())
         self.assertIs(runtime.config_store.config, self.scheduler.start.call_args.args[1])
         self.assertFalse(self.installer.running_config_matches_controller)
         self.assertEqual(load_config(self.config_file)["database"], "yt_library.sqlite3")
@@ -216,19 +216,19 @@ class QueueTargetTests(unittest.TestCase):
         paths = self.amber.paths
         with self.amber.request("/api/admin/service/status") as response:
             status = json.load(response)["service"]
-        self.assertEqual(status["libraryId"], paths.queue_identity())
+        self.assertEqual(status["libraryId"], paths.routing_id())
         self.assertNotIn(self.root.name, repr(status))
         self.assertNotIn(paths.youtube_cookies.name, repr(status))
         with self.amber.request(BOUND_QUEUE_START, method="POST") as response:
             self.assertEqual(response.status, 409)
-        headers = {QUEUE_ID_HEADER: status["libraryId"]}
+        headers = {LIBRARY_ID_HEADER: status["libraryId"]}
         with patch.object(server.LibraryHandler, "service_status", return_value={**status, "status": "restarting"}):
             with self.amber.request(BOUND_QUEUE_START, method="POST", **headers) as response:
                 self.assertEqual(response.status, 409)
         self.start.assert_not_called()
         with self.amber.request(BOUND_QUEUE_START + "?resume_holds=1", method="POST", **headers) as response:
             self.assertEqual(response.status, 200)
-            self.assertEqual(json.load(response)["service"]["libraryId"], paths.queue_identity())
+            self.assertEqual(json.load(response)["service"]["libraryId"], paths.routing_id())
         self.start.assert_called_once()
         self.assertNotIn("resume_holds", self.start.call_args.kwargs)
 
@@ -285,25 +285,25 @@ class QueueTargetTests(unittest.TestCase):
 
     def test_identity_tracks_config_and_database_not_preferences_or_credentials(self) -> None:
         paths = self.amber.paths
-        identifier = paths.queue_identity()
-        self.assertNotEqual(replace(paths, database=self.cobalt.database).queue_identity(), identifier)
-        self.assertNotEqual(replace(paths, config_file=self.cobalt.paths.config_file).queue_identity(), identifier)
+        identifier = paths.routing_id()
+        self.assertNotEqual(replace(paths, database=self.cobalt.database).routing_id(), identifier)
+        self.assertNotEqual(replace(paths, config_file=self.cobalt.paths.config_file).routing_id(), identifier)
         alias = paths.database.parent / "takeout" / ".." / paths.database.name
-        self.assertEqual(replace(paths, database=alias).queue_identity(), identifier)
+        self.assertEqual(replace(paths, database=alias).routing_id(), identifier)
         with self.assertRaises(FrozenInstanceError):
             paths.database = self.cobalt.database
         self.amber.store.update(lambda settings: settings.update(page_size=50))
         reloaded = load_config(paths.config_file)
         self.assertEqual(reloaded["page_size"], 50)
         self.assertEqual(LibraryPaths.from_config(reloaded), paths)
-        self.assertEqual(LibraryPaths.from_config(reloaded).queue_identity(), identifier)
+        self.assertEqual(LibraryPaths.from_config(reloaded).routing_id(), identifier)
         self.assertNotIn(identifier, json.dumps(reloaded))
 
     def test_admin_rotates_the_bound_cookie_without_moving_or_persisting_the_override(self) -> None:
         default = self.amber.paths.youtube_cookies
         override = self.root / "session.txt"
         self.amber.paths = replace(self.amber.paths, youtube_cookies=override)
-        before = self.amber.paths.queue_identity()
+        before = self.amber.paths.routing_id()
         for value in (b"one", b"replacement"):
             content = netscape_cookie("youtube.com").replace(b"secret-value", value)
             with self.amber.request("/api/admin/cookies/youtube", method="POST", body=content,
@@ -314,7 +314,7 @@ class QueueTargetTests(unittest.TestCase):
             self.assertFalse(default.exists())
             with self.amber.request("/api/admin/cookies/status") as response:
                 self.assertTrue(json.load(response)["cookies"]["youtube"]["valid"])
-            self.assertEqual(self.amber.paths.queue_identity(), before)
+            self.assertEqual(self.amber.paths.routing_id(), before)
         reloaded = load_config(self.amber.paths.config_file)
         self.assertEqual(config_path(reloaded, "youtube_cookies"), default)
 

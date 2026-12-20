@@ -68,6 +68,8 @@ PROTECTED = {
     "yt_library/server.py::LibraryHandler.do_PUT", "yt_library/server.py::LibraryHandler.do_DELETE",
     "yt_library/server.py::LibraryHandler._handle_package_post", "yt_library/server.py::LibraryHandler.translate_path",
     "yt_library/server.py::LibraryHandler._handle_admin_get",
+    "yt_library/server.py::LibraryHandler.parse_request", "yt_library/server.py::LibraryHandler._send_bytes",
+    "yt_library/server.py::LibraryHandler.send_json",
     "scripts/windows_service_host.py", "scripts/service_runtime.py",
     "yt_library/application/check_storage.py",
     "yt_library/sources/takeout.py", "yt_library/core.py::import_takeout_playlists",
