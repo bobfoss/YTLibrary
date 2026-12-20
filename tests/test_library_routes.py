@@ -14,17 +14,18 @@ from unittest.mock import ANY, Mock, patch
 from tests.library_fixture import CHANNEL, CLIP, PLAYLIST, VIDEO, create_library
 from yt_library import annotations, core, server, workers
 from yt_library.application.paths import LibraryPaths
-from yt_library.config import ConfigStore, load_config
+from yt_library.config import load_config
 from yt_library.plugins import PluginManager
 
 
-class OfflineService:
+class OfflineService(server.LibraryRuntime):
     def __init__(self, config_file: Path) -> None:
         self.config = load_config(config_file)
-        self.store = ConfigStore(self.config)
-        self.paths = LibraryPaths.from_config(self.config)
-        self.database = self.paths.database
+        paths = LibraryPaths.from_config(self.config)
+        self.database = paths.database
         self.plugins = PluginManager(self.config, db_path=self.database, entry_points=[])
+        super().__init__(paths, self.config, self.plugins)
+        self.store = self.config_store
 
     def request(self, path: str, *, method: str = "GET", body: bytes = b"", **headers: str) -> HTTPResponse:
         fields = {
@@ -39,8 +40,7 @@ class OfflineService:
         with patch.object(server.LibraryHandler, "log_message"):
             server.LibraryHandler(
                 request, ("127.0.0.1", 12000), Mock(), directory=str(self.database.parent),
-                paths=self.paths, library_id=self.paths.queue_identity(),
-                config_data=self.config, config_store=self.store, plugin_manager=self.plugins,
+                runtime=self, library_id=self.paths.queue_identity(),
                 service_started_at="2026-07-02T12:00:00Z", restart_pending=lambda: False,
                 request_restart=Mock(side_effect=AssertionError("Unexpected restart")),
             )
@@ -167,7 +167,7 @@ class LibraryRouteTests(unittest.TestCase):
     def test_manual_and_scheduled_updates_commit_before_dispatch_and_preserve_hook_origin(self) -> None:
         for service, manual in ((self.amber, True), (self.cobalt, False)):
             with self.subTest(manual=manual):
-                scheduler = server.UpdateScheduler()
+                scheduler = service.scheduler
                 origin = "manual" if manual else "scheduled"
                 cfg = service.config
                 cfg["update_frequency"] = "hourly"
@@ -179,8 +179,7 @@ class LibraryRouteTests(unittest.TestCase):
                     return {"started": True}
 
                 with (
-                    patch.object(server, "UPDATE_SCHEDULER", scheduler),
-                    patch.object(server.WORKER_QUEUE_DISPATCHER, "start", side_effect=observe_dispatch),
+                    patch.object(service.dispatcher, "start", side_effect=observe_dispatch),
                     patch.object(service.plugins, "enqueue_hook", return_value=[]) as hook,
                 ):
                     if manual:
@@ -205,10 +204,8 @@ class LibraryRouteTests(unittest.TestCase):
     def run_due_update(self) -> None:
         cfg = self.amber.config
         cfg["update_frequency"] = "hourly"
-        scheduler = server.UpdateScheduler()
-        self.enterContext(patch.object(server, "UPDATE_SCHEDULER", scheduler))
-        dispatcher = workers.WorkerQueueDispatcher()
-        self.enterContext(patch.object(server, "WORKER_QUEUE_DISPATCHER", dispatcher))
+        scheduler = self.amber.scheduler
+        dispatcher = self.amber.dispatcher
         self.launch = self.enterContext(patch.object(dispatcher, "_start_background", return_value={"started": True}))
         with patch.object(server.threading, "Thread"):
             scheduler.start(self.amber.paths, cfg, self.amber.plugins)
@@ -240,7 +237,7 @@ class LibraryRouteTests(unittest.TestCase):
             hold = core.external_service_block(conn, "youtube")
         self.run_due_update()
         schedule = self.assert_scheduled_block("youtube", hold["message"])
-        server.UPDATE_SCHEDULER.clear_resolved_start_error()
+        self.amber.scheduler.clear_resolved_start_error()
         self.assertEqual(self.admin_status()["settings"]["updateSchedule"], schedule)
         for path in ("queue/start", "proxy/retry"):
             result = self.api(self.amber, "/api/admin/" + path, method="POST")
@@ -299,13 +296,13 @@ class LibraryRouteTests(unittest.TestCase):
         args = (self.cobalt.paths, cfg)
         with (
             patch.object(server, "archivarix_auto_retry_due", return_value=True),
-            patch.object(server, "WORKER_QUEUE_DISPATCHER") as dispatcher,
+            patch.object(self.cobalt, "dispatcher") as dispatcher,
         ):
-            automatic = server.retry_archivarix_queue(*args, automatic=True)
+            automatic = server.retry_archivarix_queue(*args, queue_dispatcher=dispatcher, automatic=True)
             self.assertFalse(automatic["retried"])
             dispatcher.allow_archivarix_retry.assert_not_called()
             dispatcher.start.assert_not_called()
-            manual = server.retry_archivarix_queue(*args, automatic=False)
+            manual = server.retry_archivarix_queue(*args, queue_dispatcher=dispatcher, automatic=False)
             self.assertTrue(manual["retried"])
             self.assertFalse(manual["cleared"])
             dispatcher.allow_archivarix_retry.assert_called_once_with()
@@ -319,11 +316,12 @@ class LibraryRouteTests(unittest.TestCase):
                     conn.execute("UPDATE external_service_blocks SET blocked_at='2000-01-01T00:00:00Z'")
                 else:
                     conn.execute("UPDATE external_service_blocks SET blocked_at='2099-01-01T00:00:00Z'")
-        with patch.object(server, "WORKER_QUEUE_DISPATCHER") as dispatcher:
+        with patch.object(self.amber, "dispatcher") as dispatcher:
             for service in (self.cobalt, self.amber, self.amber):
                 cfg = service.config
                 result = server.retry_archivarix_queue(
-                    service.paths, cfg, plugin_manager=service.plugins, automatic=True,
+                    service.paths, cfg, queue_dispatcher=service.dispatcher,
+                    plugin_manager=service.plugins, automatic=True,
                 )
                 self.assertEqual(result["retried"], result["cleared"])
             dispatcher.allow_archivarix_retry.assert_called_once_with()

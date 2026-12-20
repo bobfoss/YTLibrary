@@ -532,12 +532,12 @@ class WorkerQueueTests(unittest.TestCase):
                 with (
                     patch("yt_library.workers.PluginTaskWorker", FakePluginWorker),
                     patch("yt_library.workers.run_optional_account_sync", side_effect=lambda *_args: consume("account")),
-                    patch.object(workers.PLAYLIST_SCAN_WORKER, "start", side_effect=lambda *_args, **_kwargs: consume("playlist")),
-                    patch.object(workers.PLAYLIST_SCAN_WORKER, "is_running", return_value=False),
-                    patch.object(workers.PLAYLIST_SCAN_WORKER, "proxy_block_reason", return_value=""),
-                    patch.object(workers.LIVE_HISTORY_WORKER, "start", side_effect=lambda *_args, **_kwargs: consume("history")),
-                    patch.object(workers.LIVE_HISTORY_WORKER, "is_running", return_value=False),
-                    patch.object(workers.LIVE_HISTORY_WORKER, "proxy_block_reason", return_value=""),
+                    patch.object(dispatcher.playlist_worker, "start", side_effect=lambda *_args, **_kwargs: consume("playlist")),
+                    patch.object(dispatcher.playlist_worker, "is_running", return_value=False),
+                    patch.object(dispatcher.playlist_worker, "proxy_block_reason", return_value=""),
+                    patch.object(dispatcher.history_worker, "start", side_effect=lambda *_args, **_kwargs: consume("history")),
+                    patch.object(dispatcher.history_worker, "is_running", return_value=False),
+                    patch.object(dispatcher.history_worker, "proxy_block_reason", return_value=""),
                 ):
                     dispatcher._run(
                         db_path, root / "cookies.txt", root / "thumbs", "UTC",
@@ -718,12 +718,12 @@ class WorkerQueueTests(unittest.TestCase):
                 patch.object(MetadataWorker, "is_alive", return_value=False),
                 patch.object(MetadataWorker, "blocked_reason", return_value=""),
                 patch.object(
-                    workers.PLAYLIST_SCAN_WORKER,
+                    dispatcher.playlist_worker,
                     "start",
                     side_effect=playlist_start,
                 ),
                 patch.object(
-                    workers.PLAYLIST_SCAN_WORKER,
+                    dispatcher.playlist_worker,
                     "is_running",
                     return_value=False,
                 ),

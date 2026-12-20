@@ -1236,7 +1236,7 @@ class PluginManagerTests(unittest.TestCase):
                 plugin = RetryPlugin()
                 manager = PluginManager({"plugins": {"subtitles": {"enabled": True}}},
                                         db_path=db_path, entry_points=[FakeEntryPoint(lambda: plugin)])
-                with patch.object(server.WORKER_QUEUE_DISPATCHER, "start") as start:
+                with patch.object(server.WorkerQueueDispatcher, "start") as start:
                     first = server.enqueue_recent_broadcast_retries(db_path, manager)
                     row = dict(core.worker_queue_rows(conn)[0])
                     second = server.enqueue_recent_broadcast_retries(db_path, manager)

@@ -143,12 +143,13 @@ class LibraryIsolationTests(unittest.TestCase):
             self.assertEqual(len(snapshot["rows"]), count)
 
     def test_failed_update_plan_rolls_back_before_dispatch(self) -> None:
+        dispatcher = workers.WorkerQueueDispatcher()
         with (
             patch.object(server, "log_worker_queue_event", side_effect=RuntimeError("synthetic failure")),
-            patch.object(server.WORKER_QUEUE_DISPATCHER, "start") as start,
+            patch.object(dispatcher, "start") as start,
             self.assertRaisesRegex(RuntimeError, "synthetic failure"),
         ):
-            server.enqueue_library_update(LibraryPaths.from_config(self.amber), self.amber)
+            server.enqueue_library_update(LibraryPaths.from_config(self.amber), self.amber, queue_dispatcher=dispatcher)
         start.assert_not_called()
         with closing(connect(self.first)) as conn:
             self.assertEqual(core.worker_queue_count(conn), 0)
@@ -221,9 +222,7 @@ class DispatcherLifecycleTests(unittest.TestCase):
         self.assertEqual((stats["youtube_in_flight"], stats["archivarix_in_flight"], stats["plugin_in_flight"]),
                          (3, 2, 2))
         self.assertEqual(stats["eta_seconds"], 15)
-        with patch.multiple(workers, METADATA_WORKER=Mock(), PLAYLIST_SCAN_WORKER=Mock(),
-                            LIVE_HISTORY_WORKER=Mock(), PLACEHOLDER_RECOVERY_WORKER=Mock()):
-            self.assertTrue(dispatcher.stop()["stopping"])
+        self.assertTrue(dispatcher.stop()["stopping"])
         for job in jobs:
             job.stop.assert_called_once_with()
         other._metadata_workers[1][0].stop.assert_not_called()

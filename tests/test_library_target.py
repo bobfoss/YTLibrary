@@ -26,7 +26,7 @@ class ServiceEntryTests(unittest.TestCase):
         self.enterContext(patch.object(cli, "configure_request_pacing"))
         self.enterContext(patch.object(server, "configure_request_pacing"))
         self.http = self.enterContext(patch.object(server.http.server, "ThreadingHTTPServer"))
-        self.scheduler = self.enterContext(patch.object(server, "UPDATE_SCHEDULER"))
+        self.scheduler = self.enterContext(patch.object(server, "UpdateScheduler")).return_value
         self.plugins = self.enterContext(patch.object(server, "PluginManager"))
         self.installer = self.enterContext(patch.object(server, "Installer"))
         self.replacement = self.enterContext(patch.object(server, "launch_service_replacement"))
@@ -70,12 +70,15 @@ class ServiceEntryTests(unittest.TestCase):
         self.assertEqual(self.plugins.call_args.kwargs["db_path"], db)
         self.assertEqual(self.plugins.call_args.kwargs["youtube_cookie_file"], cookie)
         options = handler.call_args.kwargs
-        paths = options["paths"]
+        runtime = options["runtime"]
+        paths = runtime.paths
+        self.assertIs(runtime.scheduler, self.scheduler)
+        self.assertIs(runtime.plugin_manager, self.plugins.return_value)
         self.assertIs(self.scheduler.start.call_args.args[0], paths)
         self.assertEqual((paths.database, paths.youtube_cookies, paths.video_thumbnail_dir,
                           paths.takeout_dir), (db, cookie, thumbs, takeout))
         self.assertEqual(options["library_id"], paths.queue_identity())
-        self.assertIs(options["config_store"].config, self.scheduler.start.call_args.args[1])
+        self.assertIs(runtime.config_store.config, self.scheduler.start.call_args.args[1])
         self.assertFalse(self.installer.return_value.running_config_matches_controller)
         self.assertEqual(load_config(self.config_file)["database"], "yt_library.sqlite3")
         self.http.return_value.shutdown.assert_called_once()
@@ -101,7 +104,7 @@ class QueueTargetTests(unittest.TestCase):
         self.enterContext(patch.object(cli, "configure_request_pacing"))
         self.enterContext(redirect_stdout(StringIO()))
         self.local = self.enterContext(patch.object(cli, "WorkerQueueDispatcher"))
-        self.start = self.enterContext(patch.object(server.WORKER_QUEUE_DISPATCHER, "start",
+        self.start = self.enterContext(patch.object(self.amber.dispatcher, "start",
                                                    return_value={"started": True}))
         self.http = self.enterContext(patch.object(cli, "HTTPConnection")).return_value
         self.connection = self.enterContext(closing(core.connect(self.amber.database)))

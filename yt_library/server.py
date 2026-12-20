@@ -148,13 +148,7 @@ from .queries import (
 )
 from .templates import load_template
 from .worker_runs import WorkerRunRecorder
-from .workers import (
-    LIVE_HISTORY_WORKER,
-    METADATA_WORKER,
-    PLACEHOLDER_RECOVERY_WORKER,
-    PLAYLIST_SCAN_WORKER,
-    WORKER_QUEUE_DISPATCHER,
-)
+from .workers import WorkerQueueDispatcher
 
 
 INDEX_HTML = load_template("index.html")
@@ -604,10 +598,27 @@ def utc_timestamp(value: datetime) -> str:
     return value.astimezone(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
+def _start_library_queue(
+    queue_dispatcher: WorkerQueueDispatcher,
+    paths: LibraryPaths,
+    config_data: dict[str, Any],
+    plugin_manager: PluginManager | None,
+    *,
+    resume_holds: bool = False,
+) -> dict[str, Any]:
+    args = paths.worker_args(config_data)
+    if plugin_manager is not None:
+        args += (plugin_manager,)
+    if resume_holds:
+        return queue_dispatcher.start(*args, resume_holds=True)
+    return queue_dispatcher.start(*args)
+
+
 def enqueue_library_update(
     paths: LibraryPaths,
     config_data: dict[str, Any],
     *,
+    queue_dispatcher: WorkerQueueDispatcher,
     scheduled: bool = False,
     plugin_manager: PluginManager | None = None,
 ) -> dict[str, Any]:
@@ -639,12 +650,7 @@ def enqueue_library_update(
             )
     finally:
         conn.close()
-    dispatcher_args = paths.worker_args(config_data)
-    dispatcher = (
-        WORKER_QUEUE_DISPATCHER.start(*dispatcher_args, plugin_manager)
-        if plugin_manager is not None
-        else WORKER_QUEUE_DISPATCHER.start(*dispatcher_args)
-    )
+    dispatcher = _start_library_queue(queue_dispatcher, paths, config_data, plugin_manager)
     return {
         "queue": queue_stats,
         "pluginQueue": plugin_queue,
@@ -677,7 +683,8 @@ def enqueue_recent_broadcast_retries(
 
 
 class UpdateScheduler:
-    def __init__(self) -> None:
+    def __init__(self, dispatcher: WorkerQueueDispatcher) -> None:
+        self.dispatcher = dispatcher
         self._lock = threading.Lock()
         self._wake = threading.Event()
         self._stop = threading.Event()
@@ -721,7 +728,7 @@ class UpdateScheduler:
         self._wake.set()
         thread = self._thread
         if thread and thread.is_alive():
-            thread.join(timeout=5)
+            thread.join()
 
     def schedule_changed(self, config_data: dict[str, Any]) -> None:
         with self._lock:
@@ -822,6 +829,7 @@ class UpdateScheduler:
                     retry_archivarix_queue(
                         paths,
                         config_data,
+                        queue_dispatcher=self.dispatcher,
                         plugin_manager=plugin_manager,
                         automatic=True,
                     )
@@ -858,6 +866,7 @@ class UpdateScheduler:
                 result = enqueue_library_update(
                     paths,
                     config_data,
+                    queue_dispatcher=self.dispatcher,
                     scheduled=True,
                     plugin_manager=plugin_manager,
                 )
@@ -881,9 +890,6 @@ class UpdateScheduler:
                 self._last_error = error
                 self._last_error_kind = error_kind
                 self._next_run_at = self._calculate_next_run(config_data)
-
-
-UPDATE_SCHEDULER = UpdateScheduler()
 
 
 def _parse_utc_timestamp(value: str) -> datetime | None:
@@ -913,6 +919,7 @@ def retry_archivarix_queue(
     paths: LibraryPaths,
     config_data: dict[str, Any],
     *,
+    queue_dispatcher: WorkerQueueDispatcher,
     plugin_manager: PluginManager | None = None,
     automatic: bool = False,
 ) -> dict[str, Any]:
@@ -934,14 +941,28 @@ def retry_archivarix_queue(
     finally:
         conn.close()
 
-    WORKER_QUEUE_DISPATCHER.allow_archivarix_retry()
-    dispatcher_args = paths.worker_args(config_data)
-    dispatcher = (
-        WORKER_QUEUE_DISPATCHER.start(*dispatcher_args, plugin_manager)
-        if plugin_manager is not None
-        else WORKER_QUEUE_DISPATCHER.start(*dispatcher_args)
-    )
+    queue_dispatcher.allow_archivarix_retry()
+    dispatcher = _start_library_queue(queue_dispatcher, paths, config_data, plugin_manager)
     return {"retried": True, "cleared": cleared, "dispatcher": dispatcher}
+
+
+class LibraryRuntime:
+    """The lifetime of one served library. Process-wide pacing stays outside it."""
+
+    def __init__(self, paths: LibraryPaths, config_data: dict[str, Any], plugin_manager: PluginManager) -> None:
+        self.paths = paths
+        self.config_store = ConfigStore(config_data)
+        self.plugin_manager = plugin_manager
+        self.dispatcher = WorkerQueueDispatcher()
+        self.scheduler = UpdateScheduler(self.dispatcher)
+
+    def start(self) -> None:
+        self.scheduler.start(self.paths, self.config_store.config, self.plugin_manager)
+
+    def shutdown(self) -> None:
+        self.scheduler.stop()
+        self.dispatcher.shutdown()
+        self.plugin_manager.shutdown()
 
 
 class LibraryHandler(http.server.SimpleHTTPRequestHandler):
@@ -950,25 +971,24 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
     def __init__(
         self,
         *args,
-        paths: LibraryPaths,
+        runtime: LibraryRuntime,
         library_id: str,
-        config_data: dict[str, Any],
-        plugin_manager: PluginManager,
         service_started_at: str,
         restart_pending: Callable[[], bool],
         request_restart: Callable[[], bool],
-        config_store: ConfigStore | None = None,
         plugin_installer: Installer | None = None,
         directory: str | None = None,
         **kwargs,
     ):
-        self.paths = paths
+        self.paths = runtime.paths
         self.library_id = library_id
-        self.db_path = paths.database
-        self.takeout_dir = paths.takeout_dir
-        self.config_data = config_data
-        self.config_store = config_store or ConfigStore(config_data)
-        self.plugin_manager = plugin_manager
+        self.db_path = self.paths.database
+        self.takeout_dir = self.paths.takeout_dir
+        self.config_store = runtime.config_store
+        self.config_data = self.config_store.config
+        self.plugin_manager = runtime.plugin_manager
+        self.dispatcher = runtime.dispatcher
+        self.scheduler = runtime.scheduler
         self.plugin_installer = plugin_installer
         self.service_started_at = service_started_at
         self.restart_pending = restart_pending
@@ -988,7 +1008,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
     def _apply_timezone_change(self, previous: str, current: str) -> None:
         if previous == current:
             return
-        UPDATE_SCHEDULER.schedule_changed(self.config_data)
+        self.scheduler.schedule_changed(self.config_data)
         conn = connect(self.db_path)
         try:
             with conn:
@@ -1020,16 +1040,12 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             conn.close()
 
     def _start_worker_queue(self, *, resume_holds: bool = False) -> dict[str, Any]:
-        args = self.paths.worker_args(self.config_data)
-        plugin_manager = getattr(self, "plugin_manager", None)
-        if plugin_manager is not None:
-            args += (plugin_manager,)
-        dispatcher = (
-            WORKER_QUEUE_DISPATCHER.start(*args, resume_holds=True)
-            if resume_holds else WORKER_QUEUE_DISPATCHER.start(*args)
+        dispatcher = _start_library_queue(
+            self.dispatcher, self.paths, self.config_data, getattr(self, "plugin_manager", None),
+            resume_holds=resume_holds,
         )
         if not dispatcher.get("blocked"):
-            UPDATE_SCHEDULER.clear_resolved_start_error(resume_holds=resume_holds)
+            self.scheduler.clear_resolved_start_error(resume_holds=resume_holds)
         return dispatcher
 
     def _enqueue_and_start(
@@ -1226,7 +1242,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             self.send_json({"service": self.service_status()})
             return
         if parsed.path == "/api/admin/runtime/status":
-            data = admin_runtime_status(self.db_path, WORKER_QUEUE_DISPATCHER)
+            data = admin_runtime_status(self.db_path, self.dispatcher)
             data["service"] = self.service_status()
             data["youtubeOAuthStatus"] = self.youtube_oauth_status()
             self.send_json(data)
@@ -1240,10 +1256,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
                 worker_queue_limit = 500
             data = admin_status(
                 self.db_path,
-                METADATA_WORKER,
-                PLAYLIST_SCAN_WORKER,
-                LIVE_HISTORY_WORKER,
-                WORKER_QUEUE_DISPATCHER,
+                self.dispatcher,
                 include_logs,
                 worker_queue_limit,
             )
@@ -2455,7 +2468,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
                     config["update_hour_minute"] = int(hour_minute)
 
             self._update_config(update_schedule)
-            UPDATE_SCHEDULER.schedule_changed(self.config_data)
+            self.scheduler.schedule_changed(self.config_data)
             self.send_json({"ok": True, "settings": self.admin_settings()})
             return
         if parsed.path == "/api/admin/advanced":
@@ -2479,7 +2492,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             self._update_config(
                 lambda config: config.__setitem__("archivarix_auto_retry", retry_enabled)
             )
-            UPDATE_SCHEDULER.schedule_changed(self.config_data)
+            self.scheduler.schedule_changed(self.config_data)
             self.send_json({"ok": True, "settings": self.admin_settings()})
             return
         if parsed.path == "/api/admin/settings":
@@ -2626,7 +2639,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
                 config["archivarix_max_in_flight"] = archivarix_max_in_flight
 
             self._update_config(update_dispatch_settings)
-            WORKER_QUEUE_DISPATCHER.update_dispatch_settings(
+            self.dispatcher.update_dispatch_settings(
                 dispatch_mode,
                 job_dispatch_delay,
                 youtube_max_in_flight,
@@ -2681,16 +2694,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
                     }
                 )
                 return
-            if any(
-                worker.is_alive()
-                for worker in (
-                    WORKER_QUEUE_DISPATCHER,
-                    METADATA_WORKER,
-                    PLAYLIST_SCAN_WORKER,
-                    LIVE_HISTORY_WORKER,
-                    PLACEHOLDER_RECOVERY_WORKER,
-                )
-            ):
+            if self.dispatcher.is_alive():
                 self.send_json(
                     {"error": "Stop active workers before changing plugin state"},
                     status=409,
@@ -2766,10 +2770,11 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             result = enqueue_library_update(
                 self.paths,
                 self.config_data,
+                queue_dispatcher=self.dispatcher,
                 plugin_manager=getattr(self, "plugin_manager", None),
             )
             queued_at = utc_now()
-            UPDATE_SCHEDULER.record_update_result(
+            self.scheduler.record_update_result(
                 result.get("queue") or {},
                 scheduled=False,
                 queued_at=queued_at,
@@ -2837,12 +2842,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
                 conn.close()
             return
         if parsed.path == "/api/admin/queue/rebuild":
-            if (
-                WORKER_QUEUE_DISPATCHER.is_running()
-                or METADATA_WORKER.is_running()
-                or PLAYLIST_SCAN_WORKER.is_running()
-                or LIVE_HISTORY_WORKER.is_running()
-            ):
+            if self.dispatcher.is_alive():
                 self.send_json({"error": "Stop active workers before rebuilding the queue"}, status=409)
                 return
             conn = connect(self.db_path)
@@ -2875,12 +2875,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
                 conn.close()
             return
         if parsed.path == "/api/admin/queue/clear":
-            if (
-                WORKER_QUEUE_DISPATCHER.is_running()
-                or METADATA_WORKER.is_running()
-                or PLAYLIST_SCAN_WORKER.is_running()
-                or LIVE_HISTORY_WORKER.is_running()
-            ):
+            if self.dispatcher.is_alive():
                 self.send_json({"error": "Stop active workers before clearing the queue"}, status=409)
                 return
             conn = connect(self.db_path)
@@ -2935,6 +2930,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             result = retry_archivarix_queue(
                 self.paths,
                 self.config_data,
+                queue_dispatcher=self.dispatcher,
                 plugin_manager=self.plugin_manager,
             )
             self.send_json({"ok": True, **result})
@@ -2967,12 +2963,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             )
             return
         if parsed.path == "/api/admin/queue/stop":
-            result = {
-                "dispatcher": WORKER_QUEUE_DISPATCHER.stop(),
-                "metadata": METADATA_WORKER.stop(),
-                "playlists": PLAYLIST_SCAN_WORKER.stop(),
-                "history": LIVE_HISTORY_WORKER.stop(),
-            }
+            result = self.dispatcher.request_stop()
             self.send_json({"ok": True, **result})
             return
         if parsed.path == "/api/admin/playlists/start":
@@ -3272,7 +3263,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             "updateFrequency": configured_update_frequency(self.config_data),
             "updateHourMinute": configured_update_hour_minute(self.config_data),
             "updateTime": configured_update_time(self.config_data),
-            "updateSchedule": UPDATE_SCHEDULER.status(self.config_data),
+            "updateSchedule": self.scheduler.status(self.config_data),
             "archivarixAutoRetry": configured_archivarix_auto_retry(self.config_data),
             "youtubeDataApiEnabled": configured_youtube_data_api_enabled(self.config_data),
             "adminAdvanced": configured_admin_advanced(self.config_data),
@@ -3462,13 +3453,7 @@ def serve(args: argparse.Namespace) -> None:
         raise SystemExit(f"Database schema migration failed: {exc}") from exc
     finally:
         conn.close()
-    reconcile_worker_runs(
-        db_path,
-        METADATA_WORKER,
-        PLAYLIST_SCAN_WORKER,
-        LIVE_HISTORY_WORKER,
-        PLACEHOLDER_RECOVERY_WORKER,
-    )
+    reconcile_worker_runs(db_path)
     plugin_manager = PluginManager(
         args.config_data,
         db_path=db_path,
@@ -3476,7 +3461,7 @@ def serve(args: argparse.Namespace) -> None:
         my_activity_cookie_file=paths.my_activity_cookies,
         proxy_url=configured_proxy(args.config_data),
     )
-    config_store = ConfigStore(args.config_data)
+    runtime = LibraryRuntime(paths, args.config_data, plugin_manager)
     plugin_installer = Installer()
     plugin_installer.running_config_matches_controller = (
         paths.config_file == ROOT / "yt_library.config.json"
@@ -3507,29 +3492,25 @@ def serve(args: argparse.Namespace) -> None:
     def handler(*handler_args, **handler_kwargs):
         return LibraryHandler(
             *handler_args,
-            paths=paths,
+            runtime=runtime,
             library_id=library_id,
-            config_data=args.config_data,
-            plugin_manager=plugin_manager,
             service_started_at=service_started_at,
             restart_pending=restart_pending,
             request_restart=request_restart,
-            config_store=config_store,
             plugin_installer=plugin_installer,
             directory=str(ROOT),
             **handler_kwargs,
         )
 
     server = http.server.ThreadingHTTPServer((args.host, args.port), handler)
-    UPDATE_SCHEDULER.start(paths, args.config_data, plugin_manager)
+    runtime.start()
     print(f"Serving http://{args.host}:{args.port}")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         print("\nStopped")
     finally:
-        UPDATE_SCHEDULER.stop()
-        plugin_manager.shutdown()
+        runtime.shutdown()
         server.server_close()
     if restart_requested.is_set():
         print("Restarting service")

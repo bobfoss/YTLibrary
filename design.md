@@ -2115,6 +2115,23 @@ Long-running tasks use in-process workers with persistent queue rows, run
 records and logs. The dispatcher reads the next eligible `worker_queue` row
 by priority before each launch.
 
+`serve` constructs one `LibraryRuntime` per served library, after reconciling
+interrupted runs in that database. Its settings store, plugin host, scheduler
+and dispatcher live together. HTTP actions, scheduled updates and retries
+start that dispatcher with the same bound paths. The offline CLI owns only
+its local dispatcher and joins it on exit; interrupting a CLI observer must
+not stop a running service.
+
+The dispatcher owns its exclusive playlist and History workers and its
+parallel metadata, clip, recovery and plugin jobs. Account sync executes
+inline. Admin reports those workers, not separately constructed stand-ins.
+Stop requests cancellation from a snapshot without waiting for job exit.
+The dispatch loop drains outstanding jobs before clearing its pools; a
+stopping queue is still busy for starts, clear, rebuild and plugin changes.
+Do not hold the worker-state lock across cancellation or joins. Service
+shutdown stops scheduling, closes dispatch to new starts, waits for the
+dispatcher to exit, then shuts down plugins.
+
 `yt_library/worker_runs.py` owns the common persistence transitions for every
 host run family. Workers provide only their validated family-specific fields;
 the recorder applies running and terminal statuses, timestamps, progress
@@ -2145,8 +2162,8 @@ logs, retry policy, and error classification remain owned by each worker.
   the latter is eligible for the optional automatic retry after UTC rollover.
 - History tasks support recent fetch and full verification modes, fetching YouTube history in batches and reconciling after each batch.
 
-Use one dispatcher and the shared request pacer. In `delay` mode a global
-interval spaces job launches. In `throttle` mode a shared randomized gate
+Use one dispatcher per library and a process-wide request pacer. In `delay`
+mode an interval spaces that dispatcher's job launches. In `throttle` mode a shared randomized gate
 paces outbound requests, including yt-dlp, instead. YouTube and Archivarix
 retain independent concurrency caps. Priority changes affect future launches;
 active jobs keep their inputs. Account, History and playlist work wait for

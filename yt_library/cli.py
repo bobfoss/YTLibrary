@@ -245,6 +245,9 @@ def _run_queued_cli_batch(
         if dispatcher is not None:
             dispatcher.stop()
         raise SystemExit("Interrupted; unfinished tasks remain in the worker queue.") from exc
+    finally:
+        if dispatcher is not None:
+            dispatcher.join()
 
 
 def scan_hidden_queued(args: argparse.Namespace) -> dict[str, int]:

@@ -198,6 +198,7 @@ class BatchTests(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "unfinished"):
                 cli._run_queued_cli_batch(self.args, [target])
             dispatcher.stop.assert_called_once_with()
+            dispatcher.join.assert_called_once_with()
             self.assertEqual(set(dispatcher.start.call_args.kwargs["queue_ids"]), {target["queue_id"]})
             self.assertEqual(dispatcher.start.call_args.args[:3], (
                 self.db, config_path(self.cfg, "youtube_cookies"), config_path(self.cfg, "video_thumbnail_dir"),
@@ -291,6 +292,7 @@ class BatchTests(unittest.TestCase):
                         cli._run_queued_cli_batch(self.args, [pending, completed])
                 if runner == "local":
                     local.return_value.stop.assert_called_once_with()
+                    local.return_value.join.assert_called_once_with()
                 else:
                     local.assert_not_called()
                 self.assertIn("[001/002] new failure - Finished", out.getvalue())

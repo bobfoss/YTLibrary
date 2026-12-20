@@ -31,7 +31,7 @@ history precision and progress let tests detect accidental crossover.
 For no-listener HTTP QA see [the route tests](test_library_routes.py).
 They exercise HTTP parsing and serialization, the handler, plugin host with
 no installed providers, SQL and response bodies. They do not test real
-browser rendering, service lifecycle or simultaneous live dispatchers.
+browser rendering or the Windows service lifecycle.
 
 The original review probes now run as regression tests: [playlist retention
 (R1)](test_playlist_retention.py), [CLI completion and interruption
@@ -39,6 +39,14 @@ The original review probes now run as regression tests: [playlist retention
 and [scheduled starts (R4)](test_scheduler_workflows.py). The HTTP tests
 also exercise request rollback and check that Admin reports the right
 cause, counts and retry behavior when a scheduled start is blocked.
+
+[Runtime isolation (R5)](test_runtime_isolation.py) runs two dispatchers
+and their real child threads with identical SQLite keys. Controlled jobs
+hold the work open while Admin stops one library and checks the other.
+[Dispatcher tests](test_dispatch_lifecycle.py) cover live ordering, limits,
+refusals, cancellation, plugin failure and interruption, cleanup and retry.
+Use synchronization events and bounded joins, not assumptions about thread
+speed. No provider or network access is required.
 
 [Target selection (R6)](test_library_target.py) connects the real CLI to
 the in-memory HTTP handler, including listener swaps between discovery,
@@ -65,7 +73,7 @@ move. Paths are repository-relative with forward slashes.
 - **Goal:** at least 95% of executable statements **and** branches across
   production Python, aiming for 100% of reachable behavior. No broad
   architectural rewrite before the safety net is ready.
-- **Current floor:** 77.8% statements and 69.4% branches independently.
+- **Current floor:** 79.0% statements and 70.7% branches independently.
   Raise these as durable gains land. Do not lower them or drop untested files
   for a green result. [The checker](check_coverage.py) inventories root Python,
   the application and Python scripts recursively, including unimported files.

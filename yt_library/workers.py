@@ -14,6 +14,7 @@ import uuid
 from collections import Counter
 from collections.abc import Callable, Collection
 from contextvars import copy_context
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
@@ -779,9 +780,6 @@ class MetadataWorker(_ThreadWorkerLifecycle):
             conn.close()
 
 
-METADATA_WORKER = MetadataWorker()
-
-
 class ClipWorker(_ThreadWorkerLifecycle):
     def start(
         self,
@@ -1030,9 +1028,6 @@ class ClipWorker(_ThreadWorkerLifecycle):
                 )
         finally:
             conn.close()
-
-
-CLIP_WORKER = ClipWorker()
 
 
 class PlaylistScanWorker(_ThreadWorkerLifecycle):
@@ -1883,9 +1878,6 @@ class PlaylistScanWorker(_ThreadWorkerLifecycle):
             conn.close()
 
 
-PLAYLIST_SCAN_WORKER = PlaylistScanWorker()
-
-
 class LiveHistoryWorker(_ThreadWorkerLifecycle):
     def start(
         self,
@@ -2199,9 +2191,6 @@ class LiveHistoryWorker(_ThreadWorkerLifecycle):
                     log_live_history_event(conn, run_id, "debug", debug_message)
         finally:
             conn.close()
-
-
-LIVE_HISTORY_WORKER = LiveHistoryWorker()
 
 
 def placeholder_recovery_options(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
@@ -2629,9 +2618,6 @@ class PlaceholderRecoveryWorker(_ThreadWorkerLifecycle):
             conn.close()
 
 
-PLACEHOLDER_RECOVERY_WORKER = PlaceholderRecoveryWorker()
-
-
 @stop_on_http_429()
 def run_optional_account_sync(
     db_path: Path,
@@ -2797,9 +2783,40 @@ def _blocked_queue_start(
     return {"started": False, "blocked": True, "blocked_by": blocked_by, "message": message}
 
 
+@dataclass(frozen=True)
+class _DispatchWorkers:
+    """References only. Never enter a child worker while holding the dispatcher lock."""
+
+    playlists: PlaylistScanWorker
+    history: LiveHistoryWorker
+    metadata: tuple[MetadataWorker, ...]
+    others: tuple[ClipWorker | PlaceholderRecoveryWorker | PluginTaskWorker, ...]
+
+    def request_stop(self) -> dict[str, Any]:
+        metadata = {"stopping": False, "message": "Worker is not running"}
+        for worker in self.metadata:
+            result = worker.stop()
+            if result.get("stopping"):
+                metadata = result
+        for worker in self.others:
+            worker.stop()
+        return {"metadata": metadata, "playlists": self.playlists.stop(), "history": self.history.stop()}
+
+    def drain(self) -> None:
+        self.request_stop()
+        jobs = (self.playlists, self.history, *self.metadata, *self.others)
+        while any(job.is_alive() for job in jobs):
+            time.sleep(0.05)
+
+
 class WorkerQueueDispatcher(_ThreadWorkerLifecycle):
     def __init__(self) -> None:
         super().__init__()
+        # Serialize launch and stop requests. Workers never need this lock to finish.
+        self._lifecycle_lock = threading.Lock()
+        self._closed = False
+        self.playlist_worker = PlaylistScanWorker()
+        self.history_worker = LiveHistoryWorker()
         self._placeholder_block_reason = ""
         self._started_at = ""
         self._started_monotonic = 0.0
@@ -2939,63 +2956,105 @@ class WorkerQueueDispatcher(_ThreadWorkerLifecycle):
                 archivarix_max_in_flight,
             )
 
-        return self._start_background(
-            self._run,
-            lambda _run_id: (
-                db_path,
-                cookie_file,
-                thumb_dir,
-                effective_display_timezone(config),
-                config_path(config, "archivarix_cookies"),
-                config_path(config, "archivarix_thumbnail_dir"),
-                configured_archivarix_request_timeout(config),
-                configured_archivarix_stream_timeout(config),
-                configured_archivarix_retry_attempts(config),
-                configured_archivarix_retry_backoff(config),
-                proxy_url,
-                dict(config),
-                (
-                    frozenset(int(queue_id) for queue_id in queue_ids)
-                    if queue_ids is not None
-                    else None
+        with self._lifecycle_lock:
+            if self._closed:
+                return _blocked_queue_start("maintenance", "Worker queue is shutting down")
+            return self._start_background(
+                self._run,
+                lambda _run_id: (
+                    db_path,
+                    cookie_file,
+                    thumb_dir,
+                    effective_display_timezone(config),
+                    config_path(config, "archivarix_cookies"),
+                    config_path(config, "archivarix_thumbnail_dir"),
+                    configured_archivarix_request_timeout(config),
+                    configured_archivarix_stream_timeout(config),
+                    configured_archivarix_retry_attempts(config),
+                    configured_archivarix_retry_backoff(config),
+                    proxy_url,
+                    dict(config),
+                    (
+                        frozenset(int(queue_id) for queue_id in queue_ids)
+                        if queue_ids is not None
+                        else None
+                    ),
                 ),
-            ),
-            started_message="Worker queue dispatcher started",
-            already_running_message="Worker queue dispatcher already running",
-            create_run_id=False,
-            before_start=prepare_run,
+                started_message="Worker queue dispatcher started",
+                already_running_message="Worker queue dispatcher already running",
+                create_run_id=False,
+                before_start=prepare_run,
+            )
+
+    def _workers_unlocked(self) -> _DispatchWorkers:
+        return _DispatchWorkers(
+            self.playlist_worker,
+            self.history_worker,
+            tuple(worker for worker, _ in self._metadata_workers.values()),
+            tuple(job[0] for pool in (
+                self._clip_workers, self._placeholder_workers, self._plugin_workers,
+            ) for job in pool.values()),
         )
 
-    def stop(self) -> dict[str, Any]:
+    def worker_status(self) -> dict[str, bool]:
+        with self._lock:
+            jobs = self._workers_unlocked()
+        return {
+            "metadataRunning": any(job.is_running() for job in jobs.metadata),
+            "metadataStopping": any(job.is_stopping() for job in jobs.metadata),
+            "playlistScanRunning": jobs.playlists.is_running(),
+            "playlistScanStopping": jobs.playlists.is_stopping(),
+            "liveHistoryRunning": jobs.history.is_running(),
+            "liveHistoryStopping": jobs.history.is_stopping(),
+        }
+
+    def request_stop(self) -> dict[str, Any]:
+        with self._lifecycle_lock:
+            return self._request_queue_stop()
+
+    def shutdown(self) -> None:
+        with self._lifecycle_lock:
+            self._closed = True
+        self.stop()
+        self.join()
+
+    def _request_queue_stop(self) -> dict[str, Any]:
         with self._lock:
             thread = self._thread
-            if not thread or not thread.is_alive():
-                return {"stopping": False, "running": False, "message": "Worker queue dispatcher is not running"}
-            self._stop.set()
-            metadata_workers = [worker for worker, _run_id in self._metadata_workers.values()]
-            clip_workers = [worker for worker, _run_id in self._clip_workers.values()]
-            placeholder_workers = [worker for worker, _run_id in self._placeholder_workers.values()]
-            plugin_workers = [
-                worker for worker, _service, _plugin_id, _worker_id in self._plugin_workers.values()
-            ]
-            for worker in metadata_workers:
-                worker.stop()
-            for worker in clip_workers:
-                worker.stop()
-            for worker in placeholder_workers:
-                worker.stop()
-            for worker in plugin_workers:
-                worker.stop()
-            METADATA_WORKER.stop()
-            PLAYLIST_SCAN_WORKER.stop()
-            LIVE_HISTORY_WORKER.stop()
-            PLACEHOLDER_RECOVERY_WORKER.stop()
-        running = thread.is_alive()
-        return {
+            active = bool(thread and thread.is_alive())
+            if active:
+                self._stop.set()
+            jobs = self._workers_unlocked()
+        result = jobs.request_stop()
+        running = active and thread.is_alive()
+        result["dispatcher"] = {
             "stopping": running,
             "running": running,
-            "message": "Worker queue dispatcher stop requested",
+            "message": (
+                "Worker queue dispatcher stop requested" if active
+                else "Worker queue dispatcher is not running"
+            ),
         }
+        return result
+
+    def stop(self) -> dict[str, Any]:
+        return self.request_stop()["dispatcher"]
+
+    def join(self, timeout: float | None = None) -> None:
+        with self._lock:
+            thread = self._thread
+        if thread is not None:
+            thread.join(timeout)
+
+    def _drain_workers(self) -> None:
+        with self._lock:
+            jobs = self._workers_unlocked()
+        jobs.drain()
+        with self._lock:
+            self._metadata_workers.clear()
+            self._clip_workers.clear()
+            self._placeholder_workers.clear()
+            self._plugin_workers.clear()
 
     def allow_archivarix_retry(self) -> None:
         self._placeholder_block_reason = ""
@@ -3223,8 +3282,8 @@ class WorkerQueueDispatcher(_ThreadWorkerLifecycle):
                 with self._lock:
                     metadata_workers = dict(self._metadata_workers)
                     clip_workers = dict(self._clip_workers)
-                placeholder_workers = dict(self._placeholder_workers)
-                plugin_workers = dict(self._plugin_workers)
+                    placeholder_workers = dict(self._placeholder_workers)
+                    plugin_workers = dict(self._plugin_workers)
 
                 for queue_id, (worker, run_id) in metadata_workers.items():
                     if worker.is_alive():
@@ -3500,7 +3559,7 @@ class WorkerQueueDispatcher(_ThreadWorkerLifecycle):
                         launched = True
                         launched_at = time.monotonic()
                 elif worker_type == "playlist":
-                    result = PLAYLIST_SCAN_WORKER.start(
+                    result = self.playlist_worker.start(
                         db_path,
                         cookie_file,
                         delay=0.0,
@@ -3515,16 +3574,16 @@ class WorkerQueueDispatcher(_ThreadWorkerLifecycle):
                     launched = bool(result.get("started"))
                     if launched:
                         launched_at = time.monotonic()
-                    if not result.get("started") and not PLAYLIST_SCAN_WORKER.is_running():
+                    if not result.get("started") and not self.playlist_worker.is_running():
                         time.sleep(0.5)
-                    self._wait_for_worker(PLAYLIST_SCAN_WORKER)
-                    if PLAYLIST_SCAN_WORKER.proxy_block_reason():
+                    self._wait_for_worker(self.playlist_worker)
+                    if self.playlist_worker.proxy_block_reason():
                         proxy_blocked = True
                     elif not self._stop.is_set():
                         self._mark_completed()
                 elif worker_type == "history":
                     mode = "verify" if row.get("task_type") == "verify" else "recent"
-                    result = LIVE_HISTORY_WORKER.start(
+                    result = self.history_worker.start(
                         db_path,
                         cookie_file,
                         mode=mode,
@@ -3534,10 +3593,10 @@ class WorkerQueueDispatcher(_ThreadWorkerLifecycle):
                     launched = bool(result.get("started"))
                     if launched:
                         launched_at = time.monotonic()
-                    if not result.get("started") and not LIVE_HISTORY_WORKER.is_running():
+                    if not result.get("started") and not self.history_worker.is_running():
                         time.sleep(0.5)
-                    self._wait_for_worker(LIVE_HISTORY_WORKER)
-                    if LIVE_HISTORY_WORKER.proxy_block_reason():
+                    self._wait_for_worker(self.history_worker)
+                    if self.history_worker.proxy_block_reason():
                         proxy_blocked = True
                     elif not self._stop.is_set():
                         self._mark_completed()
@@ -3606,32 +3665,4 @@ class WorkerQueueDispatcher(_ThreadWorkerLifecycle):
         finally:
             queue_rate_limit_stop.reset(rate_limit_token)
             monitor.close()
-            with self._lock:
-                metadata_workers = [worker for worker, _run_id in self._metadata_workers.values()]
-                clip_workers = [worker for worker, _run_id in self._clip_workers.values()]
-                placeholder_workers = [worker for worker, _run_id in self._placeholder_workers.values()]
-                plugin_workers = [
-                    worker
-                    for worker, _service, _plugin_id, _worker_id in self._plugin_workers.values()
-                ]
-            for worker in metadata_workers:
-                worker.stop()
-            for worker in clip_workers:
-                worker.stop()
-            for worker in placeholder_workers:
-                worker.stop()
-            for worker in plugin_workers:
-                worker.stop()
-            while any(
-                worker.is_alive()
-                for worker in [*metadata_workers, *clip_workers, *placeholder_workers, *plugin_workers]
-            ):
-                time.sleep(0.05)
-            with self._lock:
-                self._metadata_workers.clear()
-                self._clip_workers.clear()
-                self._placeholder_workers.clear()
-                self._plugin_workers.clear()
-
-
-WORKER_QUEUE_DISPATCHER = WorkerQueueDispatcher()
+            self._drain_workers()

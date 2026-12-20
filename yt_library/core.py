@@ -10707,9 +10707,6 @@ def enqueue_worker_queue_target(conn: sqlite3.Connection, target: str) -> dict[s
 
 def admin_status(
     db_path: Path,
-    metadata_worker: "MetadataWorker | None" = None,
-    playlist_worker: "PlaylistScanWorker | None" = None,
-    live_history_worker: "LiveHistoryWorker | None" = None,
     queue_dispatcher: "WorkerQueueDispatcher | None" = None,
     include_logs: bool = True,
     worker_queue_limit: int = 500,
@@ -10887,12 +10884,14 @@ def admin_status(
         conn.close()
     return {
         **runtime_status,
-        "metadataRunning": metadata_worker.is_running() if metadata_worker else False,
-        "metadataStopping": metadata_worker.is_stopping() if metadata_worker else False,
-        "playlistScanRunning": playlist_worker.is_running() if playlist_worker else False,
-        "playlistScanStopping": playlist_worker.is_stopping() if playlist_worker else False,
-        "liveHistoryRunning": live_history_worker.is_running() if live_history_worker else False,
-        "liveHistoryStopping": live_history_worker.is_stopping() if live_history_worker else False,
+        **(queue_dispatcher.worker_status() if queue_dispatcher else {
+            "metadataRunning": False,
+            "metadataStopping": False,
+            "playlistScanRunning": False,
+            "playlistScanStopping": False,
+            "liveHistoryRunning": False,
+            "liveHistoryStopping": False,
+        }),
         "counts": counts,
         "liveHistoryCounts": live_history_counts,
         "playlistCounts": playlist_counts,

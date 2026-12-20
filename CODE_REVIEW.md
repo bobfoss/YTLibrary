@@ -15,7 +15,7 @@ natural extension, not a fundamental rewrite.
 This is a risk-based review, not a claim that every line, OS path or plugin
 was exercised. References use the snapshot's file and line numbers, relative
 to `yt_library/` unless qualified. Run [the offline checks](tests/README.md)
-before acting on a finding. R1–R4 and R6 now run as regression
+before acting on a finding. R1–R6 now run as regression
 tests against temporary databases.
 
 ## Decisions in priority order
@@ -26,7 +26,7 @@ tests against temporary databases.
 | R2 | **Resolved:** report playlist scan results from the CLI | Regression tested | S / high | None |
 | R3 | **Resolved:** keep annotation edits inside the caller's transaction | Regression tested | S / high | None |
 | R4 | **Resolved:** preserve the cause of blocked scheduled queue starts | Regression tested | S / high | None |
-| R5 | Profile readiness: process-owned workers and scheduler, high blocker, not a current multi-user incident | Confirmed | L / high | Dispatcher tests |
+| R5 | **Resolved:** scope scheduling, dispatch, status and cancellation to one library | Regression tested | L / high | R6 |
 | R6 | **Resolved:** bind paths and verify the CLI queue target | Regression tested | M / high | None |
 | R7 | Plugin isolation: implicit hosted storage roots, high blocker | Confirmed defaults, actual sharing conditional | M / high | Plugin compatibility plan |
 | R8 | Architecture: acquisition and persistence boundaries, medium | Confirmed | L / high | Characterize source transitions |
@@ -101,30 +101,27 @@ failures, subsequent runs and the separate UTC Archivarix retry policy.
 
 ### R5. Give one runtime ownership of one library's running work
 
-`server.py:3467–3557` already constructs a config store and plugin manager.
-But `server.py:903,1043,1255–1270,2790` use a singleton scheduler and
-dispatcher. A local CLI creates a dispatcher (`cli.py:188`), yet dispatch
-still calls process-wide playlist and history workers
-(`workers.py:1886,2204,3501–3538`). Stop reaches module instances at
-`workers.py:2967–2990`. Per-job metadata, clip, recovery and plugin pools
-are separate and have additional cleanup at `workers.py:3604–3635`.
-`CLIP_WORKER` at `workers.py:1035` has no other production Python reference;
-check tests, consumers and compatibility before deleting any singleton.
+**Resolved.** [Worker model](design.md#worker-model) defines the service
+runtime, dispatcher and shutdown boundary. The scheduler, manual actions,
+automatic retries and Admin status all use the same library dispatcher.
+Playlist and History slots now belong to it, alongside its parallel pools.
+CLI-local jobs drain independently. Startup reconciles the selected database
+before starting any workers. The outbound request pacer stays process-wide.
 
-Construct the runtime once at the composition boundary. Inject only needed
-collaborators into HTTP, CLI, retries and scheduled jobs. Keep one persistent
-queue per library as the source of dispatch order. Give the dispatcher its
-exclusive slots as well as its parallel pools. Share a snapshot of owned
-workers for cancellation; distinguish requesting a stop from draining,
-joining and clearing. Do not join while holding a lock workers need.
-Keep pacing limits deliberately process-wide where warranted.
+[Runtime isolation](tests/test_runtime_isolation.py) reproduces the original
+duplicate-start failure with identical IDs in two libraries. It checks
+A-stop/B-continue, drain, retained rows, restart, late launches and plugin
+teardown. [Dispatch lifecycle](tests/test_dispatch_lifecycle.py) covers live
+priority, per-service limits, plugin failure and interrupted retries, queue
+holds, 429 and cleanup on exceptions. These tests use real dispatch threads
+and local fixtures; they do not authorize concurrent production profiles.
 
-**High regression risk.** Prove A-stop/B-continue with identical IDs for
-exclusive and parallel work, live priority edits, duplicate starts, plugin
-failure/drain, auth or proxy rejection, queued 429, interruption and restart
-without consuming unfinished rows. Current tests isolate per-job pools with
-singleton calls mocked; they **do not** prove simultaneous runtimes work.
-Do not remove legacy workers before tracing their Admin and startup readers.
+**Separate follow-up before sharing media roots.** Clip and playlist worker
+cache writes still use repository defaults for some thumbnails. The cache
+helpers in `core.py` also serialize paths relative to the application root.
+Review the writer, persisted path and asset-serving rules together, including
+existing links and config roots outside the checkout. Test two distinct
+images for the same ID before changing those paths.
 
 ### R6. Bind the paths and execution target at entry
 
@@ -138,8 +135,7 @@ bound paths, separate from preferences and process-wide pacing.
 settings, credential rotation, two libraries sharing a listener and a switch
 between requests. [Transport tests](tests/test_cli_workflows.py) cover
 refusal, malformed or legacy responses, timeout, interruption and holds.
-This does not implement multiple simultaneous worker runtimes (R5) or
-change plugin-owned storage policy (R7).
+R5 builds on this binding. Plugin-owned storage policy remains separate (R7).
 
 ### R7. Prefer explicit plugin state roots while preserving compatibility
 
@@ -327,24 +323,24 @@ cross-library search, UI and any access control model.
 ## Coverage and readiness
 
 Python 3.12, coverage.py 7.18, 38 production Python files initially and 40
-after R6. Test discovery includes a Node wrapper, not 184 more Python
+after R5 and R6. Test discovery includes a Node wrapper, not 184 more Python
 tests. No new coverage exclusions.
 
-| Measure | Starting point | Initial review | After R6 | Next gate |
+| Measure | Starting point | Initial review | After R5 | Next gate |
 |---|---:|---:|---:|---|
-| Unittest cases | 733 | 780 | 811 | Full suite; no new skips |
-| Statements | 12,169/16,077 (75.69%) | 12,518/16,077 (77.86%) | 12,673/16,169 (78.38%) | ≥95% on each affected unit and ultimately overall |
-| Branches | 4,234/6,290 (67.31%) | 4,374/6,290 (69.54%) | 4,417/6,316 (69.93%) | ≥95% separately; critical transitions exercised |
+| Unittest cases | 733 | 780 | 834 | Full suite; no new skips |
+| Statements | 12,169/16,077 (75.69%) | 12,518/16,077 (77.86%) | 12,809/16,206 (79.04%) | ≥95% on each affected unit and ultimately overall |
+| Branches | 4,234/6,290 (67.31%) | 4,374/6,290 (69.54%) | 4,468/6,312 (70.79%) | ≥95% separately; critical transitions exercised |
 | Browser behavior | Node wrapper | 184/184 Node tests | 184/184 | Full-assets and browser QA before UI moves |
 
 The aggregate goal is **not** achieved. With a fixed denominator, another
-2,688 statements and 1,584 branches would be needed for 95%. No single
+2,587 statements and 1,529 branches would be needed for 95%. No single
 percentage authorizes a move. SQL executed inside a covered line still needs
 a semantic matrix: R1 was reproducible even with full line and branch coverage
 of `reconcile_missing_library_playlists`.
 
 [Run the gate](tests/README.md#coverage-contract) on both sides of a move.
-It protects 24 fully covered files or symbols and rejects missing modules.
+It protects 32 fully covered files or symbols and rejects missing modules.
 The CLI and shim, config, paths, history identity, annotations, request pacing, account
 identity, worker-run recorder, queue planning, scheduler and selected server
 and canonical write paths are protected. This includes playlist pruning,
@@ -352,10 +348,10 @@ service entry, CLI target checks, annotation writes, the annotation PUT handler 
 
 | Current area | Statement / branch | Add before moving |
 |---|---:|---|
-| `WorkerQueueDispatcher` | 84.49 / 75.00 | Concurrent stop, exclusive drain, limits, retry, callback errors and restart (R5) |
+| `WorkerQueueDispatcher` | 100.00 / 100.00 | Keep R5 interleaving, cancellation and shutdown tests with the owner |
 | `cli.py` | 100.00 / 100.00 | Verify maintenance boundaries (R11) before moving |
 | `core.py` | 74.00 / 63.96 | 780 missed branches; prioritize retention, sources, import failure, precedence and queue transitions |
-| `server.py` | 76.16 / 73.17 | Controller binding, rejected actions, body validation, status/event reconnect and shutdown |
+| `server.py` | 76.97 / 74.31 | Controller binding, rejected actions, body validation, status/event reconnect and shutdown |
 | `queries.py` | 92.64 / 85.22 | Cross-provider differential matrix (R9); omni alone is 98.58 / 95.45 |
 | `plugins.py` | 81.78 / 67.60 | Lifecycle, version negotiation, bounded calls, invalid contributions, teardown |
 | `plugin_transport.py` / `plugin_installation.py` | 63.04 / 43.48 and 65.00 / 46.21 | Fake HTTP/session expiry, staged install failure and rollback |
@@ -392,10 +388,10 @@ Move code and change behavior in separate commits.
 | Pass | Evidence reviewed | Open verification |
 |---|---|---|
 | 1. Architecture | Imports, entry points, construction, existing owners | Clean-process import and packaging after each move |
-| 2. Scope | Resource table, A/B configs, callbacks, stores, holds | Real independent dispatchers and browser context |
+| 2. Scope | Resource table, A/B configs, callbacks, stores, holds | Browser context and media cache binding |
 | 3. Integrity | Schema, scan and deletion paths, migrations, R1–R3 regressions | Rollback injection and older schemas at each changed boundary |
 | 4. Acquisition | Metadata, channel, playlist, recovery, history, date boundaries | Recorded offline response permutations for each extraction |
-| 5. Concurrency | Scheduler, queue plans, worker starts, stop vs drain | R4 regressions and R5 interleaving and interruption matrix |
+| 5. Concurrency | Scheduler, queue plans, worker starts, R4 and R5 interruption matrix | Recheck ownership at each subsequent extraction |
 | 6. Reads | Search, occurrence projection, counts, detail, synthetic timing | R9 differential and performance checks |
 | 7. HTTP | In-memory requests for details, search, Admin, edits and Update | Events, maintenance, target selection and shutdown |
 | 8. Browser | Request state, filter and paging paths, 184 Node tests | Whole-document behavior and separate JS coverage |
@@ -409,13 +405,11 @@ Move code and change behavior in separate commits.
    first pass, not a release or approval for a broad refactor.
 2. **Correctness track, separately approved.** R1–R4 are complete.
    Handle any agreed R11 behavior separately from file moves.
-3. **First architectural slice.** R6 paths and target verification are
-   complete. Next, build the R5 dispatcher tests before moving construction
-   or replacing the process-owned scheduler. Preserve the single-library
-   defaults and existing browser contract.
-4. **Dispatch and source ownership.** Once dispatcher coverage and the
-   concurrency matrix pass, move worker ownership into the runtime. Extract
-   one domain decision at a time under R8. Measure and separately consider
+3. **First architectural slice.** R6 path and target verification and R5
+   runtime ownership are complete. Preserve the single-library defaults
+   and existing browser contract.
+4. **Dispatch and source ownership.** Keep the dispatcher and runtime
+   coverage gates in place. Extract one domain decision at a time under R8. Measure and separately consider
    R12. Compare before/after database effects, API payloads and queue events.
 5. **Queries, browser, plugins.** Use R9/R10 invariants to separate request
    preparation, search, caches and rendering. Align R7 one plugin at a time.
