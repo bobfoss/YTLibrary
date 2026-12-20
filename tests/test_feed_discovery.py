@@ -403,3 +403,99 @@ class FeedTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "clips"):
             core.fetch_current_youtube_clips(self.cookie)
         self.api.assert_not_called()
+
+    def test_empty_clip_list_and_duplicate_only_page_are_not_corruption(self) -> None:
+        self.api.side_effect = [
+            {"contents": []},
+            {"contents": [clip("one"), continuation("a")]},
+            {"contents": [clip("one"), continuation("b")]},
+            {"contents": [clip("two")]},
+        ]
+        self.assertEqual(core.fetch_current_youtube_clips(self.cookie)[1], [])
+        _, rows = core.fetch_current_youtube_clips(self.cookie)
+        self.assertEqual([r["clip_id"] for r in rows], ["one", "two"])
+
+    def test_modern_clip_continuation_needs_api_configuration(self) -> None:
+        initial = self.html.return_value
+        first = {"contents": [clip("one"), {"continuationItemViewModel": {
+            "continuationCommand": {"innertubeCommand": {"continuationCommand": {"token": "more"}}},
+        }}]}
+        self.html.return_value = initial + "var ytInitialData = " + json.dumps(first) + ";"
+        self.api.return_value = {"contents": [clip("two")]}
+        _, rows = core.fetch_current_youtube_clips(self.cookie)
+        self.assertEqual([r["clip_id"] for r in rows], ["one", "two"])
+        self.assertEqual(self.api.call_args.args[3]["continuation"], "more")
+        self.html.return_value = '{"LOGGED_IN":true};var ytInitialData = ' + json.dumps(first) + ";"
+        with self.assertRaisesRegex(RuntimeError, "configuration"):
+            core.fetch_current_youtube_clips(self.cookie)
+        self.api.assert_called_once()
+
+    def run_clip_discovery(self, worker: workers.ClipWorker) -> int:
+        with self.db:
+            core.enqueue_clip_item(self.db, clip_id="", task_type="discover", mode="all")
+        row = dict(core.worker_queue_rows(self.db)[0])
+        worker._run("clips", self.paths.database, self.cookie, row, "")
+        return row["queue_id"]
+
+    def test_failed_clip_pages_cannot_publish_partial_results_or_followups(self) -> None:
+        before = self.db.execute("SELECT * FROM clips").fetchall()
+        first = {"contents": [clip("one"), continuation("next")]}
+        for page in (
+            {"contents": [clip("two"), continuation("next")]},
+            {"contents": [clip("two"), continuation("a"), continuation("b")]},
+            {"contents": [clip("two"), continuation("")]},
+            {"contents": [clip("two")], "error": {"message": "bad feed"}},
+            {"responseContext": {"loggedOut": False}},
+            None,
+        ):
+            with self.subTest(page=page):
+                self.api.side_effect = [first, page]
+                self.run_clip_discovery(workers.ClipWorker())
+                self.assertEqual(self.db.execute("SELECT * FROM clips").fetchall(), before)
+                self.assertEqual(core.worker_queue_count(self.db), 0)
+        self.api.side_effect = [first, {"contents": [clip("two")]}]
+        self.run_clip_discovery(workers.ClipWorker())
+        self.assertEqual([row["clip_id"] for row in core.worker_queue_rows(self.db)], ["one", "two"])
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM clips").fetchone()[0], 3)
+
+    def test_signout_retains_clip_discovery_without_partial_rows(self) -> None:
+        before = self.db.execute("SELECT * FROM clips").fetchall()
+        self.api.side_effect = [{"contents": [clip("one"), continuation("next")]},
+                                {"responseContext": {"loggedOut": True}}]
+        queue_id = self.run_clip_discovery(workers.ClipWorker())
+        self.assertEqual(self.db.execute("SELECT * FROM clips").fetchall(), before)
+        self.assertTrue(core.external_service_block(self.db, "youtube")["blocked"])
+        self.assertEqual([r["queue_id"] for r in core.worker_queue_rows(self.db)], [queue_id])
+
+    def test_interrupted_request_preserves_pending_clip_discovery(self) -> None:
+        worker = workers.ClipWorker()
+
+        def cancel(*args):
+            worker._stop.set()
+            raise TimeoutError("interrupted")
+
+        self.api.side_effect = cancel
+        queue_id = self.run_clip_discovery(worker)
+        self.assertEqual([r["queue_id"] for r in core.worker_queue_rows(self.db)], [queue_id])
+
+    def test_stop_before_between_or_during_final_clip_pages_keeps_pending_discovery(self) -> None:
+        worker = workers.ClipWorker()
+        before = self.db.execute("SELECT * FROM clips").fetchall()
+        worker._stop.set()
+        queue_id = self.run_clip_discovery(worker)
+        self.html.assert_not_called()
+
+        def cancel(*args):
+            worker._stop.set()
+            return {"contents": [clip("one"), *markers]}
+
+        for markers in ([continuation("next")], []):
+            with self.subTest(markers=markers):
+                worker._stop.clear()
+                self.api.reset_mock()
+                self.api.side_effect = cancel
+                self.run_clip_discovery(worker)
+                self.api.assert_called_once()
+                self.assertEqual(self.db.execute("SELECT * FROM clips").fetchall(), before)
+                self.assertEqual([r["queue_id"] for r in core.worker_queue_rows(self.db)], [queue_id])
+                self.assertFalse(worker.blocked_reason())

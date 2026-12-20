@@ -13,6 +13,7 @@ from ..core import (
     connect,
     enqueue_clip_item,
     enqueue_metadata_item,
+    FeedStopped,
     fetch_clip_metadata,
     fetch_current_youtube_clips,
     load_cookie_opener,
@@ -79,6 +80,8 @@ class ClipWorker(_ThreadWorkerLifecycle):
         plugin_manager: PluginManager | None = None,
         video_thumb_dir: Path | None = None,
     ) -> None:
+        if self._stop.is_set():
+            return
         queue_id = int(row.get("queue_id") or 0)
         clip_id = str(row.get("clip_id") or "").strip()
         task_type = str(row.get("task_type") or "scan").strip()
@@ -112,7 +115,9 @@ class ClipWorker(_ThreadWorkerLifecycle):
                         log_worker_event(conn, run_id, "clip error", message, clip_id)
                     return
             if task_type == "discover":
-                _opener, records = fetch_current_youtube_clips(cookie_file, proxy_url)
+                _opener, records = fetch_current_youtube_clips(cookie_file, proxy_url, stop_event=self._stop)
+                if self._stop.is_set():
+                    return
                 with conn:
                     record_cookie_auth_status(
                         conn,
@@ -231,6 +236,8 @@ class ClipWorker(_ThreadWorkerLifecycle):
                     f"ok: {metadata.get('title') or clip_id}",
                     clip_id,
                 )
+        except FeedStopped:
+            return
         except QueueRateLimitStop as exc:
             with conn:
                 record_queue_rate_limit(conn, exc)
@@ -258,6 +265,8 @@ class ClipWorker(_ThreadWorkerLifecycle):
                     clip_id,
                 )
         except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError, RuntimeError, ValueError) as exc:
+            if self._stop.is_set():
+                return
             with conn:
                 if clip_id:
                     existing = conn.execute(

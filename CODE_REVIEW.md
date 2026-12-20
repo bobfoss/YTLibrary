@@ -334,6 +334,7 @@ checks when evaluating that boundary; see [remaining work](TODO.md).
 | P34 | Sparse archive updates erased resolved identity, and channel details could cross IDs or pollute another cache entry. | [Archive transport and SQLite tests](tests/test_archivarix.py) verify compatible partial evidence, wrong channels, handle resolution, malformed events and cache isolation. |
 | P35 | A visible item with unknown playability or a members-only restriction consumed a hidden-video notice. | [Reader tests](tests/test_playlist_readers.py) exercise the selected panel or page through the common availability classifier and both playlist writers. A count gap alone never creates slots. |
 | P36 | Playlist, plugin and diagnostic yt-dlp setup was duplicated. A newly created cookie file could be blamed for an earlier anonymous request. | [Cross-entry tests](tests/test_ytdlp.py) exercise a single disposable session per call, host options, cookie replacement, retry differences, stop and error handling. |
+| P37 | Clip discovery could publish partial order and queue scans after a repeated token or Stop. | [Discovery tests](tests/test_feed_discovery.py) exercise the shared History, playlist and Clip pagination guards, embedded Clip data, malformed pages, sign-out, retry and final-page cancellation. |
 
 ## Workflow inventory
 

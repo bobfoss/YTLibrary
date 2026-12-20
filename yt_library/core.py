@@ -631,15 +631,23 @@ def youtube_request_error_diagnostics(exc: BaseException, operation: str) -> str
     return "; ".join(parts)
 
 
+def _cookie_session(
+    cookie_file: Path,
+    proxy_url: str,
+) -> tuple[http.cookiejar.CookieJar, urllib.request.OpenerDirector]:
+    jar = load_cookie_jar(cookie_file)
+    opener = urllib.request.build_opener(
+        urllib.request.HTTPCookieProcessor(jar),
+        *socks5_proxy_handlers(proxy_url),
+    )
+    return jar, opener
+
+
 def load_cookie_opener(
     cookie_file: Path,
     proxy_url: str = "",
 ) -> urllib.request.OpenerDirector:
-    jar = load_cookie_jar(cookie_file)
-    return urllib.request.build_opener(
-        urllib.request.HTTPCookieProcessor(jar),
-        *socks5_proxy_handlers(proxy_url),
-    )
+    return _cookie_session(cookie_file, proxy_url)[1]
 
 
 def request_bytes(
@@ -1639,21 +1647,6 @@ def cache_archivarix_thumbnail(
     return store_thumbnail(thumb_dir, ThumbnailKind.ARCHIVE, video_id, body, content_type, thumbnail_url)
 
 
-def continuation_token(data: dict[str, Any]) -> str:
-    for node in walk(data):
-        if not isinstance(node, dict):
-            continue
-        renderer = node.get("continuationItemRenderer")
-        if not isinstance(renderer, dict):
-            continue
-        endpoint = renderer.get("continuationEndpoint", {})
-        command = endpoint.get("continuationCommand", {})
-        token = command.get("token")
-        if isinstance(token, str) and token:
-            return token
-    return ""
-
-
 def _command_token(command: Any) -> str:
     match command:
         case {"continuationCommand": {"token": str(token)}} if token.strip():
@@ -2180,24 +2173,34 @@ def _feed_continuation(data: dict[str, Any]) -> str:
     return token
 
 
-
 def _feed_pages(
     opener: urllib.request.OpenerDirector,
     jar: http.cookiejar.CookieJar,
-    api_key: str,
-    client_version: str,
     referer: str,
-    context: dict[str, Any],
+    page: str,
     browse_id: str,
     stop_event: threading.Event | None,
+    *,
+    timezone_name: str = "",
+    initial_data: dict[str, Any] | None = None,
 ) -> Iterator[tuple[dict[str, Any], bool]]:
-    """Only a clean end of pagination can authorize missing-record reconciliation."""
+    """Validate embedded and requested pages before yielding them to a consumer."""
+    config = extract_ytcfg(page)
+    api_key = config.get("INNERTUBE_API_KEY", "")
+    client_version = config.get("INNERTUBE_CLIENT_VERSION", "")
+    context = youtube_web_context(config, timezone_name)
     seen_tokens: set[str] = set()
     payload = {"context": context, "browseId": browse_id}
     while True:
         if stop_event and stop_event.is_set():
             raise FeedStopped
-        data = request_youtubei_json(opener, jar, api_key, payload, referer, client_version)
+        if initial_data:
+            data, initial_data = initial_data, None
+        else:
+            if not api_key or not client_version:
+                feed = referer.rsplit("/", 1)[-1]
+                raise RuntimeError(f"Could not find YouTube web API configuration in the {feed} page.")
+            data = request_youtubei_json(opener, jar, api_key, payload, referer, client_version)
         if not isinstance(data, dict) or data.get("error"):
             raise RuntimeError("YouTube returned an invalid feed page")
         token = _feed_continuation(data)
@@ -2219,22 +2222,12 @@ def fetch_youtube_history_web(
     *,
     stop_event: threading.Event | None = None,
 ) -> list[dict[str, Any]]:
-    jar = load_cookie_jar(cookie_file)
-    opener = urllib.request.build_opener(
-        urllib.request.HTTPCookieProcessor(jar),
-        *socks5_proxy_handlers(proxy_url),
-    )
+    jar, opener = _cookie_session(cookie_file, proxy_url)
     referer = YOUTUBE_HISTORY_URL
     page = request_text(opener, referer)
     if history_page_login_state(page) is False:
         raise YouTubeAuthenticationError("YouTube history page is not signed in with the provided cookie file.")
-    config = extract_ytcfg(page)
-    api_key = config.get("INNERTUBE_API_KEY", "")
-    client_version = config.get("INNERTUBE_CLIENT_VERSION", "")
-    if not api_key or not client_version:
-        raise RuntimeError("Could not find YouTube web API configuration in the history page.")
-    context = youtube_web_context(config, timezone_name)
-    pages = _feed_pages(opener, jar, api_key, client_version, referer, context, "FEhistory", stop_event)
+    pages = _feed_pages(opener, jar, referer, page, "FEhistory", stop_event, timezone_name=timezone_name)
     max_needed = max(1, start) + max(1, limit) - 1
     all_rows: list[dict[str, Any]] = []
     try:
@@ -3929,25 +3922,15 @@ def fetch_current_youtube_playlists(
     stop_event: threading.Event | None = None,
 ) -> tuple[urllib.request.OpenerDirector, list[dict[str, Any]]]:
     observed_at = utc_now()
-    jar = load_cookie_jar(cookie_file)
-    opener = urllib.request.build_opener(
-        urllib.request.HTTPCookieProcessor(jar),
-        *socks5_proxy_handlers(proxy_url),
-    )
+    jar, opener = _cookie_session(cookie_file, proxy_url)
     referer = "https://www.youtube.com/feed/playlists"
     page = request_text(opener, referer)
     if not youtube_page_is_authenticated(page):
         raise youtube_authentication_error(page, "playlists feed")
-    config = extract_ytcfg(page)
-    api_key = config.get("INNERTUBE_API_KEY", "")
-    client_version = config.get("INNERTUBE_CLIENT_VERSION", "")
-    if not api_key or not client_version:
-        raise RuntimeError("Could not find YouTube web API configuration in the playlists page.")
-
-    context = youtube_web_context(config, timezone_name)
+    pages = _feed_pages(opener, jar, referer, page, browse_id, stop_event, timezone_name=timezone_name)
     records: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
-    for data, paginated in _feed_pages(opener, jar, api_key, client_version, referer, context, browse_id, stop_event):
+    for data, paginated in pages:
         page_count = 0
         for node in walk(data):
             lockup = node.get("lockupViewModel")
@@ -3970,8 +3953,6 @@ def fetch_current_youtube_playlists(
 
 def _clip_config(value: Any) -> dict[str, Any]:
     for node in walk(value):
-        if not isinstance(node, dict):
-            continue
         config = node.get("clipConfig")
         if isinstance(config, dict) and config.get("postId"):
             return config
@@ -4036,7 +4017,6 @@ def _clip_ownership(value: Any) -> str:
     labels = {
         text_from_runs(node).strip().lower()
         for node in walk(value)
-        if isinstance(node, dict)
     }
     if "delete clip" in labels:
         return "mine"
@@ -4177,61 +4157,35 @@ def parse_clip_page(
 def fetch_current_youtube_clips(
     cookie_file: Path,
     proxy_url: str = "",
+    *,
+    stop_event: threading.Event | None = None,
 ) -> tuple[urllib.request.OpenerDirector, list[dict[str, Any]]]:
-    jar = load_cookie_jar(cookie_file)
-    opener = urllib.request.build_opener(
-        urllib.request.HTTPCookieProcessor(jar),
-        *socks5_proxy_handlers(proxy_url),
-    )
+    jar, opener = _cookie_session(cookie_file, proxy_url)
     referer = "https://www.youtube.com/feed/clips"
     page = request_text(opener, referer)
     if not youtube_page_is_authenticated(page):
         raise youtube_authentication_error(page, "clips feed")
-    config = extract_ytcfg(page)
-    initial_data = extract_json_assignment(page, "ytInitialData")
-    pages = [initial_data] if initial_data else []
-    api_key = config.get("INNERTUBE_API_KEY", "")
-    client_version = config.get("INNERTUBE_CLIENT_VERSION", "")
-    if not pages and api_key and client_version:
-        pages.append(
-            request_youtubei_json(
-                opener,
-                jar,
-                api_key,
-                {"context": youtube_web_context(config), "browseId": "FEclips"},
-                referer,
-                client_version,
-            )
-        )
-    if not pages:
-        raise RuntimeError("Could not find YouTube clips feed data.")
-    token = continuation_token(pages[0])
-    seen_tokens: set[str] = set()
-    while token and token not in seen_tokens and api_key and client_version:
-        seen_tokens.add(token)
-        pages.append(
-            request_youtubei_json(
-                opener,
-                jar,
-                api_key,
-                {"context": youtube_web_context(config), "continuation": token},
-                referer,
-                client_version,
-            )
-        )
-        token = continuation_token(pages[-1])
+    pages = _feed_pages(
+        opener, jar, referer, page, "FEclips", stop_event,
+        initial_data=extract_json_assignment(page, "ytInitialData"),
+    )
     records: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
-    for page_data in pages:
-        for node in walk(page_data):
-            renderer = node.get("gridVideoRenderer") if isinstance(node, dict) else None
+    for data, paginated in pages:
+        recognized = False
+        for node in walk(data):
+            renderer = node.get("gridVideoRenderer")
             if not isinstance(renderer, dict):
                 continue
             record = parse_clip_grid_renderer(renderer)
-            if not record or record["clip_id"] in seen_ids:
+            if not record:
                 continue
-            seen_ids.add(record["clip_id"])
-            records.append(record)
+            recognized = True
+            if record["clip_id"] not in seen_ids:
+                seen_ids.add(record["clip_id"])
+                records.append(record)
+        if paginated and not recognized:
+            raise RuntimeError("YouTube returned an incomplete clips feed")
     return opener, records
 
 

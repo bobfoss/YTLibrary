@@ -187,7 +187,9 @@ and plugin snapshots. Reimport and change timezone without moving date-only play
 through the real worker and CLI write paths. Compare stored rows, tombstones,
 queue retention and logs on cancellation, malformed or repeated continuations,
 sign-out, retry and clean completion. A mocked final list alone cannot prove
-that an incomplete response is safe.
+that an incomplete response is safe. Include Clip discovery from embedded
+and browse pages, duplicate-only continuations, a missing web configuration
+and Stop during the final request.
 
 [Channel jobs](test_channel_jobs.py) bind direct and discovered channel
 fallback to the selected library, including a custom credential location.
