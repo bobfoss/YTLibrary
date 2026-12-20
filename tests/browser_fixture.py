@@ -1,5 +1,6 @@
 """Render both shells and read real, local response shapes for the DOM tests."""
 
+from contextlib import closing
 from html.parser import HTMLParser
 import json
 from pathlib import Path
@@ -7,6 +8,29 @@ import tempfile
 
 from tests.library_fixture import CHANNEL, CLIP, PLAYLIST, VIDEO, create_library
 from tests.offline_service import OfflineService
+from yt_library import core
+from yt_library.admin_events import LogEvents
+
+
+def admin_logs(service: OfflineService) -> dict:
+    stream = LogEvents(display_rows=True)
+    with closing(core.connect(service.database)) as db:
+        stream.poll(db)
+        with db:
+            core.log_worker_event(db, "", "QUEUE debug error", "queue changed", VIDEO)
+            core.log_worker_event(db, "", "clip warning", "clip changed", CLIP)
+            core.log_worker_event(db, "", "channel", f"channel changed (via {CHANNEL})", CHANNEL)
+            core.log_playlist_scan_event(db, "", "debug", "playlist changed", PLAYLIST)
+            core.log_live_history_event(db, "", "info", "history changed", "missing")
+            core.log_placeholder_recovery_event(db, "", "found", "archive changed", "absent")
+            db.execute(
+                """INSERT INTO plugin_worker_log(plugin_id,worker_id,created_at,subject_id,level,message)
+                   VALUES ('example','fetch','2026-01-01',?,'WARN debug','plugin changed')""", (VIDEO,),
+            )
+        event, = stream.poll(db)
+        return {"delta": event.payload, "pages": {
+            level: core.worker_log_page(db, severity=level)[0] for level in ("info", "warn", "error", "debug")
+        }}
 
 
 class ScriptSources(HTMLParser):
@@ -43,6 +67,7 @@ def fixture(service: OfflineService) -> dict:
         "pages": pages,
         "scripts": {src: get(src) for src in scripts.sources},
         "responses": {"/api/" + path.split("?")[0]: json.loads(get("/api/" + path)) for path in paths},
+        "logs": admin_logs(service),
     }
 
 

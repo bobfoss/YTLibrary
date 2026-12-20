@@ -55,6 +55,7 @@ class AdminStreamTests(unittest.TestCase):
     def stream(
         self, kind: str, *, idle: int = 0, on_frame: Callable[[str], None] | None = None,
         service: OfflineService | None = None, trace: Callable[[str], None] | None = None,
+        query: str = "",
     ) -> list[tuple[str, int | None, dict]]:
         service = service or self.service
         opened = []
@@ -78,7 +79,7 @@ class AdminStreamTests(unittest.TestCase):
             patch.object(server, "time", clock),
             patch.object(service.stream_stop, "wait", clock.wait),
             patch.object(server, "connect", side_effect=connect),
-            service.request(f"/api/admin/{kind}/events?_ytl={service.library_id}",
+            service.request(f"/api/admin/{kind}/events?_ytl={service.library_id}{query}",
                             on_write=on_write, **{"Last-Event-ID": "77777"}) as response,
         ):
             self.assertEqual(response.status, 200)
@@ -214,6 +215,39 @@ class AdminStreamTests(unittest.TestCase):
         for name, rows in core.worker_logs_after(self.db, starting, limit=1000).items():
             self.assertEqual(page[2][name] + tail[2][name], [dict(r) for r in rows])
         self.assertEqual(self.stream("logs"), [("log_reset", None, {"cursors": complete})])
+
+    def test_log_display_delta_and_filtered_pages_share_one_row_contract(self) -> None:
+        def append(event: str) -> None:
+            if event != "log_reset":
+                return
+            with self.db:
+                core.log_worker_event(self.db, "", "QUEUE debug error", "queued", VIDEO)
+                core.log_worker_event(self.db, "", "clip debug warning", "clip", CLIP)
+                core.log_worker_event(self.db, "", "channel", "by name", "Amber Channel")
+                core.log_placeholder_recovery_event(self.db, "", "found", "archive", "absent")
+                core.log_live_history_event(self.db, "", "warn", "history", "absent")
+                core.log_playlist_scan_event(self.db, "", "info", "collection", PLAYLIST)
+                self.db.execute(
+                    """INSERT INTO plugin_worker_log(plugin_id,worker_id,created_at,subject_id,level,message)
+                       VALUES ('demo','read','2026-01-01',?,'debug','plugin')""", (VIDEO,),
+                )
+
+        _, (event, _, delta) = self.stream("logs", query="&view=rows", on_frame=append)
+        self.assertEqual(event, "log_delta")
+        self.assertEqual(set(delta), {"rows", "cursors"})
+        self.assertEqual(delta["cursors"], core.worker_log_cursors(self.db))
+        self.assertEqual(len(delta["rows"]), 7)
+        for source in ("all", "queue", "metadata", "history", "playlist", "clip", "placeholder", "plugin:demo"):
+            for level in ("info", "warn", "error", "debug"):
+                with self.subTest(source=source, level=level):
+                    with self.service.request(f"/api/admin/logs?level={level}&source={source}") as response:
+                        page = json.load(response)
+                    visible = [
+                        row for row in delta["rows"] if level in row["visible_levels"]
+                        and (source == "all" or source == row["source"])
+                    ]
+                    self.assertEqual(page["total"], len(visible))
+                    self.assertCountEqual(visible, page["rows"])
 
     def test_snapshot_rows_and_cursor_use_one_snapshot_while_the_other_library_is_idle(self) -> None:
         self.add_jobs(1)

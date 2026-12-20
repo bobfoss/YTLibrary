@@ -11,6 +11,7 @@ const scopes = {
   '/admin.js': [
     'loadLogPage', 'fetchStatusJson', 'loadRuntimeStatus', 'loadStatus', 'scheduleActionPolls',
     'adminEvents', 'connectAdminEventStreams', 'disconnectAdminEventStreams',
+    'logMatchesSelection', 'addLogRows', 'applyLogs',
     'suspendAdminPage', 'resumeAdminPage',
   ],
   '/index.js': ['loadData', 'fetchViewData', 'scheduleAdjacentPagePrefetch',

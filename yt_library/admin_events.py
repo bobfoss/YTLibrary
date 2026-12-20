@@ -5,7 +5,7 @@ from __future__ import annotations
 import sqlite3
 from typing import Any, NamedTuple
 
-from .log_queries import worker_log_cursors, worker_logs_after
+from .log_queries import worker_log_cursors, worker_log_row, worker_logs_after
 from .queue_queries import (
     worker_queue_count,
     worker_queue_event_cursor,
@@ -57,7 +57,8 @@ class QueueEvents:
 
 
 class LogEvents:
-    def __init__(self) -> None:
+    def __init__(self, *, display_rows: bool = False) -> None:
+        self.display_rows = display_rows
         self.cursors: dict[str, int] | None = None
 
     def poll(self, conn: sqlite3.Connection) -> list[AdminEvent]:
@@ -71,7 +72,10 @@ class LogEvents:
             name: int(rows[-1]["id"]) if rows else self.cursors[name]
             for name, rows in logs.items()
         }
-        return [AdminEvent("log_delta", {
-            **{name: [dict(row) for row in rows] for name, rows in logs.items()},
-            "cursors": self.cursors,
-        })]
+        payload: dict[str, Any] = {"cursors": self.cursors}
+        if self.display_rows:
+            payload["rows"] = [worker_log_row(name, row) for name, rows in logs.items() for row in rows]
+        else:
+            # Preserve the original, grouped wire format for clients already connected.
+            payload.update({name: [dict(row) for row in rows] for name, rows in logs.items()})
+        return [AdminEvent("log_delta", payload)]

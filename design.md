@@ -426,6 +426,11 @@ paged logs have independent request slots. A forced refresh cancels only the
 previous request in that slot. Check ownership on settlement even after abort.
 Suspending Admin retires both event streams and the current action-poll cycle;
 resume starts fresh requests. Queue snapshots and deltas are not status polls.
+Admin requests `/api/admin/logs/events?view=rows`. Live log rows and pages
+share one server projection, including `visible_levels` for cumulative
+verbosity. Filter incoming rows by source and those levels, without parsing
+labels or guessing subjects in the browser. The original grouped event
+format is still available when the view is omitted.
 
 SQLite is the source of truth for local state. Cached thumbnails and avatars are derived local assets. Cookie files, Takeout zips, databases, logs, and thumbnail folders are private runtime data and should remain uncommitted.
 

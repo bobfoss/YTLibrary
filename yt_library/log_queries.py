@@ -134,7 +134,7 @@ def worker_logs_after(
     }
 
 
-_LOG_RANK = {"info": 0, "warn": 1, "error": 2, "debug": 3}
+_LOG_LEVELS = ("info", "warn", "error", "debug")
 _METADATA_PREFIXES = ("queue", "placeholder", "clip")
 _FIXED_SOURCES = {
     "playlistScanLogs": "playlist",
@@ -154,22 +154,25 @@ def _source_and_level(name: str, level: str, plugin_id: str = "") -> tuple[str, 
     return _FIXED_SOURCES[name], level
 
 
-def _worker_log_severity(level: str) -> str:
+def _visible_levels(level: str) -> tuple[str, ...]:
+    """Cumulative verbosity selections that should include this entry."""
     tokens = str(level or "").strip().lower().split()
     if "error" in tokens:
-        return "error"
-    if "warn" in tokens or "warning" in tokens:
-        return "warn"
-    if "debug" in tokens:
-        return "debug"
-    return "info"
+        severity = "error"
+    elif "warn" in tokens or "warning" in tokens:
+        severity = "warn"
+    elif "debug" in tokens:
+        severity = "debug"
+    else:
+        severity = "info"
+    return _LOG_LEVELS[_LOG_LEVELS.index(severity):]
 
 
 def _matching_levels(
     conn: sqlite3.Connection,
     name: str,
     source: str,
-    max_rank: int,
+    verbosity: str,
 ) -> tuple[int, list[str], list[str]]:
     """Classify each distinct stored level once for both the count and the page."""
     clauses: list[str] = []
@@ -193,7 +196,7 @@ def _matching_levels(
         level = row["level"]
         if name == "metadataLogs" and source and _source_and_level(name, level)[0] != source:
             continue
-        if _LOG_RANK[_worker_log_severity(level)] <= max_rank:
+        if verbosity in _visible_levels(level):
             levels.append(level)
             total += row["n"]
     # Let SQLite walk the newest rows in order and stop at the page limit.
@@ -203,7 +206,7 @@ def _matching_levels(
     return total, clauses, params
 
 
-def _normalized_worker_log(name: str, row: sqlite3.Row) -> dict[str, Any]:
+def worker_log_row(name: str, row: sqlite3.Row) -> dict[str, Any]:
     plugin_id = row["plugin_id"] if name == "pluginWorkerLogs" else ""
     source, level = _source_and_level(name, row["level"], plugin_id)
     identifier = row["display_id"] or ""
@@ -216,6 +219,7 @@ def _normalized_worker_log(name: str, row: sqlite3.Row) -> dict[str, Any]:
         "created_at": row["created_at"],
         "source": source,
         "level": level,
+        "visible_levels": _visible_levels(row["level"]),
         "identifier": identifier,
         "subject_id": subject,
         "message": row["message"],
@@ -238,15 +242,14 @@ def worker_log_page(
         r"plugin:[a-z][a-z0-9_-]*", source_filter
     ):
         raise ValueError(f"Unknown log source: {source}")
-    if severity_filter and severity_filter not in _LOG_RANK:
+    if severity_filter and severity_filter not in _LOG_LEVELS:
         raise ValueError(f"Unknown log severity: {severity}")
-    max_rank = _LOG_RANK[severity_filter or "debug"]
 
     candidates: list[dict[str, Any]] = []
     total = 0
     candidate_limit = row_offset + row_limit
     for name in WORKER_LOG_TABLES:
-        count, clauses, params = _matching_levels(conn, name, source_filter, max_rank)
+        count, clauses, params = _matching_levels(conn, name, source_filter, severity_filter or "debug")
         if not count:
             continue
         total += count
@@ -255,7 +258,7 @@ def worker_log_page(
             + f" WHERE {' AND '.join(clauses)} ORDER BY l.created_at DESC, l.id DESC LIMIT ?",
             [*params, candidate_limit],
         )
-        candidates.extend(_normalized_worker_log(name, row) for row in rows)
+        candidates.extend(worker_log_row(name, row) for row in rows)
 
     candidates.sort(
         key=lambda row: (

@@ -7,7 +7,7 @@ const { JSDOM, VirtualConsole } = require('jsdom');
 
 const cwd = path.resolve(__dirname, '../..');
 const python = path.join(cwd, '.venv', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
-const { pages, scripts, responses } = JSON.parse(execFileSync(python, ['-m', 'tests.browser_fixture'], {
+const { pages, scripts, responses, logs: logFixture } = JSON.parse(execFileSync(python, ['-m', 'tests.browser_fixture'], {
   cwd, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024,
 }));
 const coverage = require('./coverage');
@@ -431,6 +431,54 @@ test('log reset cancels a page, ignores stale rows, coalesces scrolling and allo
   last('admin/logs').reject(new Error('reset failed'));
   await settle();
   assert.equal($('#logs').title, 'reset failed');
+});
+
+test('live Admin logs match reloaded rows at every verbosity and reject stale selections', async t => {
+  const { $, window, streams, last, tick } = await open(t, '/admin');
+  const stream = streams[1];
+  assert.equal(new URL(stream.url).searchParams.get('view'), 'rows');
+  const filter = (selector, value) => {
+    const control = $(selector);
+    control.value = value;
+    control.dispatchEvent(new window.Event('change'));
+    return last('admin/logs');
+  };
+  const rows = () => Array.from($('#logs').rows, row => Array.from(row.cells, cell => cell.textContent));
+  stream.send('log_reset');
+  assert.equal(last('admin/logs').params.get('level'), 'error');
+  let height = 150;
+  Object.defineProperty($('#logPanel'), 'scrollHeight', { get: () => height });
+  for (const [level, count] of [['debug', 7], ['error', 6], ['warn', 5], ['info', 3]]) {
+    const page = filter('#logLevelFilter', level);
+    assert.equal(page.params.get('level'), level);
+    page.reply({ rows: [], total: 0 });
+    await settle();
+    $('#logPanel').scrollTop = 60;
+    stream.send('log_delta', logFixture.delta);
+    height += 100;
+    await tick(16);
+    assert.equal($('#logPanel').scrollTop, 160);
+    const live = rows();
+    assert.equal(live.length, count);
+    stream.send('log_delta', logFixture.delta);
+    assert.deepEqual(rows(), live, 'stream replay');
+    stream.send('log_reset');
+    last('admin/logs').reply({ rows: logFixture.pages[level], total: count });
+    await settle();
+    assert.deepEqual(live, rows(), level);
+    assert.match($('#logs').textContent, /Archivarix request: archive changed/);
+    assert.doesNotMatch($('#logs').textContent, /channel changed \(via/);
+  }
+  filter('#logLevelFilter', 'error');
+  const stale = filter('#logSourceFilter', 'metadata');
+  const selected = filter('#logSourceFilter', 'queue');
+  assert.equal(selected.params.get('source'), 'queue');
+  assert.equal(stale.signal.aborted, true);
+  stream.send('log_delta', logFixture.delta);
+  stale.reply({ rows: logFixture.pages.debug, total: 7 });
+  selected.reply({ rows: [], total: 0 });
+  await settle();
+  assert.deepEqual(rows().map(row => [row[1], row[4]]), [['queue debug error', 'queue changed']]);
 });
 
 test('adjacent prefetch shares the pending page and does not keep warming after navigation', async t => {

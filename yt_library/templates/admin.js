@@ -449,55 +449,6 @@ function workerSubject(row) {
   return row.playlist_title || row.current_title || row.video_id || row.channel_title || row.channel_id || row.playlist_id || row.subject_key || '';
 }
 
-function playlistSubject(playlistId) {
-  return playlistId === 'LL' ? 'Liked videos' : (playlistId || '');
-}
-
-function normalizedLogs(data) {
-  return [
-    ...(data.playlistScanLogs || []).map(log => ({
-      ...log,
-      stream: 'playlistScanLogs',
-      subject_id: log.subject_title || playlistSubject(log.playlist_id),
-      identifier: log.display_id || log.playlist_id || '',
-      source: 'playlist',
-    })),
-    ...(data.metadataLogs || []).map(log => ({
-      ...log,
-      stream: 'metadataLogs',
-      subject_id: log.subject_title || (log.display_id ? '' : log.video_id),
-      identifier: log.display_id || '',
-      source: String(log.level || '').startsWith('queue ')
-        ? 'queue'
-        : (String(log.level || '').startsWith('placeholder ')
-          ? 'placeholder'
-          : (String(log.level || '').startsWith('clip ') ? 'clip' : 'metadata')),
-      level: String(log.level || '').replace(/^(?:queue|placeholder|clip)\s+/, ''),
-    })),
-    ...(data.placeholderRecoveryLogs || []).map(log => ({
-      ...log,
-      stream: 'placeholderRecoveryLogs',
-      subject_id: log.subject_title || log.video_id,
-      identifier: log.display_id || '',
-      source: 'placeholder',
-    })),
-    ...(data.liveHistoryLogs || []).map(log => ({
-      ...log,
-      stream: 'liveHistoryLogs',
-      subject_id: log.subject_title || log.video_id,
-      identifier: log.display_id || '',
-      source: 'history',
-    })),
-    ...(data.pluginWorkerLogs || []).map(log => ({
-      ...log,
-      stream: 'pluginWorkerLogs',
-      subject_id: log.subject_title || log.subject_id || '',
-      identifier: log.display_id || '',
-      source: `plugin:${log.plugin_id || ''}`,
-    })),
-  ];
-}
-
 function renderLogs() {
   fields.logs.innerHTML = logState.rows.length ? logState.rows.map(log => `
     <tr>
@@ -510,22 +461,6 @@ function renderLogs() {
   `).join('') : (logState.ready
     ? '<tr><td colspan="5" class="message log-empty-cell">No log entries match these filters.</td></tr>'
     : '<tr><td colspan="5" class="message log-empty-cell">Loading log entries...</td></tr>');
-}
-
-function logSeverity(level) {
-  const tokens = String(level || '').toLowerCase().split(/\s+/);
-  if (tokens.includes('error')) return 'error';
-  if (tokens.includes('warn') || tokens.includes('warning')) return 'warn';
-  if (tokens.includes('debug')) return 'debug';
-  return 'info';
-}
-
-const logSeverityRanks = Object.freeze({ info: 0, warn: 1, error: 2, debug: 3 });
-
-function logMatchesLevel(log, selectedLevel = selectedLogLevel()) {
-  const logRank = logSeverityRanks[logSeverity(log.level)] ?? logSeverityRanks.info;
-  const selectedRank = logSeverityRanks[selectedLevel] ?? logSeverityRanks.error;
-  return logRank <= selectedRank;
 }
 
 function displayLogMessage(log) {
@@ -553,7 +488,7 @@ function selectedLogLevel() {
 
 function logMatchesSelection(log) {
   return (selectedLogSource() === 'all' || log.source === selectedLogSource())
-    && logMatchesLevel(log);
+    && log.visible_levels.includes(selectedLogLevel());
 }
 
 function logKey(log) {
@@ -588,7 +523,7 @@ function trimLiveLogRows() {
 function applyLogs(data) {
   const oldHeight = fields.logPanel.scrollHeight;
   const preserveScroll = fields.logPanel.scrollTop > 0;
-  const added = addLogRows(normalizedLogs(data).filter(logMatchesSelection));
+  const added = addLogRows((data.rows || []).filter(logMatchesSelection));
   logState.total += added;
   trimLiveLogRows();
   renderLogs();
@@ -2057,7 +1992,7 @@ function connectAdminEventStreams() {
     },
     queue_delta: event => applyQueueDelta(JSON.parse(event.data)),
   });
-  logEvents.stream ??= adminEvents('/api/admin/logs/events', logEvents, {
+  logEvents.stream ??= adminEvents('/api/admin/logs/events?view=rows', logEvents, {
     log_reset: () => loadLogPage(true).catch(error => { fields.logs.title = error.message; }),
     log_delta: event => applyLogs(JSON.parse(event.data)),
   });

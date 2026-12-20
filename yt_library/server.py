@@ -3069,7 +3069,8 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
         self._stream_admin_events(QueueEvents())
 
     def stream_worker_log_events(self) -> None:
-        self._stream_admin_events(LogEvents())
+        params = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+        self._stream_admin_events(LogEvents(display_rows=params.get("view") == ["rows"]))
 
     def translate_path(self, path: str) -> str:
         """SimpleHTTPRequestHandler uses this for both file GET and HEAD. Empty means no file."""

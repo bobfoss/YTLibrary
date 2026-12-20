@@ -1224,8 +1224,6 @@ test('admin log level selector uses cumulative verbosity with error as the defau
 
   assert.doesNotMatch(adminHtml, /All levels/);
   assert.match(adminHtml, /<option value="error" selected>Error<\/option>/);
-  assert.match(adminSource, /logSeverityRanks = Object\.freeze\(\{ info: 0, warn: 1, error: 2, debug: 3 \}\)/);
-  assert.match(adminSource, /return logRank <= selectedRank;/);
   assert.match(adminSource, /fields\.logLevelFilter\.value \|\| 'error'/);
 });
 
