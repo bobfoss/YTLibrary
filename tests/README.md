@@ -346,6 +346,9 @@ and example responses](browser_fixture.py) in jsdom. Exercise public events
 with controlled clocks, fetches and event streams. Include missing and failing
 providers, rapid navigation, partial reads, canceled work that completes late,
 independent documents, back/forward restoration and interrupted Admin polling.
+On a channel, compare inactive count requests with the displayed tab, including
+saved playlist visibility, a previously filtered playlist, sparse History
+totals and failed plugin counts. Only the page size should change for a count.
 Prefer event-driven tests over extracting functions or matching source text.
 
 [Document binding](test_browser_binding.py) pairs real HTTP parsing with

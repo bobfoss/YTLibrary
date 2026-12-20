@@ -3304,8 +3304,7 @@ function scheduleAdjacentPagePrefetch(pageInfo, fetchPage, additionalRequests = 
   browserState.prefetch(pageInfo, fetchPage, additionalRequests, withLoadingStatus);
 }
 
-async function fetchHistoryPage(channelId = '', page = currentPage) {
-  const size = pageSizeNumber();
+async function fetchHistoryPage(channelId, page = currentPage, size = pageSizeNumber()) {
   const limit = Number.isFinite(size) ? size : 1000;
   const requestedPage = Math.max(1, Number(page) || 1);
   const offset = (requestedPage - 1) * limit;
@@ -3324,7 +3323,8 @@ async function fetchHistoryPage(channelId = '', page = currentPage) {
 }
 
 function channelTabCountKey(channelId, tabKey) {
-  return `${channelId}:${tabKey}`;
+  const visibility = tabKey === 'playlisted-videos' ? metaFilterParamValue(defaultPlaylistVideoVisibility()) : '';
+  return `${channelId}:${tabKey}:${visibility}`;
 }
 
 function cachedChannelTabCount(channelId, tabKey) {
@@ -3337,34 +3337,22 @@ function storeChannelTabCount(channelId, tabKey, count) {
   return browserState.reads.channelCounts.store(key, normalized);
 }
 
-async function fetchChannelTabCount(channel, channelReference, tabKey, pluginTabs) {
-  const channelId = channel.channel_id || channelReference;
+async function fetchChannelTabCount(channel, channelReference, channelId, tab) {
+  const tabKey = tab.key;
   const key = channelTabCountKey(channelId, tabKey);
   return browserState.reads.channelCounts.read(key, async () => {
-    if (tabKey === 'playlisted-videos') {
-      const payload = await fetchViewData(
-        `/api/channels/${encodeChannelReference(channelReference)}/videos?limit=1&offset=0&sort=title`,
-      );
-      return Math.max(0, Number(payload.total || 0));
-    }
-    if (tabKey === 'playlists') {
-      const payload = await fetchViewData(
-        `/api/channels/${encodeChannelReference(channelReference)}/playlists?limit=1&offset=0&sort=title`,
-      );
+    if (tabKey === 'playlisted-videos' || tabKey === 'playlists') {
+      const payload = tabKey === 'playlisted-videos'
+        ? await fetchChannelPlaylistedVideos(channelId, 1, 1)
+        : await fetchChannelPlaylists(channelReference, 1, 1);
       return Math.max(0, Number(payload.total || 0));
     }
     if (tabKey === 'history') {
-      const params = new URLSearchParams({ channel_id: channelId, limit: '1' });
-      const response = await YTLibraryClient.request(`/api/history/search?${params}`, { cache: 'no-store' });
-      if (!response.ok) throw new Error(`Channel history fetch failed: ${response.status}`);
-      const payload = await response.json();
-      return Number(payload.totals?.filtered_watch_rows ?? payload.totals?.watch_rows ?? 0);
+      return HistoryWorkflow.watchTotal(await fetchHistoryPage(channelId, 1, 1));
     }
-    const pluginTab = pluginTabs.find(tab => tab.key === tabKey);
-    if (!pluginTab) return 0;
-    const count = Number(await pluginTab.definition.count(
+    const count = Number(await tab.definition.count(
       channel,
-      browserPluginHost(pluginTab.plugin.id),
+      browserPluginHost(tab.plugin.id),
     ));
     return Number.isFinite(count) ? Math.max(0, count) : 0;
   });
@@ -3387,20 +3375,21 @@ function hydrateChannelTabCounts({
   generation,
 }) {
   const channelId = channel.channel_id || channelReference;
-  const tabKeys = [
-    'playlisted-videos',
-    'playlists',
-    'history',
-    ...pluginTabs.map(tab => tab.key),
+  const tabs = [
+    { key: 'playlisted-videos' },
+    { key: 'playlists' },
+    { key: 'history' },
+    ...pluginTabs,
   ];
-  for (const tabKey of tabKeys) {
+  for (const tab of tabs) {
+    const tabKey = tab.key;
     const cached = cachedChannelTabCount(channelId, tabKey);
     if (cached !== null) {
       updateVisibleChannelTabCount(channelReference, tabKey, cached);
       continue;
     }
     void withLoadingStatus(() => (
-      fetchChannelTabCount(channel, channelReference, tabKey, pluginTabs)
+      fetchChannelTabCount(channel, channelReference, channelId, tab)
     )).then(count => {
       if (generation !== browserState.generation) return;
       updateVisibleChannelTabCount(channelReference, tabKey, count);
@@ -5629,11 +5618,18 @@ async function fetchVideoCollection({
   return facets.collection(payload, metaCountsKey, pluginFacetCountsKey);
 }
 
-async function fetchChannelPlaylists(channelReference, page = currentPage) {
+function fetchChannelPlaylistedVideos(channelId, page = currentPage, pageSize = null) {
+  return fetchVideoCollection({
+    channelId, sort: 'title', visibility: defaultPlaylistVideoVisibility(), page, pageSize,
+  });
+}
+
+async function fetchChannelPlaylists(channelReference, page = currentPage, pageSize = null) {
   const path = remoteListPath(
     `/api/channels/${encodeChannelReference(channelReference)}/playlists`,
     { sort: 'title' },
     page,
+    pageSize,
   );
   return fetchViewData(path);
 }
@@ -6939,7 +6935,7 @@ async function renderCurrentView() {
       );
     } else {
       const layoutContext = 'channel-playlisted-videos';
-      const payload = await fetchVideoCollection({ channelId, sort: 'title' });
+      const payload = await fetchChannelPlaylistedVideos(channelId);
       if (generation !== browserState.generation) return;
       const rows = payload.results || [];
       playlistedVideoCount = storeChannelTabCount(
@@ -6979,7 +6975,7 @@ async function renderCurrentView() {
       empty.hidden = rows.length !== 0;
       empty.textContent = 'No playlist videos match this channel.';
       scheduleAdjacentPagePrefetch(pageInfo, page => (
-        fetchVideoCollection({ channelId, sort: 'title', page })
+        fetchChannelPlaylistedVideos(channelId, page)
       ));
     }
     if (showChannelTabs) {

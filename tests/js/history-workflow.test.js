@@ -30,6 +30,14 @@ function fakeHeatmap() {
   };
 }
 
+test('History tab and page totals prefer filtered zeros over larger counts and tolerate sparse payloads', () => {
+  const { watchTotal } = loadWorkflow();
+  assert.equal(watchTotal({ totals: { filtered_watch_rows: 0, watch_rows: 57 } }), 0);
+  assert.equal(watchTotal({ totals: { watch_rows: 57 }, watch: [{}] }), 57);
+  assert.equal(watchTotal({ watch: [{}, {}] }), 2);
+  assert.equal(watchTotal({ watch: 'malformed' }), 0);
+});
+
 test('history page loading shares activity-year refresh and total semantics', async () => {
   const workflow = loadWorkflow();
   const activityCalls = [];

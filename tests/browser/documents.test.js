@@ -124,6 +124,21 @@ test('search renders grouped matches, History keeps both watches', async t => {
   assert.equal($('[data-search-meta-filter]'), null);
 });
 
+test('History keeps the query and explicitly empty fields for rows and the heatmap', async t => {
+  const { last, $ } = await open(t, '/history?q=Amber&in=__none__', { config: { pageSize: 'all' } });
+  const request = last('history/search');
+  assert.equal(request.params.get('limit'), '1000');
+  for (const path of ['history/activity', 'history/search']) {
+    const read = last(path);
+    assert.equal(read.params.get('q'), 'Amber');
+    assert.equal(read.params.get('search_fields'), '__none__');
+    assert.equal(read.params.has('channel_id'), false);
+    read.reply(path === 'history/activity' ? { activity: [] } : { totals: { filtered_watch_rows: 0 }, watch: [] });
+  }
+  await settle();
+  assert.equal($('#grid').querySelectorAll('.history-card').length, 0);
+});
+
 test('Admin starts two polls and two streams', async t => {
   const { $, last, streams } = await open(t, '/admin');
   last('admin/runtime/status').reply();
@@ -439,6 +454,49 @@ test('a closed event stream cannot reset a newer queue or log page', async t => 
   assert.equal(requests('admin/logs').length, 0);
 });
 
+test('channel tab count and rows use the same saved playlist visibility, not a prior playlist URL', async t => {
+  for (const enabled of [false, true]) {
+    const { $, click, last, requests, window } = await open(t, '/playlists/PLexample?vm=private', {
+      config: { filterPreferences: { 'playlist_videos.unavailable': enabled, 'playlist_videos.removed': enabled } },
+    });
+    last('playlists/PLexample').reply();
+    last('playlists/PLexample/videos').reply();
+    await settle();
+    assert.equal(last('playlists/PLexample/videos').params.get('public'), '0');
+    window.history.pushState({}, '', '/channels/UCexample');
+    window.dispatchEvent(new window.PopStateEvent('popstate'));
+    await settle();
+    last('channels/UCexample').reply();
+    await settle();
+    last('history/activity').reply();
+    last('history/search').reply();
+    await settle();
+    const count = last('videos');
+    const total = enabled ? 3 : 2;
+    assert.equal(count.params.get('limit'), '1');
+    assert.equal(count.params.get('offset'), '0');
+    assert.equal(count.params.get('unavailable'), enabled ? '1' : '0');
+    assert.equal(count.params.get('removed'), enabled ? '1' : '0');
+    assert.equal(count.params.get('public'), '1');
+    assert.equal(count.params.get('channel_id'), 'UCexample');
+    assert.equal(count.params.get('scope'), 'playlist');
+    count.reply({ total, results: [] });
+    await settle();
+    const tab = '[data-channel-tab="playlisted-videos"]';
+    assert.equal($(tab).textContent, 'Playlisted videos (' + total + ')');
+    click(tab);
+    await settle();
+    const list = last('videos');
+    assert.equal(requests('videos').length, 2);
+    assert.notEqual(list.params.get('limit'), '1');
+    const scope = req => [...req.params].filter(([key]) => key !== 'limit');
+    assert.deepEqual(scope(list), scope(count));
+    list.reply({ total, results: [] });
+    await settle();
+    assert.equal($(tab).textContent, 'Playlisted videos (' + total + ')');
+  }
+});
+
 test('channel History and lazy counts share zero, retry failures and keep the active total', async t => {
   const { $, click, last, requests } = await open(t, '/channels/UCexample');
   last('channels/UCexample').reply();
@@ -447,7 +505,7 @@ test('channel History and lazy counts share zero, retry failures and keep the ac
   last('history/search').reply();
   await settle();
   assert.match($('[data-channel-tab="history"]').textContent, /2/);
-  last('channels/UCexample/videos').reply({ total: 0 });
+  last('videos').reply({ total: 0 });
   last('channels/UCexample/playlists').reject(new Error('unavailable'));
   await settle();
   assert.match($('[data-channel-tab="playlisted-videos"]').textContent, /\(0\)/);
@@ -456,7 +514,7 @@ test('channel History and lazy counts share zero, retry failures and keep the ac
   last('channels/UCexample/playlists').reply();
   await settle();
   assert.equal(requests('history/search').length, 1);
-  assert.equal(requests('channels/UCexample/videos').length, 1);
+  assert.equal(requests('videos').length, 1);
   assert.match($('[data-channel-tab="playlists"]').textContent, /1/);
 });
 
@@ -676,6 +734,8 @@ test('inactive channel History count retries and a late old tab count cannot see
   await settle();
   const previous = last('history/search');
   assert.equal(previous.params.get('limit'), '1');
+  assert.equal(previous.params.get('channel_id'), 'UCexample');
+  assert.equal(previous.params.has('search_fields'), false);
   click('#refresh');
   await settle();
   previous.reply({ totals: { watch_rows: 87 } });
@@ -694,6 +754,29 @@ test('inactive channel History count retries and a late old tab count cannot see
   last('history/activity').reply();
   await settle();
   assert.match($('[data-channel-tab="history"]').textContent, /2/);
+});
+
+test('an inactive channel tab counts filtered watches and uses the same scope when opened', async t => {
+  const { $, click, last } = await open(t, '/channels/UCexample?tab=playlists');
+  last('channels/UCexample').reply();
+  await settle();
+  last('channels/UCexample/playlists').reply();
+  await settle();
+  const count = last('history/search');
+  const total = { filtered_watch_rows: 2, watch_rows: 900 };
+  count.reply({ totals: total });
+  await settle();
+  assert.equal($('[data-channel-tab="history"]').textContent, 'History (2)');
+  click('[data-channel-tab="history"]');
+  await settle();
+  const rows = last('history/search');
+  const scope = req => [...req.params].filter(([key]) => key !== 'limit');
+  assert.notEqual(rows.params.get('limit'), count.params.get('limit'));
+  assert.deepEqual(scope(rows), scope(count));
+  rows.reply({ ...responses['/api/history/search'], totals: total });
+  last('history/activity').reply();
+  await settle();
+  assert.equal($('[data-channel-tab="history"]').textContent, 'History (2)');
 });
 
 test('Admin stream errors and action polls follow the active document', async t => {
@@ -780,6 +863,43 @@ test('scoped and broad searches accept sparse and contributed counts', async t =
   assert.ok($(publicFilter));
 });
 
+test('channel count failures retry independently without replacing valid or inactive plugin totals', async t => {
+  const { $, click, last, window } = await open(t, '/channels/UCexample', { holdBootstrap: true });
+  const attempts = [];
+  const channelVideoTabs = ['valid', 'invalid', 'retry'].map(id => ({
+    id, label: id, capability: 'read',
+    async count(channel) {
+      attempts.push([id, channel.channel_id]);
+      if (id === 'retry' && attempts.length === 3) throw new Error('unavailable');
+      return { valid: 3, invalid: NaN, retry: 0 }[id];
+    },
+    async load() { return { videoIds: [], total: 0 }; },
+  }));
+  window.YTLibraryBrowserPlugins.register({ id: 'panel', channelVideoTabs });
+  last('bootstrap').reply({
+    ...responses['/api/bootstrap'],
+    plugins: [{ id: 'panel', enabled: true, state: 'ready', capabilities: ['read'] }],
+  });
+  await settle();
+  last('channels/UCexample').reply();
+  await settle();
+  last('history/activity').reply();
+  last('history/search').reply();
+  await settle();
+  const tab = id => $('[data-channel-tab="plugin-panel-' + id + '"]').textContent;
+  assert.equal(tab('valid'), 'valid (3)');
+  assert.equal(tab('invalid'), 'invalid (0)');
+  assert.equal(tab('retry'), 'retry (...)');
+  last('videos').reply({ results: [] });
+  click('[data-channel-tab="playlists"]');
+  await settle();
+  last('channels/UCexample/playlists').reply();
+  await settle();
+  assert.equal(tab('retry'), 'retry (0)');
+  assert.equal(tab('valid'), 'valid (3)');
+  assert.deepEqual(attempts, ['valid', 'invalid', 'retry', 'retry'].map(id => [id, 'UCexample']));
+});
+
 test('independent channel tabs retry a failed count and handle a zero fallback', async t => {
   const { $, click, last, requests } = await open(t, '/channels/UCexample?tab=playlists');
   last('channels/UCexample').reply();
@@ -793,9 +913,22 @@ test('independent channel tabs retry a failed count and handle a zero fallback',
   last('videos').reply({ total: 0, results: [] });
   await settle();
   assert.equal(requests('history/search').length, 2);
-  last('history/search').reply({});
+  last('history/search').reply({ totals: { watch_rows: 0 } });
   await settle();
   assert.match($('[data-channel-tab="history"]').textContent, /\(0\)/);
+});
+
+test('missing totals fall back to displayed History rows or zero', async t => {
+  for (const watch of [[], null]) {
+    const { $, last } = await open(t, '/channels/UCexample?tab=playlists');
+    last('channels/UCexample').reply({ title: 'Channel without ID' });
+    await settle();
+    last('channels/UCexample/playlists').reply();
+    await settle();
+    last('history/search').reply({ watch });
+    await settle();
+    assert.equal($('[data-channel-tab="history"]').textContent, 'History (0)');
+  }
 });
 
 test('back-forward cache restore rejects the old bootstrap, results and loading cleanup', async t => {

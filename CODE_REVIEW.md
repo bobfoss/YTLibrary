@@ -376,6 +376,7 @@ checks when evaluating that boundary; see [remaining work](TODO.md).
 | P53 | A cancelled or tiny History export could still read every provider in full. SQL cancellation could be lost or mask unrelated errors. | [Snapshot regressions](tests/test_plugin_history_snapshot.py) check preflight, one shared provider budget, lazy cancellation and release of interrupted reads. Provider failures stay separate from a host stop. |
 | P54 | A whole-second watch could appear newer than a later fraction of the same second. Reconciliation could attach progress to the wrong occurrence. | [Precision tests](tests/test_history_precision.py) compare SQL and Python ordering, aggregate timestamps, queue priority, provider matches and occurrence-owned progress. Exact ties retain the event-ID tie-break. No backfill. |
 | P55 | Channel-scoped Search included unidentified playlist slots, and an annotated video could return the opposite note label to its filter. | [HTTP regressions](tests/test_search_pipeline.py) compare filtered pages, totals and facets. Reuse the SQL video classifications before hydration and reserve unidentified slots for searches that can include them. |
+| P56 | The Playlisted videos tab counted a different set before opening. The active tab could also inherit temporary filters from the previous playlist. | [Document tests](tests/browser/documents.test.js) compare lazy one-row requests with active reads, saved preferences, filtered History totals and independent plugin retries. The channel-wide search remains separate. |
 
 ## Workflow inventory
 

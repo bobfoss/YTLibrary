@@ -1266,7 +1266,12 @@ a canonical ID are not offered to extensions. `context` is a frozen
 `video-detail`, and `clip-detail`; layout is `grid`, `compact`, or `detailed`
 where the view supports it. Channel details separate playlist-member videos
 from playlists owned by that channel, with independent tab URLs and layout
-preferences for both collections.
+preferences for both collections. Inactive native tab counts request the
+first row through the same reader as the active tab. Playlisted videos
+uses the saved playlist visibility preferences, not temporary choices on
+the last playlist. Its cached count includes that visibility. Channel-wide
+Search is separate from these tabs, including when only a filter is active.
+Plugin tabs supply their own count and paged loader.
 
 The host deduplicates descriptors by kind and ID, then calls `prepare` at most
 once per plugin for the rendered batch. A repeated history occurrence is still

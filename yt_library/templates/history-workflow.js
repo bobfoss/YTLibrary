@@ -1,6 +1,11 @@
 (function historyWorkflowModule(global) {
   'use strict';
 
+  function watchTotal(payload) {
+    return Number(payload?.totals?.filtered_watch_rows ?? payload?.totals?.watch_rows
+      ?? (Array.isArray(payload?.watch) ? payload.watch.length : 0));
+  }
+
   async function loadPage(options) {
     const {
       channelId = '',
@@ -18,12 +23,7 @@
       ? await fetchActivity(channelId)
       : initialActivity;
     if (!isCurrent()) return null;
-    const total = Number(
-      payload?.totals?.filtered_watch_rows
-      ?? payload?.totals?.watch_rows
-      ?? rows.length
-    );
-    return { activity, payload, rows, total };
+    return { activity, payload, rows, total: watchTotal(payload) };
   }
 
   function setHeatmapBusy(heatmap, busy) {
@@ -74,6 +74,7 @@
   }
 
   global.YTLibraryHistoryWorkflow = Object.freeze({
+    watchTotal,
     loadPage,
     runTransition,
   });

@@ -1517,7 +1517,7 @@ test('numbered browser pages navigate across scroll boundaries', () => {
 test('numbered browser pages cache and prefetch adjacent payloads', () => {
   const indexSource = source('index.js');
 
-  assert.match(indexSource, /async function fetchHistoryPage\(channelId = '', page = currentPage\)/);
+  assert.match(indexSource, /async function fetchHistoryPage\(channelId, page = currentPage, size = pageSizeNumber\(\)\)/);
   assert.match(indexSource, /function historyYearPagePrefetches\(channelId, rows\)/);
   assert.match(indexSource, /const shifts = historyActivityYearOffset > 0 \? \[1, -1\] : \[1\]/);
   assert.match(indexSource, /async function fetchOmniSearch\(query, page = currentPage\)/);

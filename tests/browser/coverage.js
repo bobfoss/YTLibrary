@@ -7,6 +7,7 @@ const { createInstrumenter } = require('istanbul-lib-instrument');
 const scopes = {
   '/library-client.js': [],
   '/browser-state.js': [],
+  '/history-workflow.js': ['watchTotal'],
   '/admin-plugin-packages.js': ['render', 'change', 'syncToggles'],
   '/admin.js': [
     'loadLogPage', 'fetchStatusJson', 'loadRuntimeStatus', 'loadStatus', 'scheduleActionPolls',
@@ -16,7 +17,9 @@ const scopes = {
   ],
   '/index.js': ['loadData', 'fetchViewData', 'scheduleAdjacentPagePrefetch',
     'clipViewsLabel', 'clipDurationLabel',
-    'cachedChannelTabCount', 'storeChannelTabCount'],
+    'channelTabCountKey', 'cachedChannelTabCount', 'storeChannelTabCount',
+    'fetchChannelPlaylistedVideos', 'fetchChannelPlaylists', 'fetchChannelTabCount',
+    'fetchHistoryPage', 'hydrateChannelTabCounts'],
 };
 const instrument = createInstrumenter();
 const hits = {};
