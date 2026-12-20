@@ -28,7 +28,7 @@ from contextlib import closing, contextmanager
 from datetime import date, datetime, timedelta, timezone
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .thumbnails import ThumbnailKind, store_thumbnail
@@ -163,6 +163,7 @@ HISTORY_BATCH_SIZE = 1000
 RECENT_HISTORY_BATCH_SIZE = 200
 HISTORY_BATCH_DELAY_SECONDS = 10.0
 RECENT_HISTORY_OVERLAP_DAYS = 2
+YOUTUBE_HISTORY_URL = "https://www.youtube.com/feed/history"
 DEFAULT_DISPLAY_TIMEZONE = "UTC"
 
 
@@ -568,13 +569,26 @@ def load_cookie_jar(cookie_file: Path) -> http.cookiejar.MozillaCookieJar:
         return read_netscape_jar(normalized, include_expired=True)
 
 
-def archivarix_session_status(cookie_file: Path, now: float | None = None) -> tuple[bool, str]:
+@dataclass(frozen=True, slots=True)
+class SessionCheck:
+    """Service evidence, separate from explanatory text and debug fields."""
+
+    status: Literal["valid", "missing", "expired", "rejected", "error"]
+    message: str = ""
+    diagnostics: str = ""
+
+    @property
+    def valid(self) -> bool:
+        return self.status == "valid"
+
+
+def archivarix_session_status(cookie_file: Path, now: float | None = None) -> SessionCheck:
     """Return whether the local Archivarix login session is still usable."""
     now = time.time() if now is None else now
     try:
         jar = load_cookie_jar(cookie_file)
     except OSError:
-        return False, "Archivarix cookie file could not be read"
+        return SessionCheck("error", "Archivarix cookie file could not be read")
     sessions = [
         cookie
         for cookie in jar
@@ -582,11 +596,11 @@ def archivarix_session_status(cookie_file: Path, now: float | None = None) -> tu
         and matches_cookie_domain(cookie.domain, ("archivarix.net",))
     ]
     if not sessions:
-        return False, "Archivarix login session cookie is missing"
+        return SessionCheck("missing", "Archivarix login session cookie is missing")
     session = max(sessions, key=lambda cookie: cookie.expires or float("inf"))
     if session.expires is not None and session.expires <= now:
-        return False, "Archivarix login session cookie has expired"
-    return True, ""
+        return SessionCheck("expired", "Archivarix login session cookie has expired")
+    return SessionCheck("valid")
 
 
 def archivarix_timeout_error(exc: BaseException) -> bool:
@@ -766,34 +780,33 @@ def youtube_session_status(
     now: float | None = None,
     verify_remote: bool = False,
     proxy_url: str = "",
-) -> tuple[bool, str]:
-    """Return whether local YouTube cookies are current and, optionally, accepted by YouTube."""
+) -> SessionCheck:
+    """Check local expiry; the optional History probe also needs positive login evidence."""
     now = time.time() if now is None else now
     try:
         sessions = youtube_auth_cookies(cookie_file)
     except OSError:
-        return False, "YouTube cookie file could not be read"
+        return SessionCheck("error", "YouTube cookie file could not be read")
     if not sessions:
-        return False, "YouTube login cookies are missing"
+        return SessionCheck("missing", "YouTube login cookies are missing")
     if not any(cookie.expires is None or cookie.expires > now for cookie in sessions):
-        return False, "YouTube login cookies have expired"
-    if verify_remote:
-        try:
-            page = request_text(
-                load_cookie_opener(cookie_file, proxy_url),
-                "https://www.youtube.com/feed/history",
-            )
-        except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError) as exc:
-            proxy_error = proxy_unavailable_error(exc, proxy_url)
-            if proxy_error:
-                raise proxy_error from exc
-            return False, youtube_request_error_diagnostics(exc, "history authentication check")
-        if "Watch history isn't viewable when signed out" in page:
-            return False, (
-                "YouTube login session is not accepted by YouTube; "
-                + youtube_page_diagnostics(page, "history authentication check")
-            )
-    return True, ""
+        return SessionCheck("expired", "YouTube login cookies have expired")
+    if not verify_remote:
+        return SessionCheck("valid")
+    try:
+        page = request_text(load_cookie_opener(cookie_file, proxy_url), YOUTUBE_HISTORY_URL)
+    except OSError as exc:
+        proxy_error = proxy_unavailable_error(exc, proxy_url)
+        if proxy_error:
+            raise proxy_error from exc
+        return SessionCheck("error", youtube_request_error_diagnostics(exc, "history authentication check"))
+    state = history_page_login_state(page)
+    if state is True:
+        return SessionCheck("valid")
+    diagnostics = youtube_page_diagnostics(page, "history authentication check")
+    if state is False:
+        return SessionCheck("rejected", "YouTube login session is not accepted by YouTube", diagnostics)
+    return SessionCheck("error", "YouTube history page did not confirm login", diagnostics)
 
 
 def youtube_page_login_state(html_text: str) -> bool | None:
@@ -803,23 +816,33 @@ def youtube_page_login_state(html_text: str) -> bool | None:
     return match.group(1) == "true"
 
 
+_HISTORY_SIGNED_OUT = (
+    "Watch history isn't viewable when signed out",
+    "Keep track of what you watch",
+)
+
+
+def history_page_login_state(page: str) -> bool | None:
+    """History-specific signed-out messages are stronger than incidental login links."""
+    if any(marker in page for marker in _HISTORY_SIGNED_OUT):
+        return False
+    return youtube_page_login_state(page)
+
+
 def youtube_page_requires_login(html_text: str) -> bool:
     login_state = youtube_page_login_state(html_text)
     if login_state is not None:
         return not login_state
-    markers = (
-        "ServiceLogin",
-        "accounts.google.com/ServiceLogin",
-        "Watch history isn't viewable when signed out",
-        "Keep track of what you watch",
-    )
-    return any(marker in (html_text or "") for marker in markers)
+    return any(marker in (html_text or "") for marker in ("ServiceLogin", *_HISTORY_SIGNED_OUT))
 
 
 class YouTubeAuthenticationError(RuntimeError):
-    def __init__(self, message: str, diagnostics: str = "") -> None:
+    def __init__(
+        self, message: str, diagnostics: str = "", *, status: Literal["expired", "rejected"] = "rejected",
+    ) -> None:
         super().__init__(message)
         self.diagnostics = diagnostics
+        self.status = status
 
 
 class YouTubeBotChallenge(YouTubeAuthenticationError):
@@ -2818,10 +2841,9 @@ def fetch_youtube_history_web(
         urllib.request.HTTPCookieProcessor(jar),
         *socks5_proxy_handlers(proxy_url),
     )
-    referer = "https://www.youtube.com/feed/history"
+    referer = YOUTUBE_HISTORY_URL
     page = request_text(opener, referer)
-    if (youtube_page_login_state(page) is False or "Watch history isn't viewable when signed out" in page
-            or "Keep track of what you watch" in page):
+    if history_page_login_state(page) is False:
         raise YouTubeAuthenticationError("YouTube history page is not signed in with the provided cookie file.")
     config = extract_ytcfg(page)
     api_key = config.get("INNERTUBE_API_KEY", "")
@@ -8233,7 +8255,7 @@ def record_youtube_access_failure(conn: sqlite3.Connection, exc: YouTubeAuthenti
     if isinstance(exc, YouTubeBotChallenge):
         hold_worker_queue(conn, "youtube", "bot_challenge", str(exc))
     else:
-        record_cookie_auth_status(conn, "youtube", cookie_auth_failure_status(str(exc)), str(exc))
+        record_cookie_auth_status(conn, "youtube", exc.status, str(exc))
 
 
 def clear_cookie_auth_status(conn: sqlite3.Connection, service: str) -> bool:
@@ -8246,19 +8268,6 @@ def clear_cookie_auth_status(conn: sqlite3.Connection, service: str) -> bool:
             (service,),
         ).rowcount
     )
-
-
-def cookie_auth_failure_status(message: str) -> str:
-    normalized = str(message or "").casefold()
-    if "expired" in normalized:
-        return "expired"
-    if "missing" in normalized:
-        return "missing"
-    if "could not be read" in normalized:
-        return "error"
-    if "youtube request failed" in normalized:
-        return "error"
-    return "rejected"
 
 
 def set_external_service_block(

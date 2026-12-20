@@ -19,7 +19,7 @@ class RecoveryTransactionTests(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.database = config_path(load_config(create_library(self.root / "library")), "database")
         self.conn = self.enterContext(closing(core.connect(self.database)))
-        self.enterContext(patch.object(workers.recovery, "archivarix_session_status", return_value=(True, "")))
+        self.enterContext(patch.object(workers.recovery, "archivarix_session_status", return_value=core.SessionCheck("valid")))
         self.opener = self.enterContext(patch.object(workers.recovery, "load_cookie_opener", return_value=object()))
         self.recover = self.enterContext(patch.object(workers.recovery, "recover_archivarix_video"))
 

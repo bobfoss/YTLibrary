@@ -23,7 +23,7 @@ class ClipJobTests(unittest.TestCase):
         self.db = self.enterContext(closing(core.connect(self.paths.database)))
         self.worker = workers.ClipWorker()
         self.opener = self.enterContext(patch.object(workers.clips, "load_cookie_opener"))
-        self.session = self.enterContext(patch.object(workers.clips, "youtube_session_status", return_value=(True, "")))
+        self.session = self.enterContext(patch.object(workers.clips, "youtube_session_status", return_value=core.SessionCheck("valid")))
         self.feed = self.enterContext(patch.object(workers.clips, "fetch_current_youtube_clips"))
         self.fetch = self.enterContext(patch.object(workers.clips, "fetch_clip_metadata"))
         self.images = self.enterContext(patch.object(core, "request_bytes", return_value=(b"fixture", "image/png")))
@@ -110,7 +110,7 @@ class ClipJobTests(unittest.TestCase):
 
     def test_local_authentication_failure_does_not_start_request_or_consume_job(self) -> None:
         self.paths.youtube_cookies.touch()
-        self.session.return_value = (False, "Session expired")
+        self.session.return_value = core.SessionCheck("expired", "Session expired")
         self.run_job(self.enqueue())
         self.assertEqual(core.worker_queue_count(self.db), 1)
         self.assertIn("expired", self.worker.blocked_reason())

@@ -43,7 +43,7 @@ class WorkerQueueTests(unittest.TestCase):
                 opener.open.side_effect = urllib.error.HTTPError("https://www.youtube.com", 429, "Too Many Requests", {}, None)
                 with (
                     patch("yt_library.workers.clips.load_cookie_opener", return_value=opener),
-                    patch("yt_library.workers.clips.youtube_session_status", return_value=(True, "")),
+                    patch("yt_library.workers.clips.youtube_session_status", return_value=core.SessionCheck("valid")),
                 ):
                     ClipWorker()._run("clip-run", db, cookie, row, "")
                 self.assertEqual(core.worker_queue_rows(conn)[0]["queue_id"], row["queue_id"])
@@ -786,9 +786,9 @@ class WorkerQueueTests(unittest.TestCase):
             with (
                 patch(
                     "yt_library.workers.metadata.youtube_session_status",
-                    return_value=(False, "YouTube login session is not accepted by YouTube"),
+                    return_value=core.SessionCheck("rejected", "YouTube login session is not accepted by YouTube"),
                 ),
-                patch("yt_library.workers.recovery.archivarix_session_status", return_value=(True, "ok")),
+                patch("yt_library.workers.recovery.archivarix_session_status", return_value=core.SessionCheck("valid")),
                 patch("yt_library.workers.metadata.load_cookie_opener", return_value=object()),
                 patch("yt_library.workers.recovery.load_cookie_opener", return_value=object()),
                 patch(
@@ -867,7 +867,7 @@ class WorkerQueueTests(unittest.TestCase):
             with (
                 patch("yt_library.workers.metadata.load_cookie_opener", return_value=object()),
                 patch("yt_library.workers.recovery.load_cookie_opener", return_value=object()),
-                patch("yt_library.workers.recovery.archivarix_session_status", return_value=(True, "")),
+                patch("yt_library.workers.recovery.archivarix_session_status", return_value=core.SessionCheck("valid")),
                 patch(
                     "yt_library.workers.metadata.fetch_watch_metadata",
                     side_effect=network.ProxyUnavailableError(
@@ -1103,7 +1103,7 @@ class WorkerQueueTests(unittest.TestCase):
 
             worker = PlaceholderRecoveryWorker()
             with (
-                patch("yt_library.workers.recovery.archivarix_session_status", return_value=(True, "")),
+                patch("yt_library.workers.recovery.archivarix_session_status", return_value=core.SessionCheck("valid")),
                 patch("yt_library.workers.recovery.load_cookie_opener", return_value=object()),
                 patch(
                     "yt_library.workers.recovery.recover_archivarix_video",
@@ -1402,7 +1402,7 @@ class WorkerQueueTests(unittest.TestCase):
             with (
                 patch(
                     "yt_library.workers.metadata.youtube_session_status",
-                    return_value=(True, ""),
+                    return_value=core.SessionCheck("valid"),
                 ) as session_status,
                 patch(
                     "yt_library.workers.diagnostics.probe_youtube_authentication_ytdlp",
@@ -2051,7 +2051,7 @@ class WorkerQueueTests(unittest.TestCase):
                     "yt_library.workers.playlists.scan_playlist_ytdlp",
                     return_value=(ytdlp_videos, {}),
                 ),
-                patch("yt_library.workers.playlists.youtube_session_status", return_value=(True, "")),
+                patch("yt_library.workers.playlists.youtube_session_status", return_value=core.SessionCheck("valid")),
                 patch(
                     "yt_library.workers.playlists.scan_playlist_videos",
                     return_value=[ytdlp_videos[0]],
@@ -2541,7 +2541,7 @@ class WorkerQueueTests(unittest.TestCase):
                 patch("yt_library.workers.playlists.request_text", return_value="header page"),
                 patch("yt_library.workers.playlists.extract_playlist_metadata", return_value=header),
                 patch("yt_library.workers.playlists.scan_playlist_ytdlp", return_value=(ytdlp_videos, {})),
-                patch("yt_library.workers.playlists.youtube_session_status", return_value=(True, "")),
+                patch("yt_library.workers.playlists.youtube_session_status", return_value=core.SessionCheck("valid")),
                 patch("yt_library.workers.playlists.scan_playlist_videos", return_value=web_videos) as scan_web,
                 patch("yt_library.workers.playlists.save_playlist_scan", return_value=(2, 0)),
                 patch("yt_library.workers.playlists.enqueue_placeholder_recovery_targets", return_value={"inserted": 0}),
@@ -2983,7 +2983,7 @@ class WorkerQueueTests(unittest.TestCase):
                 patch("yt_library.workers.playlists.request_text", return_value="header page"),
                 patch("yt_library.workers.playlists.extract_playlist_metadata", return_value=header),
                 patch("yt_library.workers.playlists.scan_playlist_ytdlp", return_value=(ytdlp_videos, {})),
-                patch("yt_library.workers.playlists.youtube_session_status", return_value=(True, "")),
+                patch("yt_library.workers.playlists.youtube_session_status", return_value=core.SessionCheck("valid")),
                 patch("yt_library.workers.playlists.scan_playlist_videos", return_value=web_videos) as scan_web,
                 patch("yt_library.workers.playlists.save_playlist_scan", return_value=(167, 1)) as save_scan,
                 patch("yt_library.workers.playlists.enqueue_placeholder_recovery_targets", return_value={"inserted": 0}),
@@ -3436,7 +3436,7 @@ class WorkerQueueTests(unittest.TestCase):
                 return None, "", "", "stopped", "Stop requested"
 
             with (
-                patch("yt_library.workers.recovery.archivarix_session_status", return_value=(True, "")),
+                patch("yt_library.workers.recovery.archivarix_session_status", return_value=core.SessionCheck("valid")),
                 patch("yt_library.workers.recovery.load_cookie_opener", return_value=object()),
                 patch("yt_library.workers.recovery.recover_archivarix_video", side_effect=stop_during_recovery),
             ):
@@ -3486,7 +3486,7 @@ class WorkerQueueTests(unittest.TestCase):
 
             worker = PlaceholderRecoveryWorker()
             with (
-                patch("yt_library.workers.recovery.archivarix_session_status", return_value=(True, "")),
+                patch("yt_library.workers.recovery.archivarix_session_status", return_value=core.SessionCheck("valid")),
                 patch("yt_library.workers.recovery.load_cookie_opener", return_value=object()),
                 patch(
                     "yt_library.workers.recovery.recover_archivarix_video",
@@ -3618,7 +3618,7 @@ class WorkerQueueTests(unittest.TestCase):
 
             worker = PlaceholderRecoveryWorker()
             with (
-                patch("yt_library.workers.recovery.archivarix_session_status", return_value=(True, "")),
+                patch("yt_library.workers.recovery.archivarix_session_status", return_value=core.SessionCheck("valid")),
                 patch("yt_library.workers.recovery.load_cookie_opener", return_value=object()),
                 patch(
                     "yt_library.workers.recovery.recover_archivarix_video",
@@ -3693,7 +3693,7 @@ class WorkerQueueTests(unittest.TestCase):
                 conn.close()
 
             with (
-                patch("yt_library.workers.recovery.archivarix_session_status", return_value=(True, "")),
+                patch("yt_library.workers.recovery.archivarix_session_status", return_value=core.SessionCheck("valid")),
                 patch("yt_library.workers.recovery.load_cookie_opener", return_value=object()),
                 patch(
                     "yt_library.workers.recovery.recover_archivarix_video",
@@ -3759,7 +3759,7 @@ class WorkerQueueTests(unittest.TestCase):
 
             worker = PlaceholderRecoveryWorker()
             with (
-                patch("yt_library.workers.recovery.archivarix_session_status", return_value=(True, "")),
+                patch("yt_library.workers.recovery.archivarix_session_status", return_value=core.SessionCheck("valid")),
                 patch("yt_library.workers.recovery.load_cookie_opener", return_value=object()),
                 patch(
                     "yt_library.workers.recovery.recover_archivarix_video",
@@ -3819,7 +3819,7 @@ class WorkerQueueTests(unittest.TestCase):
 
             worker = PlaceholderRecoveryWorker()
             with (
-                patch("yt_library.workers.recovery.archivarix_session_status", return_value=(True, "")),
+                patch("yt_library.workers.recovery.archivarix_session_status", return_value=core.SessionCheck("valid")),
                 patch("yt_library.workers.recovery.load_cookie_opener", return_value=object()),
                 patch(
                     "yt_library.workers.recovery.recover_archivarix_video",
@@ -3876,7 +3876,7 @@ class WorkerQueueTests(unittest.TestCase):
             with (
                 patch(
                     "yt_library.workers.recovery.archivarix_session_status",
-                    return_value=(False, "Archivarix cookie expired"),
+                    return_value=core.SessionCheck("expired", "Archivarix cookie expired"),
                 ),
                 patch("yt_library.workers.recovery.recover_archivarix_video") as recover,
             ):

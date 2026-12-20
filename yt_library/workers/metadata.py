@@ -10,7 +10,6 @@ from typing import Any
 from ..core import (
     channel_metadata_status,
     connect,
-    cookie_auth_failure_status,
     DEFAULT_DISPLAY_TIMEZONE,
     enqueue_placeholder_recovery_item,
     fetch_channel_metadata,
@@ -151,20 +150,20 @@ class MetadataWorker(_ThreadWorkerLifecycle):
                     break
                 row = rows[0]
                 if cookie_file.exists():
-                    session_valid, session_message = youtube_session_status(
+                    session = youtube_session_status(
                         cookie_file,
                         verify_remote=False,
                         proxy_url=proxy_url,
                     )
-                    if not session_valid:
-                        authentication_error = f"Metadata worker stopped: {session_message}"
+                    if not session.valid:
+                        authentication_error = f"Metadata worker stopped: {session.message}"
                         self._set_blocked_reason(authentication_error)
                         with conn:
                             record_cookie_auth_status(
                                 conn,
                                 "youtube",
-                                cookie_auth_failure_status(session_message),
-                                session_message,
+                                session.status,
+                                session.message,
                             )
                             runs.finish(
                                 run_id,

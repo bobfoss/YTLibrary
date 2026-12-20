@@ -16,7 +16,6 @@ from ..core import (
     cache_channel_thumbnail,
     cache_thumbnail,
     connect,
-    cookie_auth_failure_status,
     DEFAULT_DISPLAY_TIMEZONE,
     enqueue_placeholder_recovery_targets,
     enqueue_playlist_metadata_targets,
@@ -377,15 +376,14 @@ def _web_fallback(
     conn: sqlite3.Connection, job: _PlaylistJob, opener: OpenerDirector, proxy_url: str, scan: _Enumeration,
     ytdlp_error: str,
 ) -> tuple[int, str]:
-    valid, message = youtube_session_status(job.cookie_file, verify_remote=True, proxy_url=proxy_url)
-    if not valid:
-        reason = cookie_auth_failure_status(message)
-        if reason in {"rejected", "expired"}:
-            raise YouTubeAuthenticationError(message)
-        scan.reject(f"skipping: {message}")
-        scan.diagnostics = youtube_cookie_diagnostics(job.cookie_file)
+    session = youtube_session_status(job.cookie_file, verify_remote=True, proxy_url=proxy_url)
+    if not session.valid:
+        if session.status in {"rejected", "expired"}:
+            raise YouTubeAuthenticationError(session.message, session.diagnostics, status=session.status)
+        scan.reject(f"skipping: {session.message}")
+        scan.diagnostics = session.diagnostics or youtube_cookie_diagnostics(job.cookie_file)
         with conn:
-            record_cookie_auth_status(conn, "youtube", reason, message)
+            record_cookie_auth_status(conn, "youtube", session.status, session.message)
         return 0, ""
     with conn:
         record_cookie_auth_status(conn, "youtube", "valid", "Authenticated YouTube playlist request accepted.")

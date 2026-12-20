@@ -175,6 +175,15 @@ for YouTube), and only the local YouTube and Archivarix readers support
 legacy exports with text before the Netscape header. A local expiry check
 does not establish which account the service currently recognizes.
 
+Pass the observed session status separately from the message and diagnostics.
+Clip, metadata, playlist and recovery workers must not derive queue policy
+from those strings. History collection and the playlist fallback's remote
+History check share explicit sign-out evidence. Only a confirmed sign-in
+passes that remote check. A generic page or transport error is a failed
+check, not a rejection. Keep its prior playlist membership; only rejection
+or expiry triggers the YouTube cookie hold. Challenges, proxy failure and
+rate limiting have separate stop rules.
+
 Different database filenames alone do not isolate two configurations.
 Before concurrent tests, use the [offline storage comparison](tests/README.md#offline-libraries).
 It reports overlapping configured locations, including SQLite sidecars,

@@ -14,7 +14,7 @@ from ..core import (
     archivarix_session_status,
     archivarix_timeout_error,
     connect,
-    cookie_auth_failure_status,
+    SessionCheck,
     load_cookie_opener,
     log_placeholder_recovery_event,
     placeholder_worker_queue_rows,
@@ -165,36 +165,36 @@ class PlaceholderRecoveryWorker(_ThreadWorkerLifecycle):
                     runs.finish(run_id, status="stopped", message="Stop requested")
                     log_placeholder_recovery_event(conn, run_id, "warn", "Stop requested", video_id)
                 return
-            session_valid, session_message = (
-                (True, "")
+            session = (
+                SessionCheck("valid")
                 if recovery_options["no_api"]
                 else archivarix_session_status(archivarix_cookie_file)
             )
-            if not session_valid:
-                self._set_blocked_reason(session_message)
+            if not session.valid:
+                self._set_blocked_reason(session.message)
                 with conn:
                     record_cookie_auth_status(
                         conn,
                         "archivarix",
-                        cookie_auth_failure_status(session_message),
-                        session_message,
+                        session.status,
+                        session.message,
                     )
                     set_external_service_block(
                         conn,
                         "archivarix",
                         "authentication_error",
-                        session_message,
+                        session.message,
                         run_id=run_id,
                         queue_id=queue_id,
                     )
                     runs.finish(
                         run_id,
                         status="blocked",
-                        message=session_message,
+                        message=session.message,
                         recovery_status="authentication_error",
                         failed=1,
                     )
-                    log_placeholder_recovery_event(conn, run_id, "warn", session_message, video_id)
+                    log_placeholder_recovery_event(conn, run_id, "warn", session.message, video_id)
                 return
             archivarix_opener = load_cookie_opener(archivarix_cookie_file, proxy_url)
             status = "not_found"

@@ -791,15 +791,15 @@ class CoreHelperTests(unittest.TestCase):
                 self.expires = expires
 
         with patch("yt_library.core.load_cookie_jar", return_value=[Cookie(200)]):
-            self.assertEqual(core.archivarix_session_status(Path("unused"), now=100), (True, ""))
+            self.assertEqual(core.archivarix_session_status(Path("unused"), now=100), core.SessionCheck("valid"))
         with patch("yt_library.core.load_cookie_jar", return_value=[Cookie(100)]):
-            valid, message = core.archivarix_session_status(Path("unused"), now=100)
-            self.assertFalse(valid)
-            self.assertIn("expired", message)
+            check = core.archivarix_session_status(Path("unused"), now=100)
+            self.assertEqual(check.status, "expired")
+            self.assertIn("expired", check.message)
         with patch("yt_library.core.load_cookie_jar", return_value=[]):
-            valid, message = core.archivarix_session_status(Path("unused"), now=100)
-            self.assertFalse(valid)
-            self.assertIn("missing", message)
+            check = core.archivarix_session_status(Path("unused"), now=100)
+            self.assertEqual(check.status, "missing")
+            self.assertIn("missing", check.message)
 
     def test_archivarix_quota_text_is_detected(self) -> None:
         self.assertEqual(
@@ -864,18 +864,18 @@ class CoreHelperTests(unittest.TestCase):
             "yt_library.core.load_cookie_jar",
             return_value=[Cookie("SID", ".youtube.com", 200)],
         ):
-            self.assertEqual(core.youtube_session_status(Path("unused"), now=100), (True, ""))
+            self.assertEqual(core.youtube_session_status(Path("unused"), now=100), core.SessionCheck("valid"))
         with patch(
             "yt_library.core.load_cookie_jar",
             return_value=[Cookie("SID", ".youtube.com", 100)],
         ):
-            valid, message = core.youtube_session_status(Path("unused"), now=100)
-            self.assertFalse(valid)
-            self.assertIn("expired", message)
+            check = core.youtube_session_status(Path("unused"), now=100)
+            self.assertEqual(check.status, "expired")
+            self.assertIn("expired", check.message)
         with patch("yt_library.core.load_cookie_jar", return_value=[]):
-            valid, message = core.youtube_session_status(Path("unused"), now=100)
-            self.assertFalse(valid)
-            self.assertIn("missing", message)
+            check = core.youtube_session_status(Path("unused"), now=100)
+            self.assertEqual(check.status, "missing")
+            self.assertIn("missing", check.message)
         with (
             patch(
                 "yt_library.core.load_cookie_jar",
@@ -887,9 +887,9 @@ class CoreHelperTests(unittest.TestCase):
                 return_value="Watch history isn't viewable when signed out",
             ),
         ):
-            valid, message = core.youtube_session_status(Path("unused"), now=100, verify_remote=True)
-            self.assertFalse(valid)
-            self.assertIn("not accepted", message)
+            check = core.youtube_session_status(Path("unused"), now=100, verify_remote=True)
+            self.assertEqual(check.status, "rejected")
+            self.assertIn("not accepted", check.message)
 
     def test_youtube_page_authentication_uses_logged_in_state(self) -> None:
         logged_in = 'ytcfg.set({"LOGGED_IN":true}); ServiceLogin recaptcha'
@@ -5309,19 +5309,30 @@ class CoreHelperTests(unittest.TestCase):
             finally:
                 conn.close()
 
-    def test_cookie_auth_failure_status_distinguishes_known_failures(self) -> None:
-        self.assertEqual(
-            core.cookie_auth_failure_status("Archivarix cookie expired"),
-            "expired",
-        )
-        self.assertEqual(
-            core.cookie_auth_failure_status("Cookie file is missing"),
-            "missing",
-        )
-        self.assertEqual(
-            core.cookie_auth_failure_status("YouTube login session was rejected"),
-            "rejected",
-        )
+    def test_access_failure_uses_observed_status_not_diagnostic_words(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        conn = migrated_connection(root / "library.sqlite3")
+        self.addCleanup(conn.close)
+        for status in ("expired", "rejected"):
+            with self.subTest(status=status), conn:
+                core.clear_external_service_block(conn, "youtube")
+                exc = core.YouTubeAuthenticationError(
+                    "session expired or missing", "player_status=missing", status=status,
+                )
+                core.record_youtube_access_failure(conn, exc)
+                self.assertEqual(core.cookie_auth_statuses(conn)["youtube"]["status"], status)
+                self.assertEqual(core.external_service_block(conn, "youtube")["reason_code"], f"cookies_{status}")
+
+    def test_unknown_cookie_state_or_service_never_creates_a_status(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        conn = migrated_connection(root / "library.sqlite3")
+        self.addCleanup(conn.close)
+        for service, status in (("unknown", "valid"), ("google", "other")):
+            with self.assertRaises(ValueError):
+                core.record_cookie_auth_status(conn, service, status)
+        with self.assertRaises(ValueError):
+            core.clear_cookie_auth_status(conn, "other")
+        self.assertEqual(conn.execute("SELECT COUNT(*) FROM cookie_auth_status").fetchone()[0], 0)
 
     def test_cookie_auth_status_logs_each_unusable_transition_once(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

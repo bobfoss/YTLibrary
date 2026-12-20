@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from tests.library_fixture import PLAYLIST, VIDEO, create_library
+from tests.test_cookie_files import netscape_cookie
 from yt_library import core, workers
 from yt_library.application.paths import LibraryPaths
 from yt_library.config import load_config
@@ -324,8 +325,22 @@ class FeedTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "incomplete"):
             core.fetch_youtube_history_web(self.cookie, start=3)
 
-    def test_history_rejects_explicit_signed_out_state_before_fetch(self) -> None:
-        self.html.return_value = self.html.return_value.replace("true", "false")
-        with self.assertRaises(core.YouTubeAuthenticationError):
-            core.fetch_youtube_history_web(self.cookie)
+    def test_session_probe_and_history_fetch_share_explicit_signout_signals(self) -> None:
+        self.cookie.write_bytes(netscape_cookie("youtube.com"))
+        base = self.html.return_value
+        for page in (
+            base.replace("true", "false"), "Watch history isn't viewable when signed out",
+            "Keep track of what you watch",
+        ):
+            with self.subTest(page=page):
+                self.html.return_value = page
+                check = core.youtube_session_status(self.cookie, verify_remote=True)
+                self.assertEqual(check.status, "rejected")
+                self.assertIn("player_status=missing", check.diagnostics)
+                with self.assertRaises(core.YouTubeAuthenticationError):
+                    core.fetch_youtube_history_web(self.cookie)
         self.api.assert_not_called()
+        self.html.return_value = base + " ServiceLogin"
+        self.api.return_value = {"contents": [history(VIDEO)]}
+        self.assertEqual(core.youtube_session_status(self.cookie, verify_remote=True), core.SessionCheck("valid"))
+        self.assertEqual(core.fetch_youtube_history_web(self.cookie)[0]["video_id"], VIDEO)

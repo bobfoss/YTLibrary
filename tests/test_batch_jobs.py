@@ -109,7 +109,7 @@ class BatchTests(unittest.TestCase):
         for name, failure, status in (
             ("rate_limit", QueueRateLimitStop("429"), "stopped"),
             ("timeout", TimeoutError("offline"), "error"),
-            ("expired", core.YouTubeAuthenticationError("session expired"), "error"),
+            ("expired", core.YouTubeAuthenticationError("session expired", status="expired"), "error"),
             ("proxy", ProxyUnavailableError("unreachable"), "blocked"),
             ("proxy-again", ProxyUnavailableError("unreachable"), "blocked"),
         ):

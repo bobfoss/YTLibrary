@@ -273,7 +273,7 @@ class ObservationTests(unittest.TestCase):
 
     def run_recovery(self, run_id: str, payload: dict) -> None:
         with (
-            patch.object(workers.recovery, "archivarix_session_status", return_value=(True, "")),
+            patch.object(workers.recovery, "archivarix_session_status", return_value=core.SessionCheck("valid")),
             patch.object(workers.recovery, "load_cookie_opener", return_value=object()),
             patch.object(workers.recovery, "recover_archivarix_video", return_value=(payload, "", "", "found", "")),
         ):

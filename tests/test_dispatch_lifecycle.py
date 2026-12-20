@@ -132,7 +132,7 @@ class DispatchTests(unittest.TestCase):
         opener.open.side_effect = urllib.error.HTTPError("https://www.youtube.com", 429, "Limited", {}, None)
         with (
             patch.object(workers.clips, "load_cookie_opener", return_value=opener),
-            patch.object(workers.clips, "youtube_session_status", return_value=(True, "")),
+            patch.object(workers.clips, "youtube_session_status", return_value=core.SessionCheck("valid")),
         ):
             self.run_queue()
         self.assertTrue(self.dispatcher._stop.is_set())

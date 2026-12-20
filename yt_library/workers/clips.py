@@ -11,7 +11,6 @@ from ..core import (
     cache_channel_thumbnail,
     cache_video_thumbnail,
     connect,
-    cookie_auth_failure_status,
     enqueue_clip_item,
     enqueue_metadata_item,
     fetch_clip_metadata,
@@ -95,20 +94,20 @@ class ClipWorker(_ThreadWorkerLifecycle):
                         "YouTube cookie file is not configured.",
                     )
             if cookie_file.exists():
-                session_valid, session_message = youtube_session_status(
+                session = youtube_session_status(
                     cookie_file,
                     verify_remote=False,
                     proxy_url=proxy_url,
                 )
-                if not session_valid:
-                    message = f"Clip worker stopped: {session_message}"
+                if not session.valid:
+                    message = f"Clip worker stopped: {session.message}"
                     self._set_blocked_reason(message)
                     with conn:
                         record_cookie_auth_status(
                             conn,
                             "youtube",
-                            cookie_auth_failure_status(session_message),
-                            session_message,
+                            session.status,
+                            session.message,
                         )
                         log_worker_event(conn, run_id, "clip error", message, clip_id)
                     return

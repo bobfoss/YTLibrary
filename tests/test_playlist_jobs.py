@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from tests.library_fixture import CHANNEL, PLAYLIST, VIDEO, create_library
+from tests.test_cookie_files import netscape_cookie
 from yt_library import core, workers
 from yt_library.network import ProxyUnavailableError
 from yt_library.request_pacing import QueueRateLimitStop
@@ -36,7 +37,7 @@ class PlaylistJobTests(unittest.TestCase):
                                                             return_value={}))
         self.extract = self.enterContext(patch.object(workers.playlists, "scan_playlist_ytdlp", return_value=(videos(VIDEO), {})))
         self.web = self.enterContext(patch.object(workers.playlists, "scan_playlist_videos", return_value=[]))
-        self.session = self.enterContext(patch.object(workers.playlists, "youtube_session_status", return_value=(True, "")))
+        self.session = self.enterContext(patch.object(workers.playlists, "youtube_session_status", return_value=core.SessionCheck("valid")))
         self.dates = self.enterContext(patch.object(workers.playlists, "collect_playlist_dates"))
         self.cover = self.enterContext(patch.object(workers.playlists, "cache_thumbnail", return_value="thumbs/playlist.png"))
         self.avatar = self.enterContext(patch.object(workers.playlists, "cache_channel_thumbnail", return_value="video_thumbs/channel.png"))
@@ -135,14 +136,60 @@ class PlaylistJobTests(unittest.TestCase):
         self.dates.assert_not_called()
         self.web.assert_not_called()
 
+    def test_history_rejection_holds_same_playlist_until_authenticated_retry(self) -> None:
+        self.enqueue()
+        before = self.members()
+        original = tuple(self.db.execute("SELECT * FROM worker_queue").fetchone())
+        self.paths.youtube_cookies.write_bytes(netscape_cookie("youtube.com"))
+        self.session.side_effect = core.youtube_session_status
+        self.header.return_value["video_count"] = 4
+        current = [VIDEO, "example0002", "example0003", VIDEO]
+        self.web.return_value = videos(*current)
+        with patch.object(core, "request_text") as check:
+            for index, page in enumerate((
+                '{"LOGGED_IN":false}', "Keep track of what you watch",
+                "Watch history isn't viewable when signed out",
+            )):
+                with self.subTest(page=page):
+                    check.return_value = page
+                    self.assertEqual(self.run_job(f"blocked-{index}")[0], "blocked")
+                    self.assertEqual(core.cookie_auth_statuses(self.db)["youtube"]["status"], "rejected")
+                    self.assertEqual(core.external_service_block(self.db, "youtube")["reason_code"], "cookies_rejected")
+                    self.assertEqual(tuple(self.db.execute("SELECT * FROM worker_queue").fetchone()), original)
+                    self.assertEqual(self.members(), before)
+                    self.web.assert_not_called()
+                    with self.db:
+                        core.clear_external_service_block(self.db, "youtube")
+            check.return_value = '{"LOGGED_IN":true} ServiceLogin'
+            self.assertEqual(self.run_job("retry"), ("complete", 1, 1, 0))
+        self.web.assert_called_once()
+        self.assertEqual(core.cookie_auth_statuses(self.db)["youtube"]["status"], "valid")
+        self.assertEqual(core.worker_queue_type_count(self.db, "playlist"), 0)
+        self.assertFalse(core.external_service_block(self.db, "youtube")["blocked"])
+        self.assertEqual([row["video_id"] for row in self.members()], current)
+
+    def test_inconclusive_session_is_neither_accepted_nor_rejected(self) -> None:
+        before = self.members()
+        self.paths.youtube_cookies.write_bytes(netscape_cookie("youtube.com"))
+        self.session.side_effect = core.youtube_session_status
+        for index, reply in enumerate(("ServiceLogin", TimeoutError("missing response; expired request"))):
+            with self.subTest(reply=reply), patch.object(core, "request_text", side_effect=[reply]):
+                self.enqueue()
+                self.assertEqual(self.run_job(f"inconclusive-{index}"), ("complete", 1, 0, 1))
+                self.assertEqual(core.cookie_auth_statuses(self.db)["youtube"]["status"], "error")
+                self.assertFalse(core.external_service_block(self.db, "youtube")["blocked"])
+                self.assertEqual(core.worker_queue_count(self.db), 0)
+                self.assertEqual(self.members(), before)
+                self.web.assert_not_called()
+
     def test_access_rejection_keeps_current_job_while_local_missing_cookie_is_an_attempt(self) -> None:
         self.enqueue()
         before = self.members()
-        self.session.return_value = (False, "Session expired")
+        self.session.return_value = core.SessionCheck("expired", "Session expired")
         self.assertEqual(self.run_job("rejected")[0], "blocked")
         self.assertEqual(core.worker_queue_count(self.db), 1)
         self.assertEqual(self.members(), before)
-        self.session.return_value = (False, "missing cookie file")
+        self.session.return_value = core.SessionCheck("missing", "missing cookie file")
         self.assertEqual(self.run_job("missing"), ("complete", 1, 0, 1))
         self.assertIn("missing cookie file", self.messages("missing"))
         self.assertEqual(self.members(), before)
@@ -154,7 +201,7 @@ class PlaylistJobTests(unittest.TestCase):
         before = self.members()
         for label, target, error, status in (
             ("collaboration", self.collaboration, ProxyUnavailableError("offline"), "blocked"),
-            ("extract", self.extract, core.YouTubeAuthenticationError("expired"), "blocked"),
+            ("extract", self.extract, core.YouTubeAuthenticationError("expired", status="expired"), "blocked"),
             ("rate-limit", self.extract, QueueRateLimitStop("429"), "stopped"),
         ):
             with self.subTest(label=label):
