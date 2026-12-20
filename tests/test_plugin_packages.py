@@ -12,55 +12,19 @@ from unittest.mock import Mock, patch
 import urllib.request
 import zipfile
 
+from tests.package_fixture import WheelFixture
 from yt_library import plugin_packages as packages
 
 
 class PluginPackageTests(unittest.TestCase):
     def setUp(self):
-        self.temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temporary.cleanup)
-        self.root = Path(self.temporary.name)
-        self.wheel = self.root / "yt_example-1.2.3-py3-none-any.whl"
-        self.manifest = {
-            "schema_version": 1, "id": "example", "plugin_api_version": 2,
-            "browser_api_version": None, "required_host_features": [], "config_template": {},
-        }
-        self.files = {
-            "yt_example/plugin.py": b"raise RuntimeError('Inspection must never import code')\n",
-            "yt_example/ytl-plugin.json": json.dumps(self.manifest).encode(),
-            "yt_example-1.2.3.dist-info/METADATA": (
-                b"Metadata-Version: 2.4\nName: yt-example\nVersion: 1.2.3\n"
-                b"License-Expression: GPL-3.0-or-later\nRequires-Python: >=3.12\n"
-                b"Requires-Dist: example-dependency>=1\n\n"
-            ),
-            "yt_example-1.2.3.dist-info/entry_points.txt": b"[yt_library.plugins]\nexample = yt_example.plugin:Plugin\n",
-            "yt_example-1.2.3.dist-info/licenses/LICENSE": b"Test fixture: END OF TERMS AND CONDITIONS\n",
-        }
-        self.write_wheel()
-        self.release = {
-            "version": "1.2.3", "tag": "v1.2.3", "commit": "a" * 40,
-            "release_url": "https://github.com/example/yt-example/releases/tag/v1.2.3",
-            "license": "GPL-3.0-or-later", "requires_python": ">=3.12",
-            "plugin_api_version": 2, "browser_api_version": None, "required_host_features": [],
-            "dependencies": ["example-dependency>=1"],
-            "wheel": self.artifact(self.wheel.name, self.wheel.stat().st_size, packages.sha256(self.wheel)),
-            "source": self.artifact("yt_example-1.2.3.tar.gz", 100, "b" * 64),
-        }
-        self.plugin = {"id": "example", "name": "Example", "description": "Generic fixture",
-                       "distribution": "yt-example", "repository_url": "https://github.com/example/yt-example",
-                       "releases": [self.release]}
-        self.catalog = {"schema_version": 1, "plugins": [self.plugin]}
-
-    def artifact(self, filename, size, sha256):
-        return {"filename": filename, "size": size, "sha256": sha256,
-                "url": "https://github.com/example/yt-example/releases/download/v1.2.3/" + filename}
-
-    def write_wheel(self):
-        with zipfile.ZipFile(self.wheel, "w") as archive:
-            for name, content in self.files.items():
-                info = zipfile.ZipInfo()
-                info.filename = name
-                archive.writestr(info, content)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.fixture = WheelFixture(self.root)
+        self.wheel = self.fixture.wheel
+        self.files = self.fixture.files
+        self.release = self.fixture.release
+        self.plugin = self.fixture.plugin
+        self.catalog = self.fixture.catalog
 
     def test_bundled_catalog_has_no_implicit_releases(self):
         catalog = packages.validate_catalog(packages.read_json(packages.CATALOG))
@@ -109,12 +73,12 @@ class PluginPackageTests(unittest.TestCase):
     def test_metadata_mismatch_and_missing_license_rejected(self):
         path = "yt_example-1.2.3.dist-info/METADATA"
         self.files[path] = self.files[path].replace(b"Name: yt-example", b"Name: unrelated")
-        self.write_wheel()
+        self.fixture.write_wheel()
         with self.assertRaisesRegex(packages.PackageError, "disagree"):
             packages.inspect_wheel(self.wheel)
         self.files[path] = self.files[path].replace(b"Name: unrelated", b"Name: yt-example")
         del self.files["yt_example-1.2.3.dist-info/licenses/LICENSE"]
-        self.write_wheel()
+        self.fixture.write_wheel()
         with self.assertRaisesRegex(packages.PackageError, "license"):
             packages.inspect_wheel(self.wheel)
 
@@ -122,7 +86,7 @@ class PluginPackageTests(unittest.TestCase):
         for name in ("../evil.py", "/evil.py", "foo\\evil.py", "C:/evil.py", "startup.pth", "yt_example.data/scripts/run"):
             with self.subTest(name=name):
                 self.files[name] = b"bad"
-                self.write_wheel()
+                self.fixture.write_wheel()
                 with self.assertRaisesRegex(packages.PackageError, "unsafe"):
                     packages.inspect_wheel(self.wheel)
                 del self.files[name]
@@ -246,9 +210,9 @@ class PluginPackageTests(unittest.TestCase):
         meta_path = "yt_example-1.2.3.dist-info/METADATA"
         self.files[meta_path] = self.files[meta_path].replace(b"Requires-Dist: example-dependency>=1\n", b"")
         self.files["yt_example-1.2.3.dist-info/WHEEL"] = b"Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n"
-        self.write_wheel()
+        self.fixture.write_wheel()
         self.release["dependencies"] = []
-        self.release["wheel"] = self.artifact(self.wheel.name, self.wheel.stat().st_size, packages.sha256(self.wheel))
+        self.release["wheel"] = self.fixture.artifact(self.wheel.name, self.wheel.stat().st_size, packages.sha256(self.wheel))
         (self.root / "requirements.txt").write_text("", encoding="utf-8")
         before = packages.environment_snapshot()
         real_run = subprocess.run
@@ -280,7 +244,7 @@ class PluginPackageTests(unittest.TestCase):
 '''
         self.files["yt_example-1.2.3.dist-info/WHEEL"] = b"Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n"
         self.files["yt_example-1.2.3.dist-info/RECORD"] = b""
-        self.write_wheel()
+        self.fixture.write_wheel()
         result = subprocess.run([sys.executable, str(packages.ROOT / "scripts" / "smoke_plugin_wheel.py"), str(self.wheel)],
                                 capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

@@ -760,7 +760,9 @@ entire operation, including contention with other chats and service actions:
    Accept wheels only, download new dependencies from PyPI, and verify hashes.
    Include Subtitles' curl-cffi extra. Fetch the exact approved prior wheel before
    an update; refuse updates without a rollback artifact.
-2. Record the environment, reject stale installed selections, pause mutations and
+2. Retain the exact environment used for dependency resolution. Reject any
+   change before preparation completes, when arming or before application.
+   Reject stale installed selections, pause mutations and
    dispatch, then capture current queue intent and stop workers through the
    controller's existing graceful-stop path. Interrupted queue work remains queued.
 3. Arm the operation and restart through the existing SCM-child replacement or
@@ -780,6 +782,9 @@ Progress survives page/service reloads in ignored `.plugin-manager/`. Admin
 rejects overlapping actions and provides controller reconnection for interrupted
 queued/prepared/verification phases. An interrupted applying phase is not replayed;
 next startup disables the target and reports manual inspection required.
+Only the current operation in its verification phase may finish successfully.
+Do not change a replacement operation or overwrite a terminal outcome when
+handling late commands. A failed service check does not imply rollback.
 Controller failures retain normal service recovery information; `service.ps1 start`
 can restore pending queue intent. Automatic maintenance currently requires Windows,
 PowerShell 7, and the project's `.venv`; other platforms use manual installation.

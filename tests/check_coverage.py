@@ -9,8 +9,8 @@ import tempfile
 
 
 # Ratchet independently as characterization grows. These are floors, not targets.
-STATEMENT_FLOOR = 93.5
-BRANCH_FLOOR = 88.7
+STATEMENT_FLOOR = 94.1
+BRANCH_FLOOR = 89.5
 PROTECTED = {
     "yt_library/playlist_dates.py",
     "yt_library/links.py",
@@ -53,8 +53,7 @@ PROTECTED = {
     "yt_library/server.py::LibraryHandler._handle_metadata_start", "yt_library/server.py::LibraryHandler._handle_feature_backfill_start",
     "yt_library/server.py::LibraryHandler._handle_playlist_scan_start",
     "yt_library/server.py::archivarix_auto_retry_due", "yt_library/server.py::_parse_utc_timestamp",
-    "yt_library/plugin_storage.py", "yt_library/plugin_installation.py::Installer.configure",
-    "yt_library/plugin_installation.py::Installer.view", "yt_library/plugins.py::PluginContext.resolve_path",
+    "yt_library/plugin_storage.py", "yt_library/plugins.py::PluginContext.resolve_path",
     "yt_library/plugins.py::PluginManager.__init__", "yt_library/plugins.py::PluginManager._load_plugin",
     "yt_library/plugins.py::PluginManager.shutdown",
     "yt_library/plugins.py::PluginManager.run_worker", "yt_library/plugins.py::PluginTaskWorker",
@@ -116,12 +115,8 @@ PROTECTED = {
     "yt_library/queries.py::_channel_candidates", "yt_library/queries.py::_hidden_slot_candidates",
     "yt_library/queries.py::_projected_candidates", "yt_library/queries.py::_video_filter_clause.matches",
     "yt_library/search_request.py",
-    "yt_library/plugin_installation.py::Installer.__init__", "yt_library/plugin_installation.py::Installer.begin",
-    "yt_library/plugin_installation.py::Installer.bootstrap", "yt_library/plugin_installation.py::Installer.supported",
-    "yt_library/plugin_installation.py::Installer.catalog", "yt_library/plugin_installation.py::Installer._merge_catalog",
-    "yt_library/plugin_installation.py::Installer.refresh", "yt_library/plugin_packages.py::installed_plugin",
-    "yt_library/plugin_installation.py::Installer.selected", "yt_library/plugin_installation.py::Installer.verify",
-    "yt_library/plugin_installation.py::maintenance_pending", "yt_library/plugin_installation.py::Installer.maintenance",
+    "yt_library/plugin_installation.py", "scripts/plugin_installation.py",
+    "yt_library/plugin_packages.py::installed_plugin",
     "yt_library/server.py::LibraryHandler._reject_paused_write", "yt_library/server.py::LibraryHandler.do_POST",
     "yt_library/server.py::LibraryHandler.do_PUT", "yt_library/server.py::LibraryHandler.do_DELETE",
     "yt_library/server.py::LibraryHandler._handle_package_post", "yt_library/server.py::LibraryHandler.translate_path",

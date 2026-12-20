@@ -244,9 +244,12 @@ class Installer:
                 packages.verify_release_wheel(stage / rollback["wheel"]["filename"], plugin, rollback)
             plan = packages.prepare(self.catalog(), plugin["id"], op["version"], stage / "wheels",
                                     proxy=proxy, stage_dependencies=True)
+        environment = packages.environment_snapshot()
+        if plan is not None and plan["environment"] != environment:
+            raise packages.PackageError("Environment changed during preparation; retry against the new state")
         self.transition(op, "prepared", "Packages verified; pausing workers before maintenance",
                         stage=str(stage.relative_to(self.directory)), plugin=plugin, plan=plan,
-                        rollback=rollback, previous_config=previous, environment=packages.environment_snapshot())
+                        rollback=rollback, previous_config=previous, environment=environment)
 
     def arm(self, operation_id: str) -> None:
         op = self.get(operation_id)
@@ -368,6 +371,7 @@ def main() -> int:
     parser.add_argument("--url", default="")
     args = parser.parse_args()
     installer = Installer()
+    op = None
     try:
         op = installer.get(args.operation_id)
         if args.action == "state":
@@ -379,16 +383,23 @@ def main() -> int:
         elif args.action == "verify":
             installer.verify(args.operation_id, args.url)
         elif args.action == "finish":
+            if op["state"] != "verifying":
+                raise packages.PackageError("Operation did not reach verification")
             installer.transition(op, "succeeded", "Complete. Service verified; prior queue intent restored. Plugin configuration and data retained.")
         elif op["state"] not in TERMINAL:
             installer.transition(op, "failed", "Service controller could not complete maintenance. Check this operation's controller.log and run service.ps1 start to recover queue intent.")
         return 0
     except Exception as exc:
-        if args.action != "state":
-            op = installer.get(args.operation_id)
-            if op["state"] not in TERMINAL:
-                message = str(exc) if isinstance(exc, packages.PackageError) else f"{type(exc).__name__}: preparation failed; packages not changed"
-                installer.transition(op, "failed", message)
+        if op is not None and args.action != "state":
+            current = installer.operation()
+            if current and current["id"] == op["id"] and current["state"] not in TERMINAL:
+                if isinstance(exc, packages.PackageError):
+                    message = str(exc)
+                elif current["state"] == "verifying":
+                    message = f"{type(exc).__name__}: service verification failed; inspect plugin status before retrying"
+                else:
+                    message = f"{type(exc).__name__}: maintenance failed; inspect the operation log before retrying"
+                installer.transition(current, "failed", message)
         print(str(exc) if isinstance(exc, packages.PackageError) else type(exc).__name__, file=sys.stderr)
         return 1
 

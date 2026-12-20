@@ -9,19 +9,15 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from tests import test_plugin_packages
+from tests.package_fixture import WheelFixture
 from yt_library import plugin_installation as installation, plugin_packages as packages, server
 from yt_library.config import load_config
 
 
 class InstallationTests(unittest.TestCase):
     def setUp(self):
-        self.fixture = test_plugin_packages.PluginPackageTests()
-        self.fixture.setUp()
-        self.addCleanup(self.fixture.doCleanups)
-        self.temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temporary.cleanup)
-        self.root = Path(self.temporary.name).resolve()
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.fixture = WheelFixture(self.root)
         (self.root / "plugins").mkdir()
         installation.atomic_json(self.root / "plugins/catalog.json", self.fixture.catalog)
         self.installer = installation.Installer(self.root)
