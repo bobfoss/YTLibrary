@@ -104,6 +104,20 @@ transitions in `.codex\service-logs\service-control.log`. Previous runs remain
 available under `.codex\service-logs\archive`; retention is bounded to the most
 recent 20 runs and 250 MiB, while always retaining the newest archived run.
 
+Stop the service **before** changing the configured database or listener.
+Automatic resume requires the same configuration file and database paths.
+The controller refuses to operate on a listener reporting a different library.
+An old listener without a library ID can still be stopped or replaced; neither
+it nor an unbound saved flag authorizes starting the queue. After that upgrade,
+check the library and any holds in Admin, then choose **Start queue** if
+appropriate. The jobs remain in their original database.
+
+`status -Json` reports the configured `LibraryId`, whether a live listener
+confirmed it (`LibraryVerified`), observed `QueueRunning`, and whether the
+controller would preserve a run request (`QueueShouldRun`). A manual pause or
+an ongoing stop takes priority over the last observed running flag; a blocked
+proxy or interrupted restart can still have a pending request.
+
 ### Optional Windows auto-start service
 
 The same controller can use Windows Service Control Manager for startup at

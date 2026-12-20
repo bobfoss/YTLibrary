@@ -74,11 +74,18 @@ class ServiceRuntimeTests(unittest.TestCase):
             written = service_runtime.write_queue_intent(
                 log_directory,
                 True,
+                library_id="first",
                 source="unit-test",
             )
 
             self.assertTrue(written["queueShouldRun"])
             self.assertEqual(written["source"], "unit-test")
+            self.assertEqual(service_runtime.queue_intent(log_directory), written)
+            self.assertTrue(service_runtime.queue_requested(log_directory, "first"))
+            self.assertFalse(service_runtime.queue_requested(log_directory, "second"))
+            self.assertFalse(service_runtime.queue_requested(log_directory, ""))
+            with self.assertRaises(ValueError):
+                service_runtime.write_queue_intent(log_directory, False, library_id=" ", source="invalid")
             self.assertEqual(service_runtime.queue_intent(log_directory), written)
 
 

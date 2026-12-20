@@ -74,10 +74,10 @@ function Invoke-Controller {
 }
 
 function Set-QueueIntent {
-    param([bool]$ShouldRun, [string]$Source)
+    param([object]$PreviousStatus, [string]$Source)
 
-    $value = if ($ShouldRun) { "running" } else { "stopped" }
-    $null = & $venvPython $runtimeScript --log-directory $logDirectory queue-intent $value --source $Source
+    $value = if ($PreviousStatus.QueueShouldRun) { "running" } else { "stopped" }
+    $null = & $venvPython $runtimeScript --log-directory $logDirectory queue-intent $value --source $Source --library-id $PreviousStatus.LibraryId
     if ($LASTEXITCODE -ne 0) {
         throw "Could not persist worker queue intent"
     }
@@ -279,14 +279,14 @@ if ($Action -eq "install") {
     $basePython = Get-BasePython
     $binaryPath = "`"$basePython`" -B `"$hostScript`" --repo-root `"$repoRoot`" --service-name `"$serviceName`""
     $previous = Invoke-Controller "status"
-    $queueShouldRun = [bool]$previous.QueueRunning -or [bool]$previous.QueueResumePending
+    $queueShouldRun = [bool]$previous.QueueShouldRun
     $directWasRunning = [string]$previous.State -ne "stopped"
     $created = $false
     try {
         if ($directWasRunning) {
             $null = Invoke-Controller "stop"
         }
-        Set-QueueIntent $queueShouldRun "windows-service-install"
+        Set-QueueIntent $previous "windows-service-install"
         $null = New-Service -Name $serviceName `
             -BinaryPathName $binaryPath `
             -DisplayName $displayName `
@@ -309,7 +309,7 @@ if ($Action -eq "install") {
     }
     catch {
         if (-not $created -and $directWasRunning) {
-            Set-QueueIntent $queueShouldRun "windows-service-install-rollback"
+            Set-QueueIntent $previous "windows-service-install-rollback"
             $null = Invoke-Controller "start"
         }
         if ($created) {
@@ -327,10 +327,10 @@ if ($Action -eq "update-credential") {
     $credential = Get-ServiceCredential
     Add-LogOnAsServiceRight
     $previous = Invoke-Controller "status"
-    $queueShouldRun = [bool]$previous.QueueRunning -or [bool]$previous.QueueResumePending
+    $queueShouldRun = [bool]$previous.QueueShouldRun
     $null = Invoke-Controller "stop"
     Set-Service -Name $serviceName -Credential $credential -ErrorAction Stop
-    Set-QueueIntent $queueShouldRun "windows-service-credential-update"
+    Set-QueueIntent $previous "windows-service-credential-update"
     $started = Invoke-Controller "start"
     [pscustomobject]@{
         Action = "update-credential"
@@ -347,11 +347,11 @@ if ($null -eq $service) {
     throw "Windows service $serviceName is not installed"
 }
 $previous = Invoke-Controller "status"
-$queueShouldRun = [bool]$previous.QueueRunning -or [bool]$previous.QueueResumePending
+$queueShouldRun = [bool]$previous.QueueShouldRun
 $null = Invoke-Controller "stop"
 Remove-Service -Name $serviceName
 Wait-ForServiceRemoval
-Set-QueueIntent $queueShouldRun "windows-service-uninstall"
+Set-QueueIntent $previous "windows-service-uninstall"
 $started = Invoke-Controller "start"
 [pscustomobject]@{
     Action = "uninstall"

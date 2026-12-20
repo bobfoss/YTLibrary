@@ -159,7 +159,10 @@ manager at the boundary. These tests do not install a service or replace an
 isolated rehearsal with the PowerShell controller. [Controller tests](test_service_controller.py)
 use PowerShell 7 to run selected production functions in temporary directories,
 not the script entry point. They exercise the real interpreter boundary,
-including paths that need escaping in a read-only SQLite URI.
+including paths that need escaping in a read-only SQLite URI. Simulate a
+replacement listener, a changed config, shutdown, prior pause, in-progress
+drain, proxy block and interrupted queue restoration. The installation helper
+must carry the original library ID across the stop, not reread the new target.
 
 [Playlist date tests (R12)](test_playlist_date_collection.py) check both lookup
 keys, conflicts, replay without writes, rollback and source-specific timers.

@@ -100,6 +100,17 @@ the app or open its database. Reject malformed configuration instead of
 contacting the default listener. Unrelated invalid preferences must not
 prevent identifying the listener to stop it.
 
+Both queue intent and interrupted-restart records carry the library routing ID.
+Only a matching boolean request may automatically start work. An interrupted
+restart records its own intent before draining; otherwise a current pause
+supersedes an earlier running flag, except while a proxy block prevents a
+requested run. An offline controller captures intent before launch. Verify
+the listener and use the bound start endpoint without releasing holds. The
+supervisor uses the same binding for startup, monitoring and shutdown. A
+legacy listener can be replaced but cannot donate an unverified run request.
+These files record the state of one supervised service, not an inventory of
+multiple profiles or a replacement for the queue in each database.
+
 Primary surfaces:
 
 - `/` normalizes to `/search`.

@@ -14,6 +14,7 @@ from typing import Any
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from yt_library.application.paths import BOUND_QUEUE_START, LIBRARY_ID_HEADER
 from yt_library.application.service_target import ServiceTarget
 
 
@@ -193,13 +194,22 @@ def queue_intent(log_directory: Path) -> dict[str, Any]:
     return _read_json(log_directory / "service-queue-intent.json")
 
 
+def queue_requested(log_directory: Path, library_id: str) -> bool:
+    state = queue_intent(log_directory)
+    return bool(library_id) and state.get("libraryId") == library_id and state.get("queueShouldRun") is True
+
+
 def write_queue_intent(
     log_directory: Path,
     should_run: bool,
     *,
+    library_id: str,
     source: str,
 ) -> dict[str, Any]:
+    if not library_id.strip():
+        raise ValueError("Queue intent requires a library identity")
     state = {
+        "libraryId": library_id,
         "queueShouldRun": bool(should_run),
         "updatedAt": utc_now(),
         "source": str(source or "unknown"),
@@ -234,6 +244,7 @@ def _parser() -> argparse.ArgumentParser:
 
     intent = subparsers.add_parser("queue-intent")
     intent.add_argument("value", choices=("running", "stopped"))
+    intent.add_argument("--library-id", required=True)
     intent.add_argument("--source", default="controller")
     return parser
 
@@ -246,6 +257,7 @@ def main(argv: list[str] | None = None) -> int:
         result = {
             "BaseUrl": target.base_url, "Port": target.port,
             "DatabasePath": str(target.database), "LibraryId": target.library_id,
+            "LibraryHeader": LIBRARY_ID_HEADER, "BoundQueueStart": BOUND_QUEUE_START,
         }
     elif args.action == "queue-count":
         try:
@@ -280,6 +292,7 @@ def main(argv: list[str] | None = None) -> int:
         result = write_queue_intent(
             log_directory,
             args.value == "running",
+            library_id=args.library_id,
             source=args.source,
         )
     print(json.dumps(result, separators=(",", ":")))

@@ -99,6 +99,7 @@ class HostConfiguration:
 def _request_json(
     url: str,
     *,
+    library_id: str,
     method: str = "GET",
     timeout: float = 2.0,
 ) -> dict[str, Any] | None:
@@ -106,7 +107,7 @@ def _request_json(
         url,
         method=method,
         data=b"" if method == "POST" else None,
-        headers={"Content-Type": "application/x-www-form-urlencoded"},
+        headers={"Content-Type": "application/x-www-form-urlencoded", runtime.LIBRARY_ID_HEADER: library_id},
     )
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
@@ -114,6 +115,28 @@ def _request_json(
     except (OSError, ValueError, urllib.error.URLError):
         return None
     return payload if isinstance(payload, dict) else None
+
+
+def _matches_target(response: dict[str, Any] | None, target: runtime.ServiceTarget) -> bool:
+    service = response.get("service") if response else None
+    return isinstance(service, dict) and service.get("libraryId") == target.library_id
+
+
+def _target_status(target: runtime.ServiceTarget, *, timeout: float = 2.0) -> dict[str, Any] | None:
+    status = _request_json(
+        f"{target.base_url}/api/admin/runtime/status", library_id=target.library_id, timeout=timeout,
+    )
+    if not _matches_target(status, target) or not isinstance(status.get("workerQueueRunning"), bool):
+        return None
+    return status
+
+
+def _resume_requested(status: dict[str, Any], previous: bool) -> bool:
+    # A live pause supersedes the last running observation, except for a proxy hold.
+    proxy = status.get("proxyBlock")
+    return status["workerQueueRunning"] or (
+        previous and isinstance(proxy, dict) and proxy.get("blocked") is True
+    )
 
 
 class WindowsServiceHost:
@@ -225,9 +248,9 @@ class WindowsServiceHost:
         while time.monotonic() < deadline and not self.stop_event.is_set():
             if process.poll() is not None:
                 return False
-            status = _request_json(f"{base_url}/api/admin/runtime/status")
+            status = _target_status(target)
             if status is not None:
-                service = status.get("service") if isinstance(status.get("service"), dict) else {}
+                service = status["service"]
                 runtime.update_manifest(
                     self.config.log_directory,
                     servicePid=max(0, int(service.get("pid") or 0)),
@@ -235,16 +258,15 @@ class WindowsServiceHost:
                 )
                 if desired_queue_running and not bool(status.get("workerQueueRunning")):
                     response = _request_json(
-                        f"{base_url}/api/admin/queue/start",
+                        f"{base_url}{runtime.BOUND_QUEUE_START}",
+                        library_id=target.library_id,
                         method="POST",
                         timeout=15.0,
                     )
-                    dispatcher = (
-                        response.get("dispatcher")
-                        if isinstance(response, dict) and isinstance(response.get("dispatcher"), dict)
-                        else {}
-                    )
-                    if dispatcher.get("blocked"):
+                    dispatcher = response.get("dispatcher") if response else None
+                    if not isinstance(dispatcher, dict) or not _matches_target(response, target):
+                        self._host_log("WARN", "Queue auto-resume was not confirmed by the selected library")
+                    elif dispatcher.get("blocked"):
                         self._host_log(
                             "WARN",
                             f"Queue auto-resume is blocked: {dispatcher.get('message') or 'unknown reason'}",
@@ -254,27 +276,16 @@ class WindowsServiceHost:
         return False
 
     def _remember_runtime_state(self, target: runtime.ServiceTarget) -> None:
-        base_url = target.base_url
-        status = _request_json(f"{base_url}/api/admin/runtime/status", timeout=1.0)
+        status = _target_status(target, timeout=1.0)
         if status is None or bool(status.get("workerQueueStopping")):
             return
-        running = bool(status.get("workerQueueRunning"))
-        current = runtime.queue_intent(self.config.log_directory)
-        proxy_block = (
-            status.get("proxyBlock")
-            if isinstance(status.get("proxyBlock"), dict)
-            else {}
-        )
-        if (
-            not running
-            and bool(current.get("queueShouldRun"))
-            and bool(proxy_block.get("blocked"))
-        ):
-            return
-        if bool(current.get("queueShouldRun")) != running:
+        requested = runtime.queue_requested(self.config.log_directory, target.library_id)
+        running = _resume_requested(status, requested)
+        if requested != running:
             runtime.write_queue_intent(
                 self.config.log_directory,
                 running,
+                library_id=target.library_id,
                 source="windows-service-monitor",
             )
 
@@ -286,20 +297,21 @@ class WindowsServiceHost:
         preserve_queue_intent: bool,
     ) -> None:
         base_url = target.base_url
-        current = runtime.queue_intent(self.config.log_directory)
-        should_resume = bool(current.get("queueShouldRun"))
-        status = _request_json(f"{base_url}/api/admin/runtime/status", timeout=2.0)
+        should_resume = runtime.queue_requested(self.config.log_directory, target.library_id)
+        status = _target_status(target)
         if status is not None:
-            should_resume = bool(status.get("workerQueueRunning")) or should_resume
+            should_resume = _resume_requested(status, should_resume)
             if bool(status.get("workerQueueRunning")) or bool(status.get("workerQueueStopping")):
                 _request_json(
                     f"{base_url}/api/admin/queue/stop",
+                    library_id=target.library_id,
                     method="POST",
                     timeout=15.0,
                 )
         runtime.write_queue_intent(
             self.config.log_directory,
             should_resume if preserve_queue_intent else False,
+            library_id=target.library_id,
             source=self.stop_reason or "windows-service-stop",
         )
         if process.poll() is not None:
@@ -326,9 +338,7 @@ class WindowsServiceHost:
 
         target = runtime.ServiceTarget.load(self.config.repo_root / "yt_library.config.json")
         started_at = time.monotonic()
-        desired_queue_running = bool(
-            runtime.queue_intent(self.config.log_directory).get("queueShouldRun")
-        )
+        desired_queue_running = runtime.queue_requested(self.config.log_directory, target.library_id)
         manifest = runtime.prepare_run(
             self.config.log_directory,
             mode="windows-service",

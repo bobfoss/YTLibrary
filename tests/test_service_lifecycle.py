@@ -41,11 +41,13 @@ class RuntimeStateTests(unittest.TestCase):
         self.assertEqual(self.command("target", "--config", str(config)), {
             "DatabasePath": str(database), "BaseUrl": "http://127.0.0.1:19000", "Port": 19000,
             "LibraryId": runtime.ServiceTarget.load(config).library_id,
+            "LibraryHeader": "X-YT-Library-Id", "BoundQueueStart": "/api/admin/queue/start-bound",
         })
         self.assertEqual(list(self.root.iterdir()), [config])
 
     def test_controller_commands_record_intent_separately_from_manifests(self) -> None:
-        intent = self.command("queue-intent", "running", "--source", "controller")
+        intent = self.command("queue-intent", "running", "--library-id", "amber", "--source", "controller")
+        self.assertEqual(intent["libraryId"], "amber")
         self.assertIs(intent["queueShouldRun"], True)
         initial = self.command("prepare", "--mode", "direct")
         self.assertEqual(self.command("update"), initial)
@@ -60,7 +62,7 @@ class RuntimeStateTests(unittest.TestCase):
         self.assertEqual(updated["stopReason"], "application-restart")
         self.assertNotEqual(self.command("prepare")["runId"], updated["runId"])
         self.assertEqual(runtime.queue_intent(self.root), intent)
-        self.assertFalse(self.command("queue-intent", "stopped")["queueShouldRun"])
+        self.assertFalse(self.command("queue-intent", "stopped", "--library-id", "amber")["queueShouldRun"])
 
     def test_count_never_creates_or_migrates_a_missing_queue(self) -> None:
         database = self.root / "queue #1.db"
@@ -126,7 +128,7 @@ class SupervisorTests(unittest.TestCase):
         self.exit = self.enterContext(patch.object(service.os, "_exit", side_effect=SystemExit))
         self.api = self.enterContext(patch.object(service.ctypes, "WinDLL", create=True)).return_value
         self.enterContext(patch.object(service.ctypes, "get_last_error", return_value=7, create=True))
-        self.status = {"service": {"pid": 4321}, "workerQueueRunning": False}
+        self.status = {"service": {"pid": 4321, "libraryId": self.target.library_id}, "workerQueueRunning": False}
         self.process = self.launch.return_value
         self.process.pid = 1234
 
@@ -186,7 +188,7 @@ class SupervisorTests(unittest.TestCase):
         wait.assert_called_once_with(0.5)
         self.assertTrue(all(c.args[0].endswith("/status") for c in self.request.call_args_list))
         self.assertEqual(runtime.update_manifest(self.logs)["servicePid"], 4321)
-        self.request.side_effect = [self.status, {"dispatcher": {"blocked": True, "message": "fixture hold"}}]
+        self.request.side_effect = [self.status, dict(self.status, dispatcher={"blocked": True, "message": "fixture hold"})]
         self.assertTrue(self.host._wait_for_health(self.process, target=self.target, desired_queue_running=True))
         self.assertEqual(self.request.call_args.kwargs["method"], "POST")
         self.assertIn("fixture hold", (self.logs / "service-host.log").read_text(encoding="utf-8"))
@@ -199,6 +201,36 @@ class SupervisorTests(unittest.TestCase):
         self.host.stop_event.set()
         self.assertFalse(self.host._wait_for_health(self.process, target=self.target, desired_queue_running=False))
         self.request.assert_not_called()
+
+    def test_other_listener_cannot_claim_a_child_or_supply_queue_state(self) -> None:
+        self.process.poll.side_effect = [None, 2, 2]
+        self.request.return_value = dict(self.status, service={"libraryId": "other"}, workerQueueRunning=True)
+        with patch.object(self.host.stop_event, "wait"):
+            self.assertFalse(self.host._wait_for_health(self.process, target=self.target, desired_queue_running=True))
+        self.host._remember_runtime_state(self.target)
+        self.assertFalse(runtime.queue_intent(self.logs))
+        self.host._stop_child(self.process, target=self.target, preserve_queue_intent=True)
+        self.assertFalse(runtime.queue_intent(self.logs)["queueShouldRun"])
+        self.assertTrue(all(c.args[0].endswith("/status") for c in self.request.call_args_list))
+
+    def test_only_matching_positive_intent_restarts_the_queue(self) -> None:
+        self.install_fixture()
+        self.logs.mkdir(parents=True)
+        path = self.logs / "service-queue-intent.json"
+        for identity, value, expected in (
+            (None, True, False), ("another", True, False), (self.target.library_id, "false", False),
+            (self.target.library_id, False, False), (self.target.library_id, True, True),
+        ):
+            with self.subTest(identity=identity, value=value):
+                path.write_text(json.dumps({"libraryId": identity, "queueShouldRun": value}), encoding="utf-8")
+                self.process.poll.side_effect = [None, 75, 75]
+                self.request.reset_mock()
+                self.request.side_effect = [self.status, dict(self.status, dispatcher={"blocked": False})]
+                self.host._run_child_once()
+                self.assertEqual(self.request.call_count, 2 if expected else 1)
+                if expected:
+                    self.assertTrue(self.request.call_args.args[0].endswith("/queue/start-bound"))
+                    self.assertEqual(self.request.call_args.kwargs["library_id"], self.target.library_id)
 
     def test_monitor_records_changes_not_polling_or_queue_drain(self) -> None:
         self.request.side_effect = [
@@ -223,9 +255,23 @@ class SupervisorTests(unittest.TestCase):
         self.host._stop_child(self.process, target=self.target, preserve_queue_intent=True)
         self.assertTrue(runtime.queue_intent(self.logs)["queueShouldRun"])
         self.assertTrue(self.request.call_args.args[0].endswith("/queue/stop"))
+        self.assertEqual(self.request.call_args.kwargs["library_id"], self.target.library_id)
         self.host._stop_child(self.process, target=self.target, preserve_queue_intent=False)
         self.assertFalse(runtime.queue_intent(self.logs)["queueShouldRun"])
         self.finish.assert_not_called()
+
+    def test_shutdown_checks_for_a_pause_since_the_last_monitor_poll(self) -> None:
+        self.process.poll.return_value = 0
+        for status, expected in (
+            (self.status, False), (dict(self.status, workerQueueStopping=True), False),
+            (dict(self.status, proxyBlock={"blocked": True}), True), (None, True),
+            (dict(self.status, workerQueueRunning="false"), True),
+        ):
+            with self.subTest(status=status):
+                runtime.write_queue_intent(self.logs, True, library_id=self.target.library_id, source="earlier")
+                self.request.return_value = status
+                self.host._stop_child(self.process, target=self.target, preserve_queue_intent=True)
+                self.assertIs(runtime.queue_requested(self.logs, self.target.library_id), expected)
 
     def test_unhealthy_stop_uses_only_its_own_child_and_records_timeout(self) -> None:
         self.request.return_value = None
@@ -277,6 +323,7 @@ class SupervisorTests(unittest.TestCase):
         self.request.side_effect = respond
         with patch.object(self.host.stop_event, "wait", return_value=False):
             for port in (18765, 18766):
+                self.status["service"]["libraryId"] = runtime.ServiceTarget.load(config).library_id
                 self.process.poll.side_effect = [None, None, 75, 75]
                 self.request.reset_mock()
                 self.host._run_child_once()
@@ -366,8 +413,9 @@ class HostTransportTests(unittest.TestCase):
         ]) as send:
             url = "http://127.0.0.1:18766/api/admin/runtime/status"
             for _ in range(3):
-                self.assertIsNone(service._request_json(url))
-            self.assertEqual(service._request_json(url, method="POST", timeout=1), {"ok": True})
+                self.assertIsNone(service._request_json(url, library_id="amber"))
+            self.assertEqual(service._request_json(url, method="POST", timeout=1, library_id="amber"), {"ok": True})
+        self.assertEqual(send.call_args.args[0].get_header("X-yt-library-id"), "amber")
         self.assertEqual(send.call_args.args[0].method, "POST")
         self.assertEqual(send.call_args.kwargs["timeout"], 1)
 
