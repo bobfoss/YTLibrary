@@ -2,9 +2,9 @@
 
 **Snapshot:** core `6dfe460` (schema 40), checks at `25c77f5` and the seven sibling revisions
 below. Worktree: `codex/library-isolation-refactor`. The original review added
-only fixtures, tests, measurement and documentation. Follow-up resolutions
-are marked below; the other findings remain proposals. [TODO](TODO.md)
-remains for accepted work.
+only fixtures, tests, measurement and documentation. The twelve ranked findings
+are resolved below. Remaining verification and proposed layout work are
+separate from [accepted work](TODO.md).
 
 **Recommendation:** protect user-authored data first. Establish a repeatable test
 boundary before moving code. No profile registry, profile column, new
@@ -15,7 +15,7 @@ natural extension, not a fundamental rewrite.
 This is a risk-based review, not a claim that every line, OS path or plugin
 was exercised. References use the snapshot's file and line numbers, relative
 to `yt_library/` unless qualified. Run [the offline checks](tests/README.md)
-before acting on a finding. R1–R11 now have regression tests using temporary
+before acting on a finding. R1–R12 now have regression tests using temporary
 databases and, for R10 and R11, complete browser documents.
 
 ## Decisions in priority order
@@ -33,7 +33,7 @@ databases and, for R10 and R11, complete browser documents.
 | R9 | **Resolved:** type search requests and separate the result stages | Regression and differential tested | M / high | Differential fixtures |
 | R10 | **Resolved:** isolate browser reads, tab state and request coordination | Full-document and live QA tested | M / high | Keep separate JS gate |
 | R11 | **Resolved:** bind startup and write pauses to installation maintenance | Regression and isolated controller tested | M / medium | R6, R7 |
-| R12 | Optional: playlist date matching cost, low | Measured synthetically | S / conditional | Equivalence test |
+| R12 | **Resolved:** index playlist date matches per batch | Regression, differential and timing tested | S / high for large playlists | Equivalence test |
 
 ### R1. Retain personal work when removing a playlist
 
@@ -262,19 +262,35 @@ R5's cache writer and persisted path follow-up remains separate.
 
 ### R12. Measure repeated membership lookups before indexing
 
-`playlist_dates.py:43–81` pre-counts occurrence and video IDs, then scans
-the member list for each candidate. Unique IDs can take quadratic comparisons.
-A single local run in a temporary migrated DB used 100/1,000/10,000 unique
-video IDs, no set IDs and one valid API date per member. Timing the call
-only (excluding fixture creation and commit) gave 0.007/0.087/7.394 s,
-then 0.003/0.076/6.837 s to reapply unchanged evidence with zero changed rows.
-This isolates matching cost, not typical end-to-end scan time. Consider
-per-call indexes for unique keys. Do not persist another cache or merge
-ambiguous duplicates. Compare row IDs, conflicting dates, prior source,
-missing IDs, API/Music cooldowns and cancellation against the existing
-function. `playlist_dates.py:194` stores an attempt before fetching and
-handles stop/auth/429 differently from proxy failures. Confirm intent before
-changing that policy. This is independent of library isolation.
+**Resolved.** [Date enrichment](design.md#playlist-membership-and-dates)
+indexes the selected playlist once per batch. Both indexes refer to the same
+mutable rows. They keep ambiguous IDs distinct from absent ones, so a known
+but conflicting occurrence cannot fall through to another video. Matching
+takes expected linear work in members plus evidence, excluding database
+writes. No persistent cache, membership reconciliation or retry policy change.
+
+Median seconds over three fresh temporary migrated databases per size,
+comparing `bdeaeb8` with R12. Use unique video IDs, empty occurrence IDs
+and one API timestamp (`2025-01-01T01:02:03Z`) per member. Time just
+`apply_added_dates`, excluding setup and commit; assert one write per
+member, then zero for the same evidence on that database.
+
+| Members | First pass before → after | Unchanged repeat before → after |
+|---:|---:|---:|
+| 100 | 0.003 → 0.002 | 0.002 → 0.001 |
+| 1,000 | 0.089 → 0.018 | 0.078 → 0.010 |
+| 10,000 | 8.442 → 0.192 | 9.010 → 0.107 |
+
+These are local matching times, not whole-scan timings. Two passes on
+4,000 generated cases matched the original return values, write counts,
+row IDs and all columns with a fixed clock. [Regression tests](tests/test_playlist_date_collection.py)
+bound comparisons for both keys and check rollback, source ownership,
+ambiguity, API/Music cooldowns and cancellation. Authentication and rate
+limits still clear the interrupted timer; proxy errors retain the attempt.
+[Offline web tests](tests/test_playlist_date_web.py) cover continuation,
+session and Music substitution boundaries. Isolated API checks verified
+date sources and both sort orders for repeated occurrences before and
+after restart, with the queue hold preserved.
 
 ## Workflow inventory
 
@@ -356,24 +372,24 @@ cross-library search, UI and any access control model.
 ## Coverage and readiness
 
 Python 3.12, coverage.py 7.18, 38 production Python files initially and 47
-after R11. Discovery includes a Node wrapper. The separate browser suite
+after R12. Discovery includes a Node wrapper. The separate browser suite
 uses the same offline handler. No new coverage exclusions.
 
-| Measure | Starting point | Initial review | After R11 | Next gate |
+| Measure | Starting point | Initial review | After R12 | Next gate |
 |---|---:|---:|---:|---|
-| Unittest cases | 733 | 780 | 897 | Full suite; no new skips |
-| Statements | 12,169/16,077 (75.69%) | 12,518/16,077 (77.86%) | 13,400/16,446 (81.48%) | ≥95% on each affected unit and ultimately overall |
-| Branches | 4,234/6,290 (67.31%) | 4,374/6,290 (69.54%) | 4,615/6,298 (73.28%) | ≥95% separately; critical transitions exercised |
+| Unittest cases | 733 | 780 | 910 | Full suite; no new skips |
+| Statements | 12,169/16,077 (75.69%) | 12,518/16,077 (77.86%) | 13,482/16,452 (81.95%) | ≥95% on each affected unit and ultimately overall |
+| Branches | 4,234/6,290 (67.31%) | 4,374/6,290 (69.54%) | 4,661/6,306 (73.91%) | ≥95% separately; critical transitions exercised |
 | Browser behavior | Node wrapper | 184/184 Node tests | 183 Node + 33 DOM | Run both suites and live QA; retained URL tested through navigation instead of a source match |
 
 The aggregate goal is **not** achieved. With a fixed denominator, another
-2,224 statements and 1,369 branches would be needed for 95%. No single
+2,148 statements and 1,330 branches would be needed for 95%. No single
 percentage authorizes a move. SQL executed inside a covered line still needs
 a semantic matrix: R1 was reproducible even with full line and branch coverage
 of `reconcile_missing_library_playlists`.
 
 [Run the gate](tests/README.md#coverage-contract) on both sides of a move.
-It protects 106 fully covered files or symbols and rejects missing modules.
+It protects 107 fully covered files or symbols and rejects missing modules.
 The CLI and shim, config, paths, history identity, annotations, request pacing, account
 identity, worker-run recorder, queue planning, scheduler and selected server
 and canonical write paths are protected. This includes playlist pruning,
@@ -381,13 +397,13 @@ service entry, CLI target checks, annotation writes, the annotation PUT handler,
 queue starts, hosted storage, plugin activation, package preview/configuration,
 the four observation modules, their main write adapters, the request parser,
 the GET and mutation routers, shell rendering, the search pipeline, package
-bootstrap and the file-serving boundary.
+bootstrap, the file-serving boundary and playlist date acquisition and matching.
 
 | Current area | Statement / branch | Add before moving |
 |---|---:|---|
 | `WorkerQueueDispatcher` | 100.00 / 100.00 | Keep R5 interleaving, cancellation and shutdown tests with the owner |
 | `cli.py` | 100.00 / 100.00 | Retain R6 identity and R11 pre-import and service launch checks |
-| `core.py` | 73.40 / 62.88 | 755 missed branches after extracting fully covered source policy; prioritize import failure and queue transitions |
+| `core.py` | 73.55 / 63.18 | 749 missed branches; prioritize import failure and queue transitions |
 | `server.py` | 88.60 / 88.45 | Rejected actions, body validation, status/event reconnect and shutdown |
 | `queries.py` | 94.29 / 89.40 | Preserve R9 matrix; check list, detail and History units individually before moving |
 | `plugins.py` | 83.40 / 69.31 | Lifecycle, version negotiation, bounded calls, invalid contributions, teardown |
@@ -445,9 +461,9 @@ Move code and change behavior in separate commits.
 3. **First architectural slice.** R6 path and target verification, R5
    runtime ownership and R7 hosted plugin storage are complete. Preserve
    the single-library defaults and existing browser contract.
-4. **Dispatch and source ownership.** R8 source boundaries are complete.
-   Keep the dispatcher, runtime and source coverage gates in place. Measure
-   R12 separately. Compare database effects, API payloads and queue events.
+4. **Dispatch and source ownership.** R8 source boundaries and R12 date
+   matching are complete. Preserve the dispatcher, runtime and source gates.
+   Compare database effects, API payloads and queue events.
 5. **Queries, browser, plugins.** R9 query stages and R10 browser state are complete.
    Retain the R7 isolation checks and R10 browser gate.
    Finish with two independent end-to-end library environments; only then

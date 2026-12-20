@@ -89,6 +89,13 @@ overrides, and [offline installation](test_plugin_installation.py) for
 interruption and rollback. Simulate package operations only in temporary
 roots; do not call pip or a live controller from the suite.
 
+[Playlist date tests (R12)](test_playlist_date_collection.py) check both lookup
+keys, conflicts, replay without writes, rollback and source-specific timers.
+Pair with [offline Music responses](test_playlist_date_web.py) and the
+[account snapshot](test_youtube_data_api.py). Count comparisons in tests;
+use the [matching benchmark](../CODE_REVIEW.md#r12-measure-repeated-membership-lookups-before-indexing)
+to compare elapsed time separately from acquisition and membership changes.
+
 ## Browser documents
 
 Use Node 24 and pnpm with this checkout's Python virtual environment. Install
@@ -129,7 +136,7 @@ move. Paths are repository-relative with forward slashes.
 - **Goal:** at least 95% of executable statements **and** branches across
   production Python, aiming for 100% of reachable behavior. No broad
   architectural rewrite before the safety net is ready.
-- **Current floor:** 81.3% statements and 73.2% branches independently.
+- **Current floor:** 81.8% statements and 73.7% branches independently.
   Raise these as durable gains land. Do not lower them or drop untested files
   for a green result. [The checker](check_coverage.py) inventories root Python,
   the application and Python scripts recursively, including unimported files.

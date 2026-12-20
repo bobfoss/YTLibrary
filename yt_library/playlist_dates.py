@@ -42,10 +42,26 @@ def valid_added_date(value: Any) -> str:
 
 def apply_added_dates(conn: sqlite3.Connection, playlist_id: str, evidence: list[dict[str, Any]]) -> int:
     """Match staged evidence to existing members; return enriched membership count."""
-    rows = [dict(row) for row in conn.execute("SELECT rowid AS membership_rowid, * FROM playlist_items WHERE playlist_id=?", (playlist_id,))]
-    counts = Counter(row["video_id"] for row in rows if row["video_id"])
-    evidence_counts = Counter(row.get("video_id") for row in evidence if row.get("video_id"))
-    set_counts = Counter(row["set_video_id"] for row in rows if row["set_video_id"])
+    if not evidence:
+        return 0
+
+    # Both indexes share mutable rows. A present key mapped to None is
+    # ambiguous, not absent: a known occurrence must never fall back by video.
+    by_set: dict[str, dict[str, Any] | None] = {}
+    by_video: dict[str, dict[str, Any] | None] = {}
+    for member in conn.execute(
+        """
+        SELECT rowid AS membership_rowid, video_id, set_video_id, added_at, added_at_source
+        FROM playlist_items WHERE playlist_id=?
+        """,
+        (playlist_id,),
+    ):
+        stored = dict(member)
+        for key, index in ((stored["set_video_id"], by_set), (stored["video_id"], by_video)):
+            if key:
+                index[key] = None if key in index else stored
+
+    incoming_videos = Counter(row.get("video_id") for row in evidence if row.get("video_id"))
     incoming_sets = Counter(row.get("set_video_id") for row in evidence if row.get("set_video_id"))
     saved = 0
     for item in evidence:
@@ -53,16 +69,17 @@ def apply_added_dates(conn: sqlite3.Connection, playlist_id: str, evidence: list
         if not date or item.get("added_at_source") not in {"youtube_api", "music_web", "takeout"}:
             continue
         set_id = item.get("set_video_id")
-        if set_id and (incoming_sets[set_id] != 1 or set_counts[set_id] > 1):
+        video_id = item.get("video_id")
+        if set_id and incoming_sets[set_id] != 1:
             continue
-        candidates = []
-        if set_id and set_counts[set_id] == incoming_sets[set_id] == 1:
-            candidates = [row for row in rows if row["set_video_id"] == set_id and (not item.get("video_id") or row["video_id"] == item["video_id"])]
-        elif item.get("video_id") and counts[item["video_id"]] == evidence_counts[item["video_id"]] == 1:
-            candidates = [row for row in rows if row["video_id"] == item["video_id"]]
-        if len(candidates) != 1:
+        if set_id and set_id in by_set:
+            row = by_set[set_id]
+        elif video_id and incoming_videos[video_id] == 1:
+            row = by_video.get(video_id)
+        else:
             continue
-        row = candidates[0]
+        if row is None or (video_id and row["video_id"] != video_id):
+            continue
         if set_id and row["set_video_id"] and set_id != row["set_video_id"]:
             continue
         if row["added_at"] and row["added_at"] != date:
