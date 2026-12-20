@@ -190,3 +190,52 @@ class DeclarationTests(unittest.TestCase):
             definition["adminActions"][0]["inputs"].clear()
             status["browserAssets"].clear()
             manager.process_definitions()[("subtitles", "load")]["adminActions"].clear()
+
+    def test_identifiers_cannot_alias_their_eighty_character_prefix(self) -> None:
+        prefix = "a" * 80
+        long_id = prefix + "x"
+        for process, expected in (
+            (dict(PROCESS, id=long_id), "worker process ID"),
+            (dict(PROCESS, hooks=[long_id]), "lifecycle hook"),
+            (dict(PROCESS, admin_actions=[{"id": long_id}]), "admin action ID"),
+            (dict(PROCESS, admin_actions=[dict(ACTION, inputs=[{"name": long_id}])]), "admin input name"),
+        ):
+            with self.subTest(expected=expected):
+                self.rejected(expected, worker_processes=[process])
+        provider = FakePlugin()
+        provider.worker_processes = [dict(PROCESS, id=prefix, hooks=[prefix])]
+        provider.status = Mock(return_value={"adminMetrics": [dict(METRIC, id=long_id)]})
+        manager = self.manage(provider)
+        self.assertEqual(manager.process_definition("subtitles", prefix)["hooks"], [prefix])
+        self.assertIn("metric ID", manager.statuses()[0]["message"])
+        provider.status.return_value = {"adminMetrics": [dict(METRIC, id=prefix)]}
+        provider.save_admin_select_setting = Mock()
+        for declaration in (
+            dict(SETTING, id=long_id),
+            dict(SETTING, options=[OPTION, dict(OPTION, value=long_id)]),
+        ):
+            with self.subTest(declaration=declaration):
+                provider.admin_select_settings = Mock(return_value=[declaration])
+                self.assertEqual(manager.statuses()[0]["state"], "error")
+                status, _ = manager.handle_api("subtitles", "POST", "admin-settings", {}, {
+                    "id": declaration["id"][:80], "value": "quiet" if declaration["id"] == long_id else prefix,
+                })
+                self.assertEqual(status, 503)
+        provider.save_admin_select_setting.assert_not_called()
+        provider.admin_select_settings = Mock(return_value=[dict(SETTING, id=prefix)])
+        self.assertEqual(manager.statuses()[0]["state"], "ready")
+
+    def test_admin_limits_do_not_exhaust_a_provider_past_the_first_excess_item(self) -> None:
+        def bounded(item, count):
+            yield from [item] * (count + 1)
+            raise AssertionError("read beyond declared limit")
+
+        provider = FakePlugin()
+        manager = self.manage(provider)
+        provider.status = Mock(return_value={"adminMetrics": bounded(METRIC, 12)})
+        self.assertIn("at most 12", manager.statuses()[0]["message"])
+        provider.status.return_value = {}
+        provider.admin_select_settings = Mock(return_value=bounded(SETTING, 12))
+        self.assertIn("Too many plugin settings", manager.statuses()[0]["message"])
+        provider.admin_select_settings.return_value = [dict(SETTING, options=bounded(OPTION, 256))]
+        self.assertIn("number of plugin setting options", manager.statuses()[0]["message"])

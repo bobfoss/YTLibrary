@@ -286,3 +286,21 @@ class PluginJobTests(unittest.TestCase):
         self.assertIn("synthetic write failure", run["message"])
         self.assertEqual(self.run_task()["status"], "complete")
         self.assertEqual(core.worker_queue_count(self.conn), 0)
+
+    def test_history_lookup_rejects_malformed_worker_identity(self) -> None:
+        context = plugins.PluginPlanningContext(self.conn, "example")
+        with self.assertRaisesRegex(ValueError, "Invalid plugin worker ID"):
+            context.latest_worker_outcomes("x" * 81)
+        self.assertEqual(context.latest_worker_outcomes("x" * 80), {})
+
+    def test_bad_stored_objects_do_not_reach_worker(self) -> None:
+        for payload in ("[]", "false", "null", '{"x":NaN}', '{"x":1e999}', '{"v":"' + "x" * 65_536 + '"}'):
+            with self.subTest(payload=payload[:25]):
+                with self.conn:
+                    self.manager.enqueue_process(self.conn, "example", "check", {}, manual=True)
+                    self.conn.execute("UPDATE worker_queue SET payload_json=?", (payload,))
+                self.row = dict(self.conn.execute("SELECT * FROM worker_queue").fetchone())
+                run = self.finish(self.start()["run_id"])
+                self.assertEqual((run["status"], run["outcome"]), ("error", "worker_error"))
+                self.assertFalse(core.worker_queue_count(self.conn))
+        self.provider.run_worker.assert_not_called()

@@ -1867,9 +1867,9 @@ def worker_processes(self):
 
 Process and action rules:
 
-- Process, action, input, hook, and worker outcome IDs must start with a
+- Process, action, input, hook, metric, setting and worker outcome IDs must start with a
   lowercase letter, contain only lowercase letters, digits, `_`, or `-`, and be
-  at most 80 characters.
+  at most 80 characters. Invalid identifiers are rejected, not shortened.
 - `service` is `local`, `youtube`, or `archivarix`. It classifies capacity;
   `youtube` and `archivarix` tasks share their respective YTL global in-flight
   limit. Every process also honors its own `max_in_flight`, clamped to 1-100.
@@ -1944,7 +1944,9 @@ Planning must return an iterable of task dictionaries. The host accepts at most
 - optional `outcome_scope` as described above, empty by default;
 - optional `video_id`, truncated to 500 characters, and `title`, truncated to
   2,000 characters, for common queue display;
-- optional JSON-object `payload`, limited to 64 KiB encoded UTF-8;
+- optional JSON-object `payload`, defaulting to `{}` when omitted, limited to
+  64 KiB compact UTF-8 JSON. Non-object values (including `null`) and nonfinite
+  numbers are invalid. The host checks at planning and again before execution;
 - optional integer `priority`, clamped to -1000 through 1000. Lower values run
   first; equal priorities prefer the most recently updated row and then the
   higher queue ID.
@@ -2088,6 +2090,9 @@ action. Video-placement actions appear in the existing Videos panel.
 With `admin_select_settings_v1`, a plugin can declare single-value selects via
 `admin_select_settings()`. Return objects with `id`, `label`, `value`,
 `options` (a list of value/label objects), and an optional `description`.
+Declare up to 12 settings, each with 1–256 options. Each option value must
+be unique within the setting and contain 1–80 characters. Overlong values
+must not become aliases for shorter options.
 Advanced Admin posts JSON `{id, value}` to the plugin's `admin-settings`
 route. The host validates the option, then calls
 `save_admin_select_setting(id, value)`; the plugin persists and applies it

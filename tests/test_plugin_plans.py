@@ -240,3 +240,30 @@ class PluginPlanTests(unittest.TestCase):
         self.assertEqual(queue[0]["priority"], -5)
         self.assertEqual(queue[0]["current_title"], "Known")
         self.assertEqual([row["subject_id"] for row in logs], [""])
+
+    def test_payload_and_scope_rejection_keeps_the_whole_plan_out_of_storage(self) -> None:
+        self.seed()
+        before = self.snapshot()
+        for malformed in (
+            dict(ADDED, payload=[]), dict(ADDED, payload=False), dict(ADDED, payload=""), dict(ADDED, payload=None),
+            dict(ADDED, payload={"nested": {"value": {"not", "serializable"}}}),
+            dict(ADDED, payload={"value": float("inf")}), dict(ADDED, payload={"value": float("nan")}),
+            dict(ADDED, outcome_scope="x" * 81),
+        ):
+            with self.subTest(task=malformed):
+                self.provider.plan_worker.return_value = [REFRESH, ADDED, malformed]
+                self.assertIn("error", self.post(400))
+                self.start.assert_not_called()
+                self.assertEqual(self.snapshot(), before)
+
+    def test_exact_size_and_scope_are_supported(self) -> None:
+        payload = {"v": "x" * (65_536 - len('{"v":""}'))}
+        self.provider.plan_worker.return_value = [
+            dict(ADDED, outcome_scope="x" * 80, payload=payload), EXISTING, {"task_id": "empty", "payload": {}},
+        ]
+        self.post()
+        queue, _, _ = self.snapshot()
+        self.assertEqual(len(queue[0]["payload_json"].encode("utf-8")), 65_536)
+        self.assertEqual(queue[0]["outcome_scope"], "x" * 80)
+        self.assertEqual(json.loads(queue[1]["payload_json"]), EXISTING["payload"])
+        self.assertEqual(queue[2]["payload_json"], "{}")

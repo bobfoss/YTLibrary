@@ -13,6 +13,7 @@ from copy import deepcopy
 from contextvars import copy_context
 from functools import partial
 import importlib.metadata as importlib_metadata
+from itertools import islice
 import json
 import re
 import sqlite3
@@ -93,6 +94,8 @@ PLUGIN_ADMIN_SURFACES = {"none", "basic", "advanced"}
 PLUGIN_ADMIN_PLACEMENTS = {"plugin", "videos"}
 PLUGIN_ADMIN_METRIC_FORMATS = {"integer", "bytes"}
 PLUGIN_ADMIN_METRIC_LIMIT = 12
+PLUGIN_ADMIN_SETTING_LIMIT = 12
+PLUGIN_ADMIN_OPTION_LIMIT = 256
 PLUGIN_TASK_LIMIT = 250_000
 PLUGIN_TASK_PAYLOAD_BYTES = 64 * 1024
 PLUGIN_JSON_REQUEST_BYTES = 64 * 1024
@@ -338,9 +341,7 @@ class PluginPlanningContext:
         self, worker_id: str, *, scope: str | None = None, include_unscoped: bool = False,
         subject_ids: Iterable[str] | None = None,
     ) -> dict[str, dict[str, Any]]:
-        normalized_worker_id = str(worker_id or "").strip()
-        if not PLUGIN_PROCESS_ID.fullmatch(normalized_worker_id):
-            raise ValueError(f"Invalid plugin worker ID: {worker_id}")
+        normalized_worker_id = _plugin_identifier(worker_id, "plugin worker ID")
         scope_filter = ""
         args = [self.plugin_id, normalized_worker_id]
         if scope is not None:
@@ -954,6 +955,13 @@ def _short_text(value: Any, *, maximum: int) -> str:
     return str(value or "").strip()[:maximum]
 
 
+def _plugin_identifier(value: Any, label: str) -> str:
+    identifier = str(value or "").strip()
+    if not PLUGIN_PROCESS_ID.fullmatch(identifier):
+        raise ValueError(f"Invalid {label}: {identifier[:80] or '<missing>'}")
+    return identifier
+
+
 def _plugin_admin_metrics(raw_metrics: Any) -> list[dict[str, Any]]:
     if raw_metrics is None:
         return []
@@ -961,7 +969,7 @@ def _plugin_admin_metrics(raw_metrics: Any) -> list[dict[str, Any]]:
         raw_metrics, IterableCollection
     ):
         raise TypeError("Plugin admin metrics must be an iterable of objects")
-    raw_metrics = list(raw_metrics)
+    raw_metrics = list(islice(raw_metrics, PLUGIN_ADMIN_METRIC_LIMIT + 1))
     if len(raw_metrics) > PLUGIN_ADMIN_METRIC_LIMIT:
         raise ValueError(
             f"Plugins may expose at most {PLUGIN_ADMIN_METRIC_LIMIT} admin metrics"
@@ -971,9 +979,7 @@ def _plugin_admin_metrics(raw_metrics: Any) -> list[dict[str, Any]]:
     for raw_metric in raw_metrics:
         if not isinstance(raw_metric, Mapping):
             raise TypeError("Plugin admin metrics must be objects")
-        metric_id = _short_text(raw_metric.get("id"), maximum=80)
-        if not PLUGIN_PROCESS_ID.fullmatch(metric_id):
-            raise ValueError(f"Invalid plugin admin metric ID: {metric_id or '<missing>'}")
+        metric_id = _plugin_identifier(raw_metric.get("id"), "plugin admin metric ID")
         if metric_id in seen:
             raise ValueError(f"Duplicate plugin admin metric ID: {metric_id}")
         seen.add(metric_id)
@@ -1010,27 +1016,27 @@ def _plugin_admin_settings(instance: Any) -> list[dict[str, Any]]:
     declare = getattr(instance, "admin_select_settings", None)
     if not callable(declare):
         return []
-    raw_settings = list(declare())
-    if len(raw_settings) > 12:
+    raw_settings = list(islice(declare(), PLUGIN_ADMIN_SETTING_LIMIT + 1))
+    if len(raw_settings) > PLUGIN_ADMIN_SETTING_LIMIT:
         raise ValueError("Too many plugin settings")
     settings = []
     seen = set()
     for raw in raw_settings:
-        key = _short_text(raw["id"], maximum=80)
-        if not PLUGIN_PROCESS_ID.fullmatch(key) or key in seen:
+        key = _plugin_identifier(raw["id"], "plugin setting ID")
+        if key in seen:
             raise ValueError("Invalid or duplicate plugin setting ID")
         seen.add(key)
-        options = list(raw["options"])
-        if not 1 <= len(options) <= 256:
+        options = list(islice(raw["options"], PLUGIN_ADMIN_OPTION_LIMIT + 1))
+        if not 1 <= len(options) <= PLUGIN_ADMIN_OPTION_LIMIT:
             raise ValueError("Invalid number of plugin setting options")
         normalized = [
-            {"value": _short_text(option["value"], maximum=80),
+            {"value": str(option["value"] or "").strip(),
              "label": _short_text(option["label"], maximum=120)}
             for option in options
         ]
         values = {item["value"] for item in normalized}
         value = raw["value"]
-        if "" in values or len(values) != len(options) or value not in values:
+        if any(not v or len(v) > 80 for v in values) or len(values) != len(options) or value not in values:
             raise ValueError("Invalid options or value for plugin setting")
         settings.append({
             "id": key, "value": value, "options": normalized,
@@ -1059,9 +1065,7 @@ def _plugin_admin_inputs(
     for raw_input in raw_inputs:
         if not isinstance(raw_input, Mapping):
             raise TypeError("Plugin admin action inputs must be objects")
-        name = _short_text(raw_input.get("name"), maximum=80)
-        if not PLUGIN_PROCESS_ID.fullmatch(name):
-            raise ValueError(f"Invalid plugin admin input name: {name or '<missing>'}")
+        name = _plugin_identifier(raw_input.get("name"), "plugin admin input name")
         if name in seen:
             raise ValueError(f"Duplicate plugin admin input name: {name}")
         seen.add(name)
@@ -1121,9 +1125,7 @@ def _plugin_admin_actions(
     for raw_action in raw_actions:
         if not isinstance(raw_action, Mapping):
             raise TypeError("Plugin worker process admin actions must be objects")
-        action_id = _short_text(raw_action.get("id"), maximum=80)
-        if not PLUGIN_PROCESS_ID.fullmatch(action_id):
-            raise ValueError(f"Invalid plugin admin action ID: {action_id or '<missing>'}")
+        action_id = _plugin_identifier(raw_action.get("id"), "plugin admin action ID")
         if action_id in seen:
             raise ValueError(f"Duplicate plugin admin action ID: {action_id}")
         seen.add(action_id)
@@ -1174,9 +1176,7 @@ def _worker_processes(instance: Any, raw_processes: Any) -> list[dict[str, Any]]
     for raw in raw_processes:
         if not isinstance(raw, Mapping):
             raise TypeError("Plugin worker process definitions must be objects")
-        worker_id = _short_text(raw.get("id"), maximum=80)
-        if not PLUGIN_PROCESS_ID.fullmatch(worker_id):
-            raise ValueError(f"Invalid plugin worker process ID: {worker_id or '<missing>'}")
+        worker_id = _plugin_identifier(raw.get("id"), "plugin worker process ID")
         if worker_id in seen:
             raise ValueError(f"Duplicate plugin worker process ID: {worker_id}")
         seen.add(worker_id)
@@ -1205,9 +1205,7 @@ def _worker_processes(instance: Any, raw_processes: Any) -> list[dict[str, Any]]
             raise TypeError(f"Plugin worker process {worker_id} hooks must be iterable")
         hooks: list[str] = []
         for value in hooks_value:
-            hook = _short_text(value, maximum=80)
-            if not PLUGIN_PROCESS_ID.fullmatch(hook):
-                raise ValueError(f"Invalid plugin lifecycle hook: {hook or '<missing>'}")
+            hook = _plugin_identifier(value, "plugin lifecycle hook")
             if hook not in hooks:
                 hooks.append(hook)
         description = _short_text(raw.get("description"), maximum=500)
@@ -1251,13 +1249,20 @@ def _required_host_features(instance: Any) -> frozenset[str]:
         values, IterableCollection
     ):
         raise TypeError("Plugin required_host_features must be an iterable")
-    features: set[str] = set()
-    for value in values:
-        feature = str(value or "").strip()
-        if not PLUGIN_PROCESS_ID.fullmatch(feature):
-            raise ValueError(f"Invalid required host feature: {feature or '<missing>'}")
-        features.add(feature)
-    return frozenset(features)
+    return frozenset(_plugin_identifier(value, "required host feature") for value in values)
+
+
+def _task_payload_json(value: Any) -> str:
+    if not isinstance(value, Mapping):
+        raise TypeError("Plugin worker task payload must be an object")
+    try:
+        text = json.dumps(dict(value), ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+        size = len(text.encode("utf-8"))
+    except (TypeError, ValueError, RecursionError) as exc:
+        raise ValueError("Plugin worker task payload is invalid JSON") from exc
+    if size > PLUGIN_TASK_PAYLOAD_BYTES:
+        raise ValueError("Plugin worker task payload is too large")
+    return text
 
 
 def _normalize_plugin_task(raw: Any) -> dict[str, Any]:
@@ -1269,12 +1274,10 @@ def _normalize_plugin_task(raw: Any) -> dict[str, Any]:
     subject_id = _short_text(raw.get("subject_id") or raw.get("subjectId") or task_id, maximum=500)
     video_id = _short_text(raw.get("video_id") or raw.get("videoId"), maximum=500)
     title = _short_text(raw.get("title"), maximum=2_000)
-    payload = raw.get("payload") or {}
-    if not isinstance(payload, Mapping):
-        raise TypeError("Plugin worker task payload must be an object")
-    payload_json = json.dumps(dict(payload), ensure_ascii=False, separators=(",", ":"))
-    if len(payload_json.encode("utf-8")) > PLUGIN_TASK_PAYLOAD_BYTES:
-        raise ValueError("Plugin worker task payload is too large")
+    payload_json = _task_payload_json(raw.get("payload", {}))
+    scope = str(raw.get("outcome_scope") or "").strip()
+    if len(scope) > 80:
+        raise ValueError("Plugin worker outcome scope exceeds 80 characters")
     try:
         priority = int(raw.get("priority", 0))
     except (TypeError, ValueError):
@@ -1285,7 +1288,7 @@ def _normalize_plugin_task(raw: Any) -> dict[str, Any]:
         "video_id": video_id,
         "title": title,
         "payload_json": payload_json,
-        "outcome_scope": _short_text(raw.get("outcome_scope"), maximum=80),
+        "outcome_scope": scope,
         "priority": max(-1_000, min(1_000, priority)),
     }
 
@@ -1300,9 +1303,7 @@ def _normalize_worker_result(value: Any) -> dict[str, Any]:
         value = {}
     if not isinstance(value, Mapping):
         raise TypeError("Plugin worker result must be an object")
-    outcome = str(value.get("outcome") or "complete").strip().lower()
-    if not PLUGIN_PROCESS_ID.fullmatch(outcome):
-        raise ValueError(f"Invalid plugin worker outcome: {outcome}")
+    outcome = _plugin_identifier(str(value.get("outcome") or "complete").lower(), "plugin worker outcome")
 
     def count(name: str, default: int = 0) -> int:
         try:
@@ -2631,8 +2632,9 @@ class PluginTaskWorker:
         try:
             try:
                 payload = json.loads(str(row.get("payload_json") or "{}"))
-            except json.JSONDecodeError as exc:
+            except (ValueError, RecursionError) as exc:
                 raise ValueError("Queued plugin task payload is invalid JSON") from exc
+            _task_payload_json(payload)
             task = {
                 "queue_id": queue_id,
                 "subject_id": subject_id,
