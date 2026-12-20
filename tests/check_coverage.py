@@ -9,8 +9,8 @@ import tempfile
 
 
 # Ratchet independently as characterization grows. These are floors, not targets.
-STATEMENT_FLOOR = 87.4
-BRANCH_FLOOR = 80.2
+STATEMENT_FLOOR = 87.7
+BRANCH_FLOOR = 80.4
 PROTECTED = {
     "yt_library/playlist_dates.py",
     "yt_library/links.py",
@@ -27,6 +27,8 @@ PROTECTED = {
     "yt_library/server.py::LibraryHandler._start_worker_queue",
     "yt_library/server.py::LibraryRuntime", "yt_library/server.py::_start_library_queue",
     "yt_library/server.py::enqueue_recent_broadcast_retries",
+    "yt_library/server.py::_queue_integer", "yt_library/server.py::LibraryHandler._handle_admin_action_post",
+    "yt_library/server.py::LibraryHandler._handle_admin_action_post.update_plugin_state",
     "yt_library/core.py::_begin_queue_plan", "yt_library/core.py::metadata_queue_count",
     "yt_library/core.py::enqueue_metadata_item", "yt_library/core.py::enqueue_metadata_if_empty",
     "yt_library/core.py::enqueue_all_playlist_scan_items", "yt_library/core.py::enqueue_all_playlist_metadata_scan_items",

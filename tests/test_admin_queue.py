@@ -6,7 +6,7 @@ from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from tests.library_fixture import create_library
 from tests.offline_service import OfflineService
@@ -171,4 +171,122 @@ class AdminQueueTests(unittest.TestCase):
         self.assertEqual(self.post("queue/clear"), {"ok": True, "cleared": 2})
         self.assertEqual(self.post("queue/clear"), {"ok": True, "cleared": 0})
         self.assertEqual(self.rows(), [])
+        self.start.assert_not_called()
+
+    def test_bad_numbers_are_rejected_before_planning_or_dispatch_even_when_work_is_pending(self) -> None:
+        self.manual()
+        before = self.rows()
+        for path, name, values in (
+            ("metadata/start?stale_days=", "stale_days", ("none", "900000", "9999999999")),
+            ("feature-backfill/start?kind=video_visibility&limit=", "limit", ("no", str(2**63))),
+            ("queue/remove?queue_id=", "queue_id", ("", "0", "bad", str(2**63), str(-2**63 - 1))),
+        ):
+            for value in values:
+                with self.subTest(path=path, value=value):
+                    self.assertIn(name, self.post(path + value, 400)["error"])
+        self.assertEqual(self.rows(), before)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM worker_queue_events").fetchone()[0], 1)
+        self.start.assert_not_called()
+
+    def test_blank_and_negative_staleness_retain_default_and_zero_day_meaning(self) -> None:
+        with self.conn:
+            self.conn.execute("UPDATE videos SET fetched_at = ?, fetch_status = 'ok'", (core.utc_days_ago(1),))
+        for value in ("", "30"):
+            result = self.post("metadata/start?kind=video&stale_days=" + value)
+            self.assertEqual(result["queue"], {"cleared": 0, "inserted": 0})
+        self.assertEqual(self.post("metadata/start?kind=video&stale_days=-1")["queue"]["inserted"], 3)
+        self.assertEqual(len(self.rows()), 3)
+
+    def test_backfill_cap_and_repeat_stats_and_removing_one_job(self) -> None:
+        path = "feature-backfill/start?kind=video_visibility&limit="
+        first = self.post(path + "1")["queue"]
+        self.assertEqual((first["selected"], first["inserted"], first["already_queued"]), (1, 1, 0))
+        queue_id = self.rows()[0]["queue_id"]
+        for value in ("", "-1", str(2**63 - 1)):
+            stats = self.post(path + value)["queue"]
+            self.assertEqual(stats["selected"], 3)
+            self.assertEqual(stats["inserted"], 2 if value == "" else 0)
+            self.assertEqual(stats["already_queued"], 3 - stats["inserted"])
+        prior = self.rows()
+        for key in (-1, 2**63 - 1):
+            self.assertEqual(self.post(f"queue/remove?queue_id={key}"), {"ok": False, "removed": False})
+        self.assertEqual(self.post(f"queue/remove?queue_id={queue_id}"), {"ok": True, "removed": True})
+        self.assertEqual(self.post(f"queue/remove?queue_id={queue_id}"), {"ok": False, "removed": False})
+        self.assertEqual(self.rows(), prior[1:])
+        self.assertEqual(self.start.call_count, 4)
+
+    def test_manual_recovery_retry_clears_only_its_hold_and_retains_jobs(self) -> None:
+        self.manual()
+        before = self.rows()
+        with self.conn:
+            for name in ("archivarix", "youtube"):
+                core.set_external_service_block(self.conn, name, "hold", "wait")
+        for cleared in (True, False):
+            result = self.post("archivarix/retry")
+            self.assertTrue(result["retried"])
+            self.assertIs(result["cleared"], cleared)
+            self.assertFalse(core.external_service_block(self.conn, "archivarix")["blocked"])
+            self.assertTrue(core.external_service_block(self.conn, "youtube")["blocked"])
+        self.assertEqual(self.rows(), before)
+        self.assertEqual(self.start.call_count, 2)
+
+    def test_manual_playlists_verify_and_reconcile_use_distinct_plans(self) -> None:
+        self.assertEqual(self.post("playlists/start")["queue"]["inserted"], 3)
+        self.assertEqual(
+            [(r["task_type"], r["playlist_id"]) for r in self.rows()],
+            [("discover", ""), ("scan", "LL"), ("scan", "PLexample")],
+        )
+        self.assertTrue(json.loads(self.rows()[2]["payload_json"])["date_collection_manual"])
+        self.assertEqual(self.post("playlists/start?metadata_only=yes")["queue"]["mode"], "metadata_only")
+        self.assertTrue(json.loads(self.rows()[2]["payload_json"])["metadata_only"])
+        self.post("live-history/verify")
+        self.assertEqual([r["subject_key"] for r in self.rows()[-2:]], ["history:verify", "account:sync"])
+        before = self.rows()
+        for path in ("history/reconcile", "playlists/reconcile"):
+            self.assertTrue(self.post(path)["ok"])
+            self.assertEqual(self.rows(), before)
+        self.assertEqual(self.start.call_count, 3)
+
+    def test_invalid_target_and_unknown_action_do_not_dispatch(self) -> None:
+        self.assertIn("error", self.post("queue/add-target?target=", 400))
+        with self.service.request("/api/admin/unknown-action", method="POST") as response:
+            self.assertEqual(response.status, 404)
+        self.start.assert_not_called()
+        self.assertEqual(self.rows(), [])
+
+    def test_plugin_state_uses_package_coordinator_or_preserves_legacy_noop_and_missing(self) -> None:
+        path = "plugins/example/enabled?enabled=1"
+        self.service.installer = Mock()
+        self.service.installer.maintenance.return_value = False
+        self.assertIn("package management", self.post(path, 409)["error"])
+        self.service.installer = None
+        self.assertIn("not configured", self.post(path, 404)["error"])
+        self.service.config["plugins"] = {"example": {"enabled": True, "name": "Remembered"}}
+        result = self.post(path)
+        self.assertTrue(result["enabled"])
+        self.assertFalse(result["restartScheduled"])
+        self.service.request_restart.assert_not_called()
+        self.service.request_restart.side_effect = None
+        self.service.request_restart.return_value = True
+        result = self.post("plugins/example/enabled?enabled=0")
+        self.assertTrue(result["restartScheduled"])
+        self.service.request_restart.assert_called_once_with()
+        config = json.loads(self.service.paths.config_file.read_text(encoding="utf-8"))
+        self.assertEqual(config["plugins"]["example"], {"enabled": False, "name": "Remembered"})
+        self.start.assert_not_called()
+
+    def test_removed_plugin_cannot_be_recreated_by_a_stale_legacy_toggle(self) -> None:
+        self.service.config["plugins"] = {"example": {"enabled": True}}
+
+        def statuses():
+            self.service.config_store.update(lambda config: config["plugins"].pop("example"))
+            return [{"id": "example", "name": "Old name"}]
+
+        with patch.object(self.service.plugins, "statuses", side_effect=statuses):
+            result = self.post("plugins/example/enabled?enabled=0", 404)
+        self.assertIn("not configured", result["error"])
+        self.assertNotIn("example", self.service.config["plugins"])
+        config = json.loads(self.service.paths.config_file.read_text(encoding="utf-8"))
+        self.assertNotIn("example", config["plugins"])
+        self.service.request_restart.assert_not_called()
         self.start.assert_not_called()

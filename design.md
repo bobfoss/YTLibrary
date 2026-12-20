@@ -1956,15 +1956,19 @@ route. The host validates the option, then calls
 `save_admin_select_setting(id, value)`; the plugin persists and applies it
 and returns the saved value. Saving does not dispatch any tasks.
 
-The state endpoint is:
+The standard service coordinates enable/disable through
+[`POST /api/admin/plugin-packages`](#plugin-distribution-and-management).
+It rejects direct toggle requests with HTTP 409. Only a host without a
+package coordinator uses the compatibility endpoint:
 
 ```text
 POST /api/admin/plugins/{plugin_id}/enabled?enabled=0|1
 ```
 
-It operates only on an existing configured plugin, refuses changes while any
-worker is alive, saves the current display name for the disabled state, and
-restarts the service. Disabling does not delete the plugin's data, queue rows,
+It operates only on an existing configured plugin (404 if removed), leaves
+unchanged settings alone, refuses changes while any worker is alive, saves
+the current display name when known and requests a restart after the change.
+Disabling does not delete the plugin's data, queue rows,
 run history, or logs. Because the plugin entry point is not loaded while
 disabled, its routes, assets, processes, filters, and projections are
 unavailable until re-enabled.

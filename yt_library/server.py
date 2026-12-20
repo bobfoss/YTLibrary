@@ -205,6 +205,20 @@ ADMIN_CONFIGURATION_POST_PATHS = frozenset(
 )
 
 
+def _queue_integer(
+    params: dict[str, list[str]], name: str, *, default: int = 0, maximum: int = 2**63 - 1,
+) -> int | None:
+    """Honor blank defaults but reject values outside SQLite or the action's range."""
+    try:
+        value = int((params.get(name) or [""])[0] or default)
+    except ValueError:
+        return None
+    if not -(2**63) <= value <= maximum:
+        return None
+    return value
+
+
+
 def plugin_search_filter_kwargs(params: dict[str, list[str]], plugin_id: str) -> dict[str, Any]:
     raw = params.get(f"plugin_filters_{plugin_id}")
     if not raw:
@@ -1007,7 +1021,12 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
         self.send_json({"ok": True, "queue": queue_stats, "dispatcher": dispatcher})
 
     def _handle_metadata_start(self, params: dict[str, list[str]]) -> None:
-        stale_days = max(0, int((params.get("stale_days") or ["30"])[0] or 30))
+        stale_days = _queue_integer(
+            params, "stale_days", default=30, maximum=datetime.now(timezone.utc).toordinal() - 1,
+        )
+        if stale_days is None:
+            self.send_json({"error": "Invalid stale_days"}, status=400)
+            return
         force = (params.get("force") or ["0"])[0] in {"1", "true", "yes"}
         metadata_kind = (params.get("kind") or ["all"])[0].strip().lower()
         if metadata_kind not in {"all", "video", "channel"}:
@@ -1019,7 +1038,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
 
         queue_stats, dispatcher = self._enqueue_and_start(
             lambda conn: enqueue_metadata_if_empty(
-                conn, force=force, stale_days=stale_days, metadata_kind=metadata_kind,
+                conn, force=force, stale_days=max(0, stale_days), metadata_kind=metadata_kind,
             )
         )
         self.send_json({"queue": queue_stats, "dispatcher": dispatcher})
@@ -1037,9 +1056,12 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
                 status=400,
             )
             return
-        limit = max(0, int((params.get("limit") or ["0"])[0] or 0))
+        limit = _queue_integer(params, "limit")
+        if limit is None:
+            self.send_json({"error": "Invalid limit"}, status=400)
+            return
         queue_stats, dispatcher = self._enqueue_and_start(
-            lambda conn: enqueue_feature_backfill(conn, kind, limit=limit)
+            lambda conn: enqueue_feature_backfill(conn, kind, limit=max(0, limit))
         )
         self.send_json({"queue": queue_stats, "dispatcher": dispatcher})
 
@@ -2486,6 +2508,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
                 {},
             )
             display_name = str(current_status.get("name") or "").strip()
+
             def update_plugin_state(config: dict[str, Any]) -> None:
                 plugins = config.get("plugins")
                 current_plugin = (
@@ -2497,7 +2520,11 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
                     current_plugin["name"] = display_name
                 current_plugin["enabled"] = enabled
 
-            self._update_config(update_plugin_state)
+            try:
+                self._update_config(update_plugin_state)
+            except KeyError:
+                self.send_json({"error": f"Plugin is not configured: {plugin_id}"}, status=404)
+                return
             scheduled = self.request_restart()
             self.send_json(
                 {
@@ -2655,10 +2682,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             self.send_json({"ok": True, "cleared": cleared})
             return
         if parsed.path == "/api/admin/queue/remove":
-            try:
-                queue_id = int((params.get("queue_id") or ["0"])[0] or 0)
-            except ValueError:
-                queue_id = 0
+            queue_id = _queue_integer(params, "queue_id")
             if not queue_id:
                 self.send_json({"error": "Missing queue_id"}, status=400)
                 return
