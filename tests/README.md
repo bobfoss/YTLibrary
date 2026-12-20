@@ -74,6 +74,12 @@ test visibility at dispatch and a competing insert. A hook failure must leave
 other work intact and record the error. Worker follow-ups must remain
 automatic and must not launch another dispatcher.
 
+[Admin stream tests](test_admin_streams.py) use the HTTP handler, real SQLite
+triggers and an in-memory client. Compare queue pages with targeted reads and
+snapshot chunks, trace changes at the first cursor, and span delta batches.
+Exercise all five log sources, heartbeat, disconnect, reconnect and cleanup.
+Network writes must happen outside read transactions.
+
 [Admin queue plans](test_admin_queue.py) exercise a competing SQLite writer
 at selection time and after an empty check. Verify pending work survives,
 counts match the plan, a failed insert rolls back events as well as jobs, and
@@ -306,7 +312,7 @@ move. Paths are repository-relative with forward slashes.
 - **Goal:** at least 95% of executable statements **and** branches across
   production Python, aiming for 100% of reachable behavior. No broad
   architectural rewrite before the safety net is ready.
-- **Current floor:** 89.7% statements and 83.0% branches independently.
+- **Current floor:** 90.2% statements and 83.3% branches independently.
   Raise these as durable gains land. Do not lower them or drop untested files
   for a green result. [The checker](check_coverage.py) inventories root Python,
   the application and Python scripts recursively, including unimported files.

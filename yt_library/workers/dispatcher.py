@@ -32,12 +32,10 @@ from ..core import (
     remove_worker_queue_entry,
     set_external_service_block,
     utc_now,
-    worker_queue_count,
-    worker_queue_order_sql,
-    worker_queue_rows_by_id,
 )
 from ..network import probe_socks5_proxy, ProxyUnavailableError
 from ..plugins import PluginManager, PluginTaskWorker
+from ..queue_queries import worker_queue_count, worker_queue_order_sql, worker_queue_rows_by_id
 from ..request_pacing import queue_rate_limit_stop
 
 from .account import run_optional_account_sync

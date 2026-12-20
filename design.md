@@ -73,6 +73,7 @@ The compatibility CLI shim is `yt_library_manager.py`. Use these owners in
 | Time and configuration dependent broadcast scheduling | `broadcasts.py` |
 | Membership identity and date enrichment | `playlist_membership.py`, `playlist_dates.py` |
 | History identities, stored occurrence reconciliation and playback summaries | `history.py`, `history_reconciliation.py`, `history_projection.py` |
+| Queue ordering, projections, counts and change cursors | `queue_queries.py` |
 | HTTP routing, search requests, read models, annotations and match evidence | `server.py`, `search_request.py`, `queries.py`, `annotations.py`, `search_hits.py` |
 | Dispatch, run persistence, network policy and pacing | `workers/`, `worker_runs.py`, `network.py`, `request_pacing.py` |
 | Optional integrations and package management | `plugins.py`, `plugin_storage.py`, `plugin_transport.py`, `plugin_history.py`, `plugin_packages.py`, `plugin_installation.py` |
@@ -2502,6 +2503,11 @@ Clip, Archivarix recovery, plugin, and future non-plan rows. It then applies the
 due-work plan and does not start the dispatcher automatically. Plugins receive `library_initialize` and
 `library_update` hooks; Rebuild preserves plugin rows because the host contract
 does not define a generic rebuild hook.
+
+Admin pages, snapshots and targeted reads use the same ordered queue rows.
+Keep the full projection in `queue_queries.py`. An empty ID selection means
+no rows; it does not request an unfiltered page. A dispatcher choosing its
+next job needs the shared ordering, not the presentation joins.
 
 Queue plans that select candidates and report before/after counts use
 `storage.begin_write` before those reads. Join the caller's transaction when one

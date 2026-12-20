@@ -394,6 +394,8 @@ plugin in its own integration pass. Do not import sibling code into core tests.
   [Video and channel writers](yt_library/storage/entities.py) only need the
   caller's connection. Both writers and queries can use [broadcast rules](yt_library/library/broadcasts.py)
   without importing the polling schedule, configuration or network stack.
+  [Queue queries](yt_library/queue_queries.py) share ordering, fields and
+  joins for Admin pages, snapshot and delta events and explicit job subsets.
   `playlist_dates.py` still imports core locally for web transport and logging.
   Move dependencies to actual owners, not a generic utilities package.
 - **Existing seams to keep:** `database.py:35,236` handles connection and

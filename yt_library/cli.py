@@ -34,8 +34,8 @@ from .core import (
     placeholder_recovery_candidate_rows,
     recover_archivarix_thumbnails,
     save_youtube_data_api_snapshot,
-    worker_queue_rows_by_id,
 )
+from .queue_queries import worker_queue_rows_by_id
 from .sources.my_activity import activity_events, fetch_my_activity_pages, parse_saved_activity_page
 from .plugin_installation import Installer
 from .request_pacing import configure_request_pacing, pace_outbound_request

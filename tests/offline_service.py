@@ -1,5 +1,6 @@
 """Exercise real library HTTP parsing and serialization without a listening socket."""
 
+from collections.abc import Callable
 from http.client import HTTPResponse
 from io import BytesIO
 from pathlib import Path
@@ -27,7 +28,10 @@ class OfflineService(server.LibraryRuntime):
         self.installer = None
         self.request_restart = Mock(side_effect=AssertionError("Unexpected restart"))
 
-    def request(self, path: str, *, method: str = "GET", body: bytes = b"", **headers: str) -> HTTPResponse:
+    def request(
+        self, path: str, *, method: str = "GET", body: bytes = b"",
+        on_write: Callable[[bytes], None] | None = None, **headers: str,
+    ) -> HTTPResponse:
         fields = {
             "Host": f"127.0.0.1:{self.config['port']}", "Connection": "close",
             "Content-Length": str(len(body)), "Content-Type": "application/json", **headers,
@@ -36,7 +40,13 @@ class OfflineService(server.LibraryRuntime):
         request = Mock()
         request.makefile.return_value = BytesIO(("\r\n".join(head) + "\r\n\r\n").encode() + body)
         reply = BytesIO()
-        request.sendall.side_effect = reply.write
+
+        def send(data: bytes) -> None:
+            if on_write is not None:
+                on_write(data)
+            reply.write(data)
+
+        request.sendall.side_effect = send
         _QuietHandler(
             request, ("127.0.0.1", 12000), Mock(), directory=str(self.database.parent),
             runtime=self, library_id=self.library_id,

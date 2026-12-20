@@ -8,6 +8,7 @@ from pathlib import Path
 
 from .annotations import delete_unused_tags
 from .history import history_match_type_for_identity, history_source_type_for_identity
+from .queue_queries import worker_queue_order_sql as worker_queue_order_sql
 from .schema import load_schema
 from .storage import begin_write as begin_write
 from .time_utils import utc_now
@@ -23,15 +24,6 @@ SCHEMA_VERSION = 40
 
 
 _DATABASE_BOOTSTRAP_LOCK = threading.Lock()
-
-
-def worker_queue_order_sql(alias: str = "") -> str:
-    prefix = f"{alias}." if alias else ""
-    return (
-        f"{prefix}priority, "
-        f"{prefix}updated_at DESC, "
-        f"{prefix}queue_id DESC"
-    )
 
 
 def connect(db_path: Path) -> sqlite3.Connection:
