@@ -12,7 +12,6 @@ import secrets
 import shutil
 import subprocess
 import sys
-import tempfile
 import threading
 from typing import Any
 import urllib.request
@@ -22,6 +21,7 @@ from packaging.version import Version
 
 from . import plugin_packages as packages
 from .config import configured_proxy, load_config, save_config
+from .plugin_storage import atomic_json, hosted_plugin_settings, plugin_config_path
 
 ROOT = packages.ROOT
 CATALOG_URL = "https://raw.githubusercontent.com/bobfoss/YTLibrary/main/plugins/catalog.json"
@@ -32,19 +32,6 @@ ACTIONS = {"install", "update", "remove", "enable", "disable"}
 def maintenance_pending(config: dict[str, Any]) -> bool:
     path = config.get("_config_path")
     return bool(path and Installer(Path(str(path)).resolve().parent).maintenance())
-
-
-def atomic_json(path: Path, value: Any) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    descriptor, temporary = tempfile.mkstemp(prefix=".write-", dir=path.parent)
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-            json.dump(value, stream, ensure_ascii=False, indent=2)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary, path)
-    finally:
-        Path(temporary).unlink(missing_ok=True)
 
 
 class Installer:
@@ -144,12 +131,17 @@ class Installer:
                 reason = "; ".join(packages.compatibility_errors(releases[0], plugin_api=PLUGIN_API_VERSION,
                     browser_api=2, features=PLUGIN_HOST_FEATURES)) if releases else "No published package yet."
             plugin_config = config.get("plugins", {}).get(plugin["id"], {})
+            try:
+                config_file = plugin_config_path(config, plugin["id"], plugin_config) if plugin_config else ""
+            except ValueError as exc:
+                config_file = ""
+                reason = str(exc)
             can_update = bool(installed and latest and Version(latest["version"]) > Version(installed["version"]))
             if can_update and not reason and not any(r["version"] == installed["version"] for r in releases):
                 reason = "Installed version has no approved rollback wheel; update manually."
             plugins.append({**plugin, "releases": releases, "installed": installed,
                             "latest": latest, "enabled": plugin_config.get("enabled") is True,
-                            "config_path": plugin_config.get("config", ""), "reason": reason,
+                            "config_path": config_file, "reason": reason,
                             "can_install": bool(not matches and latest and not reason),
                             "can_update": bool(can_update and not reason),
                             "can_remove": bool(installed and not installed["protected"] and self.supported()),
@@ -276,14 +268,9 @@ class Installer:
         if restore and prior is None:
             entries.pop(op["plugin_id"], None)
         else:
-            if not entry.get("config"):
-                data_root = Path(str(config.get("plugin_data_directory") or "plugin-data"))
-                if not data_root.is_absolute():
-                    data_root = self.root / data_root
-                path = data_root / op["plugin_id"] / "config.json"
-                if not path.exists():
-                    atomic_json(path, (op.get("plan") or {}).get("config_template", {}))
-                entry["config"] = str(path)
+            entry = hosted_plugin_settings(
+                config, op["plugin_id"], entry, template=(op.get("plan") or {}).get("config_template"),
+            )
             entry.update(enabled=enabled, name=op["plugin"]["name"])
             entries[op["plugin_id"]] = entry
         config["plugins"] = entries

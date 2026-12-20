@@ -782,7 +782,10 @@ class ConfigStore:
 
 
 def config_path(config: dict[str, Any], key: str) -> Path:
-    value = Path(str(config[key]))
+    if key == "plugin_data_directory" and not str(config.get(key) or "").strip():
+        value = Path(DEFAULT_CONFIG[key])
+    else:
+        value = Path(str(config[key]))
     if value.is_absolute():
         return value
     base = Path(str(config.get("_config_path") or DEFAULT_CONFIG_PATH)).resolve().parent

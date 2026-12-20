@@ -487,10 +487,12 @@ requests are rejected. **Refresh catalog** fetches the maintained GitHub catalog
 a failed refresh preserves the existing catalog. Only exact approved releases
 are accepted, not arbitrary URLs or pip commands.
 
-New plugins start disabled, with external config/data under
-`plugin-data/<plugin-id>/` (override `plugin_data_directory` in YTL's config).
-Existing configured paths are preserved. Removing code never deletes plugin
-configuration or databases; reinstalling reuses them. Development/editable
+Admin installs start disabled. Hosted plugins, including editable installs,
+default to `plugin-data/<plugin-id>/config.json` next to the active YTL config.
+Override the root with `plugin_data_directory`. Explicit plugin config paths
+take precedence. [Pin earlier implicit paths before upgrading](#pin-existing-plugin-data-before-upgrading).
+Removing code never deletes plugin configuration or databases;
+reinstalling reuses them. Development/editable
 checkouts display their source paths and are protected from Update and Remove.
 Unlisted plugins remain manually managed.
 
@@ -600,6 +602,49 @@ do not copy predicates, UI handlers or the library database.
 See [Search, facets, cards, and virtual videos](design.md#search-facets-cards-and-virtual-videos)
 for required declarations, Python integration and count semantics. If a
 capability is missing, extend the shared contract with generic tests.
+
+### Pin existing plugin data before upgrading
+
+**Before the first start on this version**, check each entry under `plugins`
+in the library's YTL config. If it already names a config file, leave it alone.
+If it uses `true`, a missing `config` or a blank path, set `config` to the
+existing plugin **JSON file**, not its database, to keep using the same data.
+Keep its other settings. For example, a library using the old Comments
+location would specify:
+
+```json
+{
+  "plugins": {
+    "comments": { "enabled": true, "config": "../YT Comments/yt_comments.config.json" }
+  }
+}
+```
+
+Relative paths start at the YTL config's directory; absolute paths also work.
+These are the previous defaults to check, not locations YTL searches:
+
+| Plugin | Earlier location without a configured path |
+|---|---|
+| Comments | `../YT Comments/yt_comments.config.json` relative to the YTL config |
+| Live Chat | `yt_live_chat.config.json` beside the Python package (editable checkout root) |
+| PocketTube | `yt_pockettube.config.json` in the old process working directory |
+| Subtitles | `yt_subtitles.config.json` beside the Python package (editable checkout root) |
+| YTLLM | No file by default. Create a plugin JSON file with `"database"` set to the absolute path of the old working directory's `yt_llm.sqlite3`, then pin that JSON file. |
+| Music | `plugin-data/music/yt_music.config.json` relative to the YTL config |
+| Insights | `plugin-data/data_mining/yt_data_mining.config.json` relative to the YTL config |
+
+Without a pin, the next activation uses the library default. It does **not**
+locate, copy or move old data. A plugin may appear empty or need its own
+initialization or import. Check **Config** in Advanced Admin's package list
+and verify familiar records before starting jobs. If the wrong location is
+selected, stop the service, correct the path and start again.
+
+Use separate config directories or distinct `plugin_data_directory` values
+for different libraries. Check plugin-specific database, capture, download
+and export paths too: explicit overrides can still point at shared files.
+If the storage volume does not support hard links, create the plugin config
+file yourself before first use. YTL uses a hard link to publish a new default
+without overwriting another writer's file.
 
 ### Local activation examples
 

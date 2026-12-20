@@ -75,6 +75,40 @@ class InstallationTests(unittest.TestCase):
         self.assertFalse(plugin["can_update"])
         self.assertFalse(plugin["can_remove"])
 
+    def test_package_view_preserves_explicit_config_across_inventory_states(self):
+        config = {"plugins": {"example": {"enabled": True, "config": "../shared/custom.json"}}}
+        package = {"id": "example", "distribution": "yt-example", "version": "1.0", "protected": False}
+        for supported, inventory, released, reason in (
+            (False, [], True, "requires Windows"),
+            (True, [package, package], True, "Conflicting"),
+            (True, [], False, "No published package"),
+            (True, [package], True, "rollback"),
+        ):
+            catalog = deepcopy(self.fixture.catalog)
+            if not released:
+                catalog["plugins"][0]["releases"] = []
+            self.inventory.return_value = inventory
+            with (
+                self.subTest(reason=reason),
+                patch.object(self.installer, "supported", return_value=supported),
+                patch.object(self.installer, "catalog", return_value=catalog),
+            ):
+                plugin = self.installer.view(config, [])["plugins"][0]
+                self.assertIn(reason, plugin["reason"])
+                self.assertEqual(plugin["config_path"], "../shared/custom.json")
+                self.assertFalse((self.root / "plugin-data").exists())
+
+    def test_inventory_only_previews_the_library_path_and_contains_invalid_settings(self):
+        config = load_config(self.root / "yt_library.config.json")
+        config.update(plugin_data_directory="custom", plugins={"example": {"enabled": False}})
+        plugin = self.installer.view(config, [])["plugins"][0]
+        self.assertEqual(Path(plugin["config_path"]), self.root / "custom/example/config.json")
+        config["plugins"]["example"]["config"] = {"not": "a path"}
+        plugin = self.installer.view(config, [])["plugins"][0]
+        self.assertEqual(plugin["config_path"], "")
+        self.assertIn("file path", plugin["reason"])
+        self.assertFalse((self.root / "custom").exists())
+
     def test_bootstrap_installs_offline_disabled_and_does_not_replay(self):
         self.prepared()
         with patch.object(self.installer, "pip") as pip:
@@ -88,6 +122,36 @@ class InstallationTests(unittest.TestCase):
         path = Path(config["plugins"]["example"]["config"])
         self.assertTrue(path.is_relative_to(self.root / "plugin-data"))
         self.assertEqual(packages.read_json(path), {"database": "example.sqlite3"})
+
+    def test_custom_root_is_used_once_and_reinstall_keeps_config_and_data(self):
+        path = self.root / "yt_library.config.json"
+        data = self.root / "custom state"
+        installation.atomic_json(path, {"plugin_data_directory": str(data)})
+        op = self.prepared()
+        self.installer.configure(op, enabled=False)
+        own = data / "example" / "config.json"
+        self.assertEqual(packages.read_json(own), {"database": "example.sqlite3"})
+        own.write_text('{"database":"custom.db","option":5}', encoding="utf-8")
+        db = own.parent / "custom.db"
+        db.write_bytes(b"opaque")
+        for action, enabled in (("enable", True), ("update", True), ("remove", False), ("install", False)):
+            prior = load_config(path)["plugins"]["example"]
+            self.installer.configure({**op, "action": action, "previous_config": prior}, enabled=enabled)
+            entry = load_config(path)["plugins"]["example"]
+            self.assertEqual(entry["enabled"], enabled)
+            self.assertEqual(Path(entry["config"]), own)
+            self.assertEqual(own.read_text(encoding="utf-8"), '{"database":"custom.db","option":5}')
+            self.assertEqual(db.read_bytes(), b"opaque")
+        self.assertFalse((self.root / "plugin-data").exists())
+
+    def test_restore_without_prior_entry_leaves_existing_plugin_files_alone(self):
+        op = self.prepared()
+        self.installer.configure(op, enabled=False)
+        self.installer.configure(op, enabled=False, restore=True)
+        config = load_config(self.root / "yt_library.config.json")
+        self.assertNotIn("example", config["plugins"])
+        self.assertEqual(packages.read_json(self.root / "plugin-data/example/config.json"),
+                         {"database": "example.sqlite3"})
 
     def test_tampering_or_stale_environment_prevents_install(self):
         op = self.prepared()

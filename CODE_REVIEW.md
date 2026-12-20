@@ -15,7 +15,7 @@ natural extension, not a fundamental rewrite.
 This is a risk-based review, not a claim that every line, OS path or plugin
 was exercised. References use the snapshot's file and line numbers, relative
 to `yt_library/` unless qualified. Run [the offline checks](tests/README.md)
-before acting on a finding. R1–R6 now run as regression
+before acting on a finding. R1–R7 now run as regression
 tests against temporary databases.
 
 ## Decisions in priority order
@@ -28,7 +28,7 @@ tests against temporary databases.
 | R4 | **Resolved:** preserve the cause of blocked scheduled queue starts | Regression tested | S / high | None |
 | R5 | **Resolved:** scope scheduling, dispatch, status and cancellation to one library | Regression tested | L / high | R6 |
 | R6 | **Resolved:** bind paths and verify the CLI queue target | Regression tested | M / high | None |
-| R7 | Plugin isolation: implicit hosted storage roots, high blocker | Confirmed defaults, actual sharing conditional | M / high | Plugin compatibility plan |
+| R7 | **Resolved:** bind hosted plugin configuration to the library | Regression and compatibility tested | M / high | R6 |
 | R8 | Architecture: acquisition and persistence boundaries, medium | Confirmed | L / high | Characterize source transitions |
 | R9 | Architecture: query contracts and paging, medium | Confirmed complexity, no new count bug established | M / high | Differential fixtures |
 | R10 | Browser isolation and testability, medium | Confirmed | M / high | Full-asset tests before extraction |
@@ -137,20 +137,24 @@ between requests. [Transport tests](tests/test_cli_workflows.py) cover
 refusal, malformed or legacy responses, timeout, interruption and holds.
 R5 builds on this binding. Plugin-owned storage policy remains separate (R7).
 
-### R7. Prefer explicit plugin state roots while preserving compatibility
+### R7. Bind hosted plugin configuration to the library
 
-`plugins.py:329,1476,1612` already binds lookups and relative paths to the
-host. Managed installs set an explicit config under the data directory if
-none exists (`plugin_installation.py:271–290`). That is different from
-manually enabled or editable installations **without** a config path.
-Do not infer that all existing plugins currently share data.
+**Resolved.** Manual activation used to leave storage selection to the
+plugin, unlike managed installation. Both now use `plugin_storage.py`.
+An explicit config wins; otherwise use the active library's
+`<plugin_data_directory>/<id>/config.json`. The host passes the path through
+the existing context contract. Standalone defaults and plugin database
+ownership are unchanged. [Pin legacy locations before rollout](README.md#pin-existing-plugin-data-before-upgrading);
+there is no discovery or migration.
 
-Use the existing explicit path first, preserve overrides and standalone
-defaults, then consider a versioned hosted-directory capability only if a
-real gap remains. Validate two independent configs, a nondefault data root,
-reload, disabled and failed providers, upgrade, uninstall/reinstall without
-data loss, and no fallback into another root. Do not rewrite existing paths
-or migrate plugin data incidentally. See [the inventory](#plugin-inventory).
+[Hosted storage](tests/test_plugin_storage.py) and [installer](tests/test_plugin_installation.py)
+regressions cover independent SQLite data across reloads, changed working
+directories, overrides, read-only previews, rejected providers, startup
+failure, first-writer preservation, updates, rollback and reinstall. In separate
+offline smoke tests all seven [plugin revisions](#plugin-inventory) reached
+ready across three starts in two synthetic libraries (default and custom
+roots), with plugin-owned initialization for Subtitles and a fixture import
+for PocketTube. Database and output targets stayed local to each library.
 
 ### R8. Separate source evidence from the database decisions it informs
 
@@ -264,11 +268,12 @@ the next change, not a list of independent layers to rewrite.
 
 ## Plugin inventory
 
-Read-only boundary inspection; revisions are independent of core. Paths
-are relative to the named repository. These are not installed-plugin or
-network tests. Keep standalone use and explicit configurations working.
+Original boundary inspection; revisions are independent of core. Paths are
+relative to the named repository. The last column documents the **pre-R7**
+fallbacks, not current hosted defaults. Keep standalone use and explicit
+configurations working.
 
-| Plugin / commit | Host contribution worth preserving | When the host supplies no explicit config |
+| Plugin / commit | Host contribution worth preserving | Earlier fallback without a config path |
 |---|---|---|
 | Comments `2a74b97` | `yt_comments/plugin.py:103,128–149` uses host sessions, discovery and follow-up jobs | `:28–39` resolves a sibling Comments directory. Two nearby roots can resolve the same file. |
 | Live Chat `fc28599` | `yt_live_chat/plugin.py:137–142,273` obtains canonical videos and account identity; owns captures | `:126–131`, `yt_live_chat/config.py:10–21`: source/package root. Check capture and DB paths together. |
@@ -322,29 +327,30 @@ cross-library search, UI and any access control model.
 
 ## Coverage and readiness
 
-Python 3.12, coverage.py 7.18, 38 production Python files initially and 40
-after R5 and R6. Test discovery includes a Node wrapper, not 184 more Python
+Python 3.12, coverage.py 7.18, 38 production Python files initially and 41
+after R7. Test discovery includes a Node wrapper, not 184 more Python
 tests. No new coverage exclusions.
 
-| Measure | Starting point | Initial review | After R5 | Next gate |
+| Measure | Starting point | Initial review | After R7 | Next gate |
 |---|---:|---:|---:|---|
-| Unittest cases | 733 | 780 | 834 | Full suite; no new skips |
-| Statements | 12,169/16,077 (75.69%) | 12,518/16,077 (77.86%) | 12,809/16,206 (79.04%) | ≥95% on each affected unit and ultimately overall |
-| Branches | 4,234/6,290 (67.31%) | 4,374/6,290 (69.54%) | 4,468/6,312 (70.79%) | ≥95% separately; critical transitions exercised |
+| Unittest cases | 733 | 780 | 847 | Full suite; no new skips |
+| Statements | 12,169/16,077 (75.69%) | 12,518/16,077 (77.86%) | 12,853/16,235 (79.17%) | ≥95% on each affected unit and ultimately overall |
+| Branches | 4,234/6,290 (67.31%) | 4,374/6,290 (69.54%) | 4,489/6,320 (71.03%) | ≥95% separately; critical transitions exercised |
 | Browser behavior | Node wrapper | 184/184 Node tests | 184/184 | Full-assets and browser QA before UI moves |
 
 The aggregate goal is **not** achieved. With a fixed denominator, another
-2,587 statements and 1,529 branches would be needed for 95%. No single
+2,571 statements and 1,515 branches would be needed for 95%. No single
 percentage authorizes a move. SQL executed inside a covered line still needs
 a semantic matrix: R1 was reproducible even with full line and branch coverage
 of `reconcile_missing_library_playlists`.
 
 [Run the gate](tests/README.md#coverage-contract) on both sides of a move.
-It protects 32 fully covered files or symbols and rejects missing modules.
+It protects 39 fully covered files or symbols and rejects missing modules.
 The CLI and shim, config, paths, history identity, annotations, request pacing, account
 identity, worker-run recorder, queue planning, scheduler and selected server
 and canonical write paths are protected. This includes playlist pruning,
-service entry, CLI target checks, annotation writes, the annotation PUT handler and queue starts.
+service entry, CLI target checks, annotation writes, the annotation PUT handler,
+queue starts, hosted storage, plugin activation and package preview/configuration.
 
 | Current area | Statement / branch | Add before moving |
 |---|---:|---|
@@ -353,8 +359,8 @@ service entry, CLI target checks, annotation writes, the annotation PUT handler 
 | `core.py` | 74.00 / 63.96 | 780 missed branches; prioritize retention, sources, import failure, precedence and queue transitions |
 | `server.py` | 76.97 / 74.31 | Controller binding, rejected actions, body validation, status/event reconnect and shutdown |
 | `queries.py` | 92.64 / 85.22 | Cross-provider differential matrix (R9); omni alone is 98.58 / 95.45 |
-| `plugins.py` | 81.78 / 67.60 | Lifecycle, version negotiation, bounded calls, invalid contributions, teardown |
-| `plugin_transport.py` / `plugin_installation.py` | 63.04 / 43.48 and 65.00 / 46.21 | Fake HTTP/session expiry, staged install failure and rollback |
+| `plugins.py` | 83.20 / 68.85 | Lifecycle, version negotiation, bounded calls, invalid contributions, teardown |
+| `plugin_transport.py` / `plugin_installation.py` | 63.04 / 43.48 and 65.24 / 48.41 | Fake HTTP/session expiry, staged install failure and rollback |
 | `scripts/service_runtime.py` | 65.56 / 47.83 | Simulate restarts, hold preservation and interrupted run state; controller QA separately |
 
 ## Proposed physical layout
@@ -405,14 +411,14 @@ Move code and change behavior in separate commits.
    first pass, not a release or approval for a broad refactor.
 2. **Correctness track, separately approved.** R1–R4 are complete.
    Handle any agreed R11 behavior separately from file moves.
-3. **First architectural slice.** R6 path and target verification and R5
-   runtime ownership are complete. Preserve the single-library defaults
-   and existing browser contract.
+3. **First architectural slice.** R6 path and target verification, R5
+   runtime ownership and R7 hosted plugin storage are complete. Preserve
+   the single-library defaults and existing browser contract.
 4. **Dispatch and source ownership.** Keep the dispatcher and runtime
    coverage gates in place. Extract one domain decision at a time under R8. Measure and separately consider
    R12. Compare before/after database effects, API payloads and queue events.
 5. **Queries, browser, plugins.** Use R9/R10 invariants to separate request
-   preparation, search, caches and rendering. Align R7 one plugin at a time.
+   preparation, search, caches and rendering. Retain R7 isolation checks.
    Finish with two independent end-to-end library environments; only then
    make multi-profile product decisions.
 

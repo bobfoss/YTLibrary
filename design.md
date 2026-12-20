@@ -66,7 +66,7 @@ The compatibility CLI shim is `yt_library_manager.py`. Use these owners in
 | History identities, merged occurrences and playback summaries | `history.py`, `history_projection.py` |
 | HTTP routing, read models, annotations and match evidence | `server.py`, `queries.py`, `annotations.py`, `search_hits.py` |
 | Dispatch, run persistence, network policy and pacing | `workers.py`, `worker_runs.py`, `network.py`, `request_pacing.py` |
-| Optional integrations and package management | `plugins.py`, `plugin_transport.py`, `plugin_history.py`, `plugin_packages.py`, `plugin_installation.py` |
+| Optional integrations and package management | `plugins.py`, `plugin_storage.py`, `plugin_transport.py`, `plugin_history.py`, `plugin_packages.py`, `plugin_installation.py` |
 | Browser, Admin and shared rendering | `templates/`; see [shared presentation](#shared-presentation) |
 
 On Windows, service lifecycle has two layers. `scripts/service.ps1` is the
@@ -431,8 +431,9 @@ $python = "C:\Users\michael.keenan\personal\YT Library\.venv\Scripts\python.exe"
 & $python -m pip install -e "C:\path\to\YT Example"
 ```
 
-YTL configuration is keyed by plugin ID. The host interprets `enabled`; all
-other fields are opaque plugin configuration copied into `PluginContext`:
+YTL configuration is keyed by plugin ID. The host uses `enabled`, the optional
+display `name` and the `config` file pointer. Plugin-specific fields pass
+through to `PluginContext`:
 
 ```json
 {
@@ -452,6 +453,19 @@ on the directory containing `yt_library.config.json`, not the process working
 directory. `context.root` is the YTL repository root, `context.config_path` is
 the active YTL config path, `context.plugin_id` is the configured ID, and
 `context.plugin_config` is a copy of that plugin's settings.
+
+Use `context.resolve_path(context.plugin_config["config"])` when hosted.
+`plugin_storage.py` supplies the same target for manual activation, managed
+installation and Admin preview. A nonblank explicit path wins unchanged.
+Otherwise use `<plugin_data_directory>/<id>/config.json`. The default root
+is `plugin-data` beside the active YTL config. Different libraries need
+distinct roots and overrides. Do not fall back to the working directory,
+an adjacent checkout or package files on a hosted read or write failure.
+
+The plugin owns the file contents, database and auxiliary paths. Resolve its
+relative storage settings against its **own** config directory. Honor explicit
+overrides. Standalone tools can retain their own defaults. No new capability,
+profile registry or plugin database access by core is needed.
 
 With the negotiated `library_video_lookup_v1` feature, a plugin may call
 `context.library_videos(video_ids)` while activated to retrieve bounded,
@@ -475,7 +489,9 @@ On service startup, YTL follows this lifecycle:
    configured name.
 4. Load its zero-argument factory, create the plugin object, and validate its
    ID, Python API version, browser assets, and worker definitions.
-5. Call `start(context)` and contain any exception as plugin state `error`.
+5. Prepare the settings copy, creating a missing implicit config as `{}`
+   before `start(context)`. Neither step rewrites the YTL config. Contain
+   preparation or startup failures as plugin state `error`.
 6. On each status response, call `status()` and expose it as `pluginStatus`.
 7. On service shutdown, call `shutdown()` in reverse load order and suppress a
    shutdown failure so core shutdown can finish.
@@ -582,9 +598,13 @@ Controller failures retain normal service recovery information; `service.ps1 sta
 can restore pending queue intent. Automatic maintenance currently requires Windows,
 PowerShell 7, and the project's `.venv`; other platforms use manual installation.
 
-New config/data live outside packages in `plugin-data/<id>/`, configurable via
-`plugin_data_directory`. Existing paths and config content are preserved. Removal
-uninstalls only code, never plugin databases/configuration or shared dependencies.
+Package inventory previews the effective path without creating files. Managed
+installation records the path in YTL settings and can seed a new implicit file
+from the verified wheel's `config_template` even before enabling the plugin.
+Never replace an existing config, initialize an explicit path on behalf of a
+plugin, or search for older defaults. [Pin old paths before rollout](README.md#pin-existing-plugin-data-before-upgrading).
+Removal uninstalls only code, never plugin databases/configuration or shared
+dependencies.
 Core does not open plugin databases. Package-operation/config folders are excluded
 from generic HTTP file serving and Git.
 
@@ -623,8 +643,7 @@ class ExamplePlugin:
         self._ready = False
 
     def start(self, context: Any) -> None:
-        configured = str(context.plugin_config.get("config") or "").strip()
-        self._config_path = context.resolve_path(configured) if configured else None
+        self._config_path = context.resolve_path(context.plugin_config["config"])
         self._ready = True
 
     def status(self) -> dict[str, Any]:

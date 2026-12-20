@@ -80,6 +80,9 @@ Use the [extension guide](design.md#choosing-a-plugin-extension) and
 These are examples of domain choices in separate packages, not branches for
 core to implement. Availability depends on the installed package and settings.
 
+- **Before rollout:** [pin any old implicit plugin paths](README.md#pin-existing-plugin-data-before-upgrading).
+  Manual and managed setups now share the library's `plugin-data/<id>/config.json`
+  default. Existing overrides win; YTL does not search for or migrate old data.
 - The [catalog](plugins/catalog.json) covers Comments, Live Chat, PocketTube,
   Subtitles, YTLLM, Music and Insights. Windows Advanced Admin protects editable installs and
   retains data on code removal. Package rollback does not undo database

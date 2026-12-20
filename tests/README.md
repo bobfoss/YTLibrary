@@ -56,6 +56,14 @@ use a separate loopback listener and synthetic databases with a persistent
 YouTube hold in each before queueing work. Verify both libraries, including
 the one that must not be started.
 
+[Hosted storage (R7)](test_plugin_storage.py) activates a fake plugin with its
+own SQLite database. Use identical keys with different values across libraries,
+then change the working directory and reload. Check explicit paths, failed and
+disabled providers and the root protected by the HTTP handler. Pair these with
+[installer tests](test_plugin_installation.py) for read-only previews, first-run
+templates, rollback, updates and reinstall. Keep real-plugin smoke checks
+separate from core discovery and use only disposable plugin data.
+
 ## Coverage contract
 
 Install [development requirements](../requirements-dev.txt) in this checkout.
@@ -73,7 +81,7 @@ move. Paths are repository-relative with forward slashes.
 - **Goal:** at least 95% of executable statements **and** branches across
   production Python, aiming for 100% of reachable behavior. No broad
   architectural rewrite before the safety net is ready.
-- **Current floor:** 79.0% statements and 70.7% branches independently.
+- **Current floor:** 79.1% statements and 71.0% branches independently.
   Raise these as durable gains land. Do not lower them or drop untested files
   for a green result. [The checker](check_coverage.py) inventories root Python,
   the application and Python scripts recursively, including unimported files.

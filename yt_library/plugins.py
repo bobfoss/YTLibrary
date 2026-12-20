@@ -31,6 +31,7 @@ from .core import YouTubeAuthenticationError, check_youtube_challenge_page, reco
 from .broadcasts import effective_broadcast_status_sql
 from .history_projection import provider_history_event_id
 from .network import socks5_proxy_handlers, ytdlp_proxy_options
+from .plugin_storage import hosted_plugin_settings
 from .request_pacing import QueueRateLimitStop, reports_http_429, request_paced_youtube_dl, stop_on_http_429
 from .search_hits import normalize_search_hit
 from .time_utils import utc_now
@@ -1615,7 +1616,7 @@ class PluginManager:
                     str(self._config.get("_config_path") or "yt_library.config.json")
                 ),
                 plugin_id=record.plugin_id,
-                plugin_config=dict(record.configured),
+                plugin_config=hosted_plugin_settings(self._config, record.plugin_id, record.configured),
                 host_features=PLUGIN_HOST_FEATURES,
                 _library_video_lookup=(
                     partial(_library_videos_by_id, self._db_path)
