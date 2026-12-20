@@ -67,6 +67,7 @@ The compatibility CLI shim is `yt_library_manager.py`. Use these owners in
 | My Activity source evidence, canonical watch and subscription writes | `storage/my_activity.py` |
 | My Activity response checks, events and pagination for CLI, worker and plugin sessions | `sources/my_activity.py` |
 | Takeout archive selection, playlist, subscription and watch-history readers | `sources/takeout.py` |
+| Archivarix full-text and event-stream readers for video and channel lookups | `sources/archivarix.py` |
 | External media links and channel references | `links.py` |
 | UTC instants, timezone validation and local calendar dates | `time_utils.py` |
 | Source priority, observation authority and canonical classification | `library/videos.py`, `library/channels.py`, `library/playlists.py`, `library/recovery.py`, `library/broadcasts.py` |

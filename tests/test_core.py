@@ -4531,39 +4531,6 @@ class CoreHelperTests(unittest.TestCase):
             finally:
                 conn.close()
 
-    def test_metadata_from_archivarix_video_includes_channel_metadata(self) -> None:
-        metadata = core.metadata_from_archivarix_video(
-            "Ax8Yn8DPZe0",
-            {
-                "title": "Why Do Windshields Have Those Small Black Dots?",
-                "description": "Video description",
-                "channelExternalId": "UC95ANqPeSKRNEH1CaCOs2ew",
-                "channelTitle": "History of Simple Things",
-                "channelUrl": "https://www.youtube.com/channel/UC95ANqPeSKRNEH1CaCOs2ew",
-                "channelDescription": "Channel description",
-                "channelAliases": "youtube.com/@historyofsimplethings",
-                "channelThumbnailUrl": "https://yt3.example/avatar.jpg",
-                "channelThumbnailPath": "video_thumbs/UC95ANqPeSKRNEH1CaCOs2ew.jpg",
-                "channelId": "12345",
-                "channelStatus": "deleted",
-                "channelStatusReason": "Deleted/terminated channel reported by Archivarix.",
-                "duration": 488,
-                "viewCount": 399359,
-                "uploadDate": "2025-03-20",
-                "status": "DELETED_FULL_META",
-            },
-            "https://archive.example/thumb.jpg",
-            "video_thumbs/Ax8Yn8DPZe0.jpg",
-        )
-
-        self.assertEqual(metadata["channel_id"], "UC95ANqPeSKRNEH1CaCOs2ew")
-        self.assertEqual(metadata["channel"], "History of Simple Things")
-        self.assertEqual(metadata["channel_description"], "Channel description")
-        self.assertEqual(metadata["channel_aliases"], "youtube.com/@historyofsimplethings")
-        self.assertEqual(metadata["archivarix_channel_id"], "12345")
-        self.assertEqual(metadata["channel_status"], "deleted")
-        self.assertEqual(metadata["duration_text"], "8:08")
-
     def test_playlist_match_type_helpers_keep_notes_out_of_rows(self) -> None:
         self.assertEqual(core.playlist_match_type_label("ambiguous_hidden_candidate"), "Takeout candidate")
         self.assertEqual(

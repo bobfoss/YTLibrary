@@ -126,6 +126,15 @@ class SearchTests(unittest.TestCase):
         self.assertEqual(core.archivarix_lookup_channel(CHANNEL, self.opener), {})
         self.assertEqual(self.opener.open.call_count, 1)
 
+    def test_full_text_search_uses_an_independent_request_and_ignores_non_list_results(self) -> None:
+        self.opener.open.side_effect = [Response('{"data":{"videos":null}}')]
+        self.assertEqual(core.archivarix_search_deleted("an example", opener=self.opener), [])
+        self.assertIn("status=deleted", self.opener.open.call_args.args[0].full_url)
+
+    def test_url_timeout_without_a_nested_exception_is_still_retryable(self) -> None:
+        self.assertTrue(core.archivarix_timeout_error(urllib.error.URLError("Operation timed out")))
+        self.assertFalse(core.archivarix_timeout_error(urllib.error.URLError("connection reset")))
+
     def test_cancellation_before_and_during_a_video_search_closes_the_stream(self) -> None:
         stopped = threading.Event()
         stopped.set()
@@ -221,3 +230,37 @@ class RecoveryStreamTests(unittest.TestCase):
         self.assertEqual(self.attempt("found", result), ("complete", "found"))
         self.assertEqual(self.evidence(), ("found", "DELETED_PARTIAL_META", 0, "public", 1))
         self.assertEqual(core.worker_queue_count(self.db), 0)
+
+    def test_recovery_writes_archive_identity_without_claiming_youtube_channel_status(self) -> None:
+        video_id = "example0042"
+        channel_id = "UCarchive"
+        with self.db:
+            core.save_video_recovery(self.db, video_id, {
+                "title": "Archive title",
+                "description": "Video description",
+                "channelExternalId": channel_id,
+                "channelTitle": "Archive Channel",
+                "channelUrl": f"https://www.youtube.com/channel/{channel_id}",
+                "channelDescription": "Channel description",
+                "channelAliases": "youtube.com/@archive",
+                "channelThumbnailUrl": "https://example.test/avatar.jpg",
+                "channelThumbnailPath": "archivarix_thumbs/example0042_channel.jpg",
+                "channelId": "12345",
+                "channelStatus": "deleted",
+                "channelStatusReason": "Archive observation",
+                "duration": 488,
+                "viewCount": 399359,
+                "uploadDate": "2025-03-20",
+                "status": "DELETED_FULL_META",
+            }, "found", "")
+        row = self.db.execute(
+            """SELECT v.channel_id,v.title,v.description,v.duration_text,
+                      c.title,c.description,c.aliases,c.archivarix_channel_id,c.status,c.status_reason,
+                      r.archivarix_channel_id,r.archivarix_status
+                 FROM videos v JOIN channels c USING(channel_id) JOIN video_recovery r USING(video_id)
+                WHERE video_id=?""", (video_id,),
+        ).fetchone()
+        self.assertEqual(tuple(row), (
+            channel_id, "Archive title", "Video description", "8:08", "Archive Channel",
+            "Channel description", "youtube.com/@archive", "12345", "", "", "12345", "DELETED_FULL_META",
+        ))

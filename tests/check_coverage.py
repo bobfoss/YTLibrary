@@ -9,8 +9,8 @@ import tempfile
 
 
 # Ratchet independently as characterization grows. These are floors, not targets.
-STATEMENT_FLOOR = 91.0
-BRANCH_FLOOR = 84.6
+STATEMENT_FLOOR = 91.2
+BRANCH_FLOOR = 84.9
 PROTECTED = {
     "yt_library/playlist_dates.py",
     "yt_library/links.py",
@@ -118,10 +118,7 @@ PROTECTED = {
     "yt_library/server.py::LibraryHandler.do_PUT", "yt_library/server.py::LibraryHandler.do_DELETE",
     "yt_library/server.py::LibraryHandler._handle_package_post", "yt_library/server.py::LibraryHandler.translate_path",
     "yt_library/server.py::LibraryHandler._handle_admin_get",
-    "yt_library/core.py::archivarix_quota_message_from_text", "yt_library/core.py::archivarix_http_error_message",
-    "yt_library/core.py::archivarix_lookup_video", "yt_library/core.py::archivarix_lookup_channel",
-    "yt_library/core.py::archivarix_channel_recovery_fields", "yt_library/core.py::apply_archivarix_channel_fields",
-    "yt_library/core.py::archivarix_search_deleted", "yt_library/core.py::network_opener",
+    "yt_library/sources/archivarix.py", "yt_library/network.py::network_opener",
     "yt_library/server.py::LibraryHandler.parse_request", "yt_library/server.py::LibraryHandler._send_bytes",
     "yt_library/server.py::LibraryHandler.send_json",
     "scripts/windows_service_host.py", "scripts/service_runtime.py",

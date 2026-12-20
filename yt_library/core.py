@@ -38,6 +38,7 @@ from .config import (
 )
 from .cookie_files import matches_cookie_domain, read_netscape_jar
 from .network import (
+    network_opener,
     proxy_unavailable_error,
     read_response_bytes,
     socks5_proxy_handlers,
@@ -141,6 +142,17 @@ from .time_utils import (
     valid_timezone_name as valid_timezone_name,
 )
 from .sources import takeout
+from .sources.archivarix import (
+    ArchivarixQuotaExceeded,
+    apply_archivarix_channel_fields as apply_archivarix_channel_fields,
+    archivarix_channel_recovery_fields as archivarix_channel_recovery_fields,
+    archivarix_http_error_message,
+    archivarix_lookup_channel,
+    archivarix_lookup_video,
+    archivarix_quota_message_from_text as archivarix_quota_message_from_text,
+    archivarix_search_deleted,
+    archivarix_timeout_error,
+)
 from .sources.takeout import (
     find_takeout_zip as find_takeout_zip,
     find_takeout_zips as find_takeout_zips,
@@ -213,10 +225,6 @@ class GroupNode:
     parent_key: str | None
     position: int
     icon: str
-
-
-class ArchivarixQuotaExceeded(RuntimeError):
-    """Raised when Archivarix reports the account has exhausted its daily search quota."""
 
 
 def normalize_playlist_visibility(value: str) -> str:
@@ -410,16 +418,6 @@ def archivarix_session_status(cookie_file: Path, now: float | None = None) -> Se
         return SessionCheck("expired", "Archivarix login session cookie has expired")
     return SessionCheck("valid")
 
-
-def archivarix_timeout_error(exc: BaseException) -> bool:
-    if isinstance(exc, TimeoutError):
-        return True
-    if isinstance(exc, urllib.error.URLError):
-        reason = exc.reason
-        if isinstance(reason, TimeoutError):
-            return True
-        return "timed out" in str(reason).lower()
-    return "timed out" in str(exc).lower()
 
 
 _YOUTUBE_AUTH_COOKIE_NAMES = {
@@ -779,12 +777,6 @@ def youtube_request_error_diagnostics(exc: BaseException, operation: str) -> str
         message = re.sub(r"https?://\S+", "<url>", str(exc))
         parts.append(f"message={message[:160]}")
     return "; ".join(parts)
-
-
-def network_opener(proxy_url: str = "") -> urllib.request.OpenerDirector:
-    return urllib.request.build_opener(
-        *socks5_proxy_handlers(proxy_url),
-    )
 
 
 def load_cookie_opener(
@@ -1757,260 +1749,6 @@ def format_duration(seconds: Any) -> str:
     if hours:
         return f"{hours}:{minutes:02d}:{secs:02d}"
     return f"{minutes}:{secs:02d}"
-
-
-def archivarix_search_deleted(
-    query: str,
-    page_size: int = 50,
-    opener: urllib.request.OpenerDirector | None = None,
-) -> list[dict[str, Any]]:
-    params = urllib.parse.urlencode(
-        {"q": query, "page": "1", "pageSize": str(page_size), "status": "deleted"}
-    )
-    url = f"https://tube.archivarix.net/api/fts?{params}"
-    req = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": (
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126 Safari/537.36"
-            ),
-            "Accept": "application/json",
-            "Referer": f"https://tube.archivarix.net/?q={urllib.parse.quote(query)}",
-        },
-    )
-    opener = opener or network_opener()
-    with open_with_request_pacing(opener, req, timeout=30) as response:
-        payload = json.loads(response.read().decode("utf-8", "replace"))
-    data = payload.get("data", {})
-    videos = data.get("videos", [])
-    return videos if isinstance(videos, list) else []
-
-
-def archivarix_quota_message_from_text(text: str) -> str:
-    normalized = re.sub(r"\s+", " ", text or "").strip().lower()
-    if "limit reached" in normalized or "searches per day" in normalized:
-        return "Archivarix daily search limit reached"
-    return ""
-
-
-def archivarix_http_error_message(exc: urllib.error.HTTPError) -> str:
-    if exc.code == 429:
-        return "Archivarix daily search limit reached"
-    try:
-        body = exc.read().decode("utf-8", "replace")
-    except Exception:
-        body = ""
-    return archivarix_quota_message_from_text(body)
-
-
-def archivarix_lookup_video(
-    video_id: str,
-    opener: urllib.request.OpenerDirector | None = None,
-    channel_cache: dict[str, dict[str, Any]] | None = None,
-    stop_event: threading.Event | None = None,
-    request_timeout: int = 20,
-    stream_timeout: int = 25,
-) -> dict[str, Any] | None:
-    if stop_event and stop_event.is_set():
-        return None
-    opener = opener or network_opener()
-    channel_cache = channel_cache if channel_cache is not None else {}
-    youtube_url = f"https://www.youtube.com/watch?v={video_id}"
-    request = urllib.request.Request(
-        "https://tube.archivarix.net/api/search",
-        data=json.dumps({"query": youtube_url}).encode("utf-8"),
-        headers={
-            "User-Agent": (
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126 Safari/537.36"
-            ),
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-            "Referer": "https://tube.archivarix.net/",
-        },
-        method="POST",
-    )
-    with open_with_request_pacing(opener, request, timeout=request_timeout) as response:
-        response_text = response.read().decode("utf-8", "replace")
-    quota_message = archivarix_quota_message_from_text(response_text)
-    if quota_message:
-        raise ArchivarixQuotaExceeded(quota_message)
-    result = json.loads(response_text)
-    session = result.get("data") if isinstance(result, dict) else None
-    endpoint = session.get("sseEndpointUrl") if isinstance(session, dict) else None
-    if not isinstance(endpoint, str) or not endpoint.strip():
-        raise OSError("Archivarix did not provide a search stream")
-    stream_url = urllib.parse.urljoin("https://tube.archivarix.net", endpoint)
-    stream_request = urllib.request.Request(
-        stream_url,
-        headers={
-            "User-Agent": (
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126 Safari/537.36"
-            ),
-            "Accept": "text/event-stream",
-            "Referer": f"https://tube.archivarix.net/?q={urllib.parse.quote(youtube_url)}",
-        },
-    )
-    event = ""
-    resolved_channel: dict[str, Any] = {}
-    with open_with_request_pacing(opener, stream_request, timeout=stream_timeout) as response:
-        for raw_line in response:
-            if stop_event and stop_event.is_set():
-                return None
-            line = raw_line.decode("utf-8", "replace").strip()
-            if not line:
-                event = ""
-                continue
-            if line.startswith("event:"):
-                event = line.partition(":")[2].strip()
-                continue
-            if not line.startswith("data:"):
-                continue
-            payload_text = line.partition(":")[2].strip()
-            if event == "search:channel_resolved":
-                payload = json.loads(payload_text)
-                resolved_channel = archivarix_channel_recovery_fields(payload)
-                continue
-            if event == "search:channel_update":
-                payload = json.loads(payload_text)
-                resolved_channel.update(archivarix_channel_recovery_fields(payload))
-                continue
-            if event == "search:video":
-                payload = json.loads(payload_text)
-                internal_channel_id = str(payload.get("channelId") or "")
-                cached_channel = channel_cache.get(internal_channel_id, {}) if internal_channel_id else {}
-                channel_fields = dict(cached_channel)
-                channel_fields.update({k: v for k, v in resolved_channel.items() if v})
-                if internal_channel_id and channel_fields:
-                    channel_cache[internal_channel_id] = channel_fields
-                apply_archivarix_channel_fields(payload, channel_fields)
-                if payload.get("videoId") == video_id:
-                    return payload
-            if event == "search:complete":
-                return None
-            if event == "search:error":
-                quota_message = archivarix_quota_message_from_text(payload_text)
-                if quota_message:
-                    raise ArchivarixQuotaExceeded(quota_message)
-                raise OSError("Archivarix reported a search failure")
-    raise OSError("Archivarix search ended before completion")
-
-
-def archivarix_lookup_channel(
-    channel_id: str,
-    opener: urllib.request.OpenerDirector | None = None,
-) -> dict[str, Any]:
-    if not channel_id:
-        return {}
-    opener = opener or network_opener()
-    request = urllib.request.Request(
-        "https://tube.archivarix.net/api/search",
-        data=json.dumps({"query": channel_id}).encode("utf-8"),
-        headers={
-            "User-Agent": (
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126 Safari/537.36"
-            ),
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-            "Referer": "https://tube.archivarix.net/",
-        },
-        method="POST",
-    )
-    with open_with_request_pacing(opener, request, timeout=20) as response:
-        session = json.loads(response.read().decode("utf-8", "replace")).get("data", {})
-    endpoint = session.get("sseEndpointUrl")
-    if not isinstance(endpoint, str) or not endpoint:
-        return {}
-    stream_url = urllib.parse.urljoin("https://tube.archivarix.net", endpoint)
-    stream_request = urllib.request.Request(
-        stream_url,
-        headers={
-            "User-Agent": (
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126 Safari/537.36"
-            ),
-            "Accept": "text/event-stream",
-            "Referer": f"https://tube.archivarix.net/?q={urllib.parse.quote(channel_id)}",
-        },
-    )
-    event = ""
-    fields: dict[str, Any] = {}
-    with open_with_request_pacing(opener, stream_request, timeout=25) as response:
-        for raw_line in response:
-            line = raw_line.decode("utf-8", "replace").strip()
-            if not line:
-                event = ""
-                continue
-            if line.startswith("event:"):
-                event = line.partition(":")[2].strip()
-                continue
-            if not line.startswith("data:"):
-                continue
-            payload_text = line.partition(":")[2].strip()
-            if event in {"search:channel_resolved", "search:channel_update"}:
-                payload = json.loads(payload_text)
-                fields.update({k: v for k, v in archivarix_channel_recovery_fields(payload).items() if v})
-                status = str(payload.get("channelStatus") or "").strip()
-                if status:
-                    fields["channelStatus"] = status
-                internal_id = str(payload.get("id") or payload.get("internalId") or "").strip()
-                if internal_id:
-                    fields["archivarixChannelId"] = internal_id
-                if fields.get("channelTitle") and fields.get("channelThumbnailUrl"):
-                    return fields
-                continue
-            if event == "search:video":
-                payload = json.loads(payload_text)
-                internal_id = str(payload.get("channelId") or "").strip()
-                if internal_id:
-                    fields["archivarixChannelId"] = internal_id
-                return fields
-            if event in {"search:complete", "search:error"}:
-                return fields
-    return fields
-
-
-def archivarix_channel_recovery_fields(payload: dict[str, Any]) -> dict[str, Any]:
-    channel_id = str(payload.get("channelId") or "")
-    if channel_id and not channel_id.startswith("UC"):
-        channel_id = ""
-    channel_url = str(payload.get("channelUrl") or "")
-    if not channel_url and channel_id:
-        channel_url = f"https://www.youtube.com/channel/{channel_id}"
-    thumbnail_url = str(
-        payload.get("thumbnailUrl")
-        or payload.get("avatarLocalUrl")
-        or payload.get("channelThumbnailUrl")
-        or payload.get("channelAvatarLocalUrl")
-        or ""
-    )
-    if thumbnail_url.startswith("/"):
-        thumbnail_url = urllib.parse.urljoin("https://tube.archivarix.net", thumbnail_url)
-    return {
-        "channelTitle": str(payload.get("channelTitle") or payload.get("channel") or ""),
-        "channelExternalId": channel_id,
-        "channelUrl": channel_url,
-        "channelThumbnailUrl": thumbnail_url,
-        "archivarixChannelId": str(payload.get("archivarixChannelId") or payload.get("internalId") or ""),
-        "channelDescription": str(payload.get("channelDescription") or payload.get("description") or ""),
-        "channelAliases": ", ".join(str(item) for item in payload.get("channelAliases") or payload.get("aliases") or []),
-    }
-
-
-def apply_archivarix_channel_fields(video: dict[str, Any], channel_fields: dict[str, Any]) -> None:
-    if not channel_fields:
-        return
-    if not video.get("channelTitle") and channel_fields.get("channelTitle"):
-        video["channelTitle"] = channel_fields["channelTitle"]
-    if not video.get("channelExternalId") and channel_fields.get("channelExternalId"):
-        video["channelExternalId"] = channel_fields["channelExternalId"]
-    if not video.get("channelUrl") and channel_fields.get("channelUrl"):
-        video["channelUrl"] = channel_fields["channelUrl"]
-    if not video.get("channelThumbnailUrl") and channel_fields.get("channelThumbnailUrl"):
-        video["channelThumbnailUrl"] = channel_fields["channelThumbnailUrl"]
 
 
 def cache_archivarix_thumbnail(
@@ -3794,65 +3532,6 @@ def useful_video_metadata(metadata: dict[str, str]) -> bool:
     if yt_status.startswith("ERROR") and not has_recovered_fields:
         return False
     return True
-
-
-def metadata_from_archivarix_video(video_id: str, video: dict[str, Any], thumbnail_url: str, thumbnail_path: str) -> dict[str, str]:
-    return {
-        "video_id": video_id,
-        "title": str(video.get("title") or "").strip(),
-        "description": str(video.get("description") or "").strip(),
-        "channel_id": str(video.get("channelExternalId") or "").strip(),
-        "channel": str(video.get("channelTitle") or "").strip(),
-        "channel_url": str(video.get("channelUrl") or "").strip(),
-        "channel_description": str(video.get("channelDescription") or "").strip(),
-        "channel_aliases": str(video.get("channelAliases") or "").strip(),
-        "channel_thumbnail_url": str(video.get("channelThumbnailUrl") or "").strip(),
-        "channel_thumbnail_path": str(video.get("channelThumbnailPath") or "").strip(),
-        "archivarix_channel_id": str(video.get("channelId") or "").strip(),
-        "channel_status": str(video.get("channelStatus") or "").strip(),
-        "channel_status_reason": str(video.get("channelStatusReason") or "").strip(),
-        "duration_text": format_duration(video.get("duration")),
-        "view_count": str(video.get("viewCount") or ""),
-        "upload_date": str(video.get("uploadDate") or ""),
-        "thumbnail_url": thumbnail_url or str(video.get("thumbnailArchiveUrl") or video.get("thumbnailUrl") or ""),
-        "thumbnail_path": thumbnail_path,
-        "reaction": "",
-        "yt_status": str(video.get("status") or ""),
-    }
-
-
-def enrich_archivarix_video_channel(
-    video: dict[str, Any],
-    channel_id: str,
-    archivarix_opener: urllib.request.OpenerDirector,
-) -> None:
-    if not channel_id:
-        return
-    try:
-        fields = archivarix_lookup_channel(channel_id, archivarix_opener)
-    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError):
-        fields = {}
-    if not fields:
-        return
-    channel_metadata = archivarix_channel_metadata(fields, channel_id)
-    if channel_metadata.get("channel"):
-        video["channelTitle"] = channel_metadata["channel"]
-    if channel_metadata.get("channel_id"):
-        video["channelExternalId"] = channel_metadata["channel_id"]
-    if channel_metadata.get("channel_url"):
-        video["channelUrl"] = channel_metadata["channel_url"]
-    if channel_metadata.get("channel_description"):
-        video["channelDescription"] = channel_metadata["channel_description"]
-    if channel_metadata.get("channel_aliases"):
-        video["channelAliases"] = channel_metadata["channel_aliases"]
-    if channel_metadata.get("channel_thumbnail_url"):
-        video["channelThumbnailUrl"] = channel_metadata["channel_thumbnail_url"]
-    if channel_metadata.get("archivarix_channel_id"):
-        video["channelId"] = channel_metadata["archivarix_channel_id"]
-    if channel_metadata.get("channel_status"):
-        video["channelStatus"] = channel_metadata["channel_status"]
-    if channel_metadata.get("channel_status_reason"):
-        video["channelStatusReason"] = channel_metadata["channel_status_reason"]
 
 
 def merge_channel_reference_row(

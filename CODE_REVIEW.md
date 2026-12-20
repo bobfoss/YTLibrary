@@ -466,8 +466,11 @@ the distinction between shutdown and explicit stop. The PowerShell controller
 and real SCM are outside that measurement. Repository checkpoint: 1,039 tests,
 87.07% statements and 79.63% branches; see the gate for enforced floors.
 
-The [Takeout reader](yt_library/sources/takeout.py) and [link helpers](yt_library/links.py)
-are independent of persistence. Queries use the history and playlist owners
+The [Takeout](yt_library/sources/takeout.py), [My Activity](yt_library/sources/my_activity.py)
+and [Archivarix](yt_library/sources/archivarix.py) readers and [link helpers](yt_library/links.py)
+are independent of persistence. Archive searches share their transport,
+but only an exact ID or completed search settles a video lookup. Optional
+channel lookups can return partial evidence. Queries use the history and playlist owners
 for evidence labels and the video owner for availability. A clean-process test
 checks that importing queries does not load core or the application.
 

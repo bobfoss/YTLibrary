@@ -224,6 +224,11 @@ disabled providers and the root protected by the HTTP handler. Pair these with
 templates, rollback, updates and reinstall. Keep real-plugin smoke checks
 separate from core discovery and use only disposable plugin data.
 
+[Archive streams](test_archivarix.py) supply synthetic session and SSE bodies
+through the real request, parsing and worker paths. Compare the requested
+identity, opener, timeouts, response closure, holds, prior recovery evidence
+and remaining jobs. Never substitute an exception for a completed search.
+
 [Source observations (R8)](test_source_observations.py) compare Python and SQL
 classification and exercise source priority, missing versus explicit evidence,
 both playlist writers, Liked videos, worker retry and API reads. Use identical
@@ -319,7 +324,7 @@ move. Paths are repository-relative with forward slashes.
 - **Goal:** at least 95% of executable statements **and** branches across
   production Python, aiming for 100% of reachable behavior. No broad
   architectural rewrite before the safety net is ready.
-- **Current floor:** 91.0% statements and 84.6% branches independently.
+- **Current floor:** 91.2% statements and 84.9% branches independently.
   Raise these as durable gains land. Do not lower them or drop untested files
   for a green result. [The checker](check_coverage.py) inventories root Python,
   the application and Python scripts recursively, including unimported files.

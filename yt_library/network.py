@@ -321,3 +321,9 @@ def socks5_proxy_handlers(proxy_url: str | None) -> list[urllib.request.BaseHand
         _Socks5HTTPHandler(socks_module, proxy),
         _Socks5HTTPSHandler(socks_module, proxy),
     ]
+
+
+def network_opener(proxy_url: str = "") -> urllib.request.OpenerDirector:
+    return urllib.request.build_opener(
+        *socks5_proxy_handlers(proxy_url),
+    )
