@@ -20,7 +20,7 @@ from typing import Any, Callable, Iterator
 from .cookie_files import (
     CookieFileVersion, cookie_version, matches_cookie_domain, read_netscape_jar, save_rotated_cookies,
 )
-from .network import socks5_proxy_handlers
+from .network import read_response_bytes, socks5_proxy_handlers
 from .request_pacing import open_with_request_pacing
 
 
@@ -39,6 +39,10 @@ _MAX_ACTIVITY_TIMESTAMP_US = 4_102_444_800_000_000
 
 class MyActivityError(RuntimeError):
     """Base class for actionable My Activity collection failures."""
+
+
+class MyActivityAuthenticationError(MyActivityError):
+    """The export is unusable or Google explicitly requested a new sign-in."""
 
 
 @dataclass(frozen=True)
@@ -450,6 +454,13 @@ def _wiz_global_data(page_text: str) -> dict[str, Any]:
     return value
 
 
+def _check_login_shell(text: str) -> None:
+    if re.search(r"""(?:^|https://accounts\.google\.com/)ServiceLogin(?:$|[?/#'"])""", text.strip()):
+        raise MyActivityAuthenticationError(
+            "Google returned a signed-out My Activity shell; refresh the google.com cookie export"
+        )
+
+
 def parse_my_activity_bootstrap(
     page_text: str,
     *,
@@ -476,11 +487,7 @@ def parse_my_activity_bootstrap(
         request_template = candidate_request
         break
     if page is None:
-        if "ServiceLogin" in page_text or "accounts.google.com" in page_text:
-            raise MyActivityError(
-                "Google returned a signed-out My Activity shell; refresh the "
-                "google.com cookie export"
-            )
+        _check_login_shell(page_text)
         raise MyActivityError(
             "My Activity did not expose a YouTube activity page with continuation metadata"
         )
@@ -526,6 +533,7 @@ def parse_my_activity_continuation_response(
                         "My Activity continuation payload was invalid JSON"
                     ) from exc
                 return _activity_page_from_payload(payload)
+    _check_login_shell(response_text)
     raise MyActivityError("My Activity continuation response contained no history data")
 
 
@@ -534,18 +542,18 @@ def _my_activity_opener(
     proxy_url: str = "",
 ) -> MyActivityHttpSession:
     if not cookie_path.is_file():
-        raise MyActivityError(f"My Activity cookie file not found: {cookie_path}")
+        raise MyActivityAuthenticationError(f"My Activity cookie file not found: {cookie_path}")
     try:
         version = cookie_version(cookie_path)
         cookie_jar = read_netscape_jar(cookie_path, include_expired=False)
         if version != cookie_version(cookie_path):
             raise MyActivityError("My Activity cookies changed while loading; retry with the current export")
+    except http.cookiejar.LoadError as exc:
+        raise MyActivityAuthenticationError("Invalid Netscape-format My Activity cookies") from exc
     except OSError as exc:
-        raise MyActivityError(
-            f"Could not load Netscape-format My Activity cookies from {cookie_path}: {exc}"
-        ) from exc
+        raise MyActivityError("Could not read My Activity cookies; retry when the export is accessible") from exc
     if not any(matches_cookie_domain(cookie.domain, ("google.com",)) for cookie in cookie_jar):
-        raise MyActivityError(
+        raise MyActivityAuthenticationError(
             "The My Activity cookie export contains no google.com cookies; "
             "a youtube.com-only export cannot authenticate this page"
         )
@@ -577,23 +585,47 @@ def _request_headers() -> dict[str, str]:
     }
 
 
-def _fetch_my_activity_page(opener: Any, *, timeout: float) -> str:
-    request = urllib.request.Request(
-        MY_ACTIVITY_YOUTUBE_URL,
-        headers=_request_headers(),
-    )
+def _check_activity_origin(url: str) -> None:
     try:
-        with open_with_request_pacing(opener, request, timeout=timeout) as response:
-            final_url = response.geturl()
-            page_bytes = response.read()
-            charset = response.headers.get_content_charset() or "utf-8"
-    except OSError as exc:
-        raise MyActivityError(f"Could not fetch Google My Activity: {exc}") from exc
-    if "accounts.google.com" in urllib.parse.urlparse(final_url).netloc:
-        raise MyActivityError(
+        parsed = urllib.parse.urlsplit(url)
+        secure = parsed.scheme == "https" and parsed.port in (None, 443)
+    except ValueError as exc:
+        raise MyActivityError("Invalid My Activity response location") from exc
+    if secure and parsed.hostname == "accounts.google.com":
+        raise MyActivityAuthenticationError(
             "Google redirected the My Activity request to sign-in; refresh the cookie export"
         )
-    return page_bytes.decode(charset, errors="replace")
+    if not secure or parsed.hostname != "myactivity.google.com":
+        raise MyActivityError("Unexpected My Activity response location")
+
+
+def request_activity_text(
+    opener: Any,
+    request: urllib.request.Request,
+    *,
+    timeout: float,
+    max_bytes: int | None = None,
+) -> str:
+    label = "Google My Activity continuation" if request.data is not None else "Google My Activity"
+    try:
+        with open_with_request_pacing(opener, request, timeout=timeout) as response:
+            _check_activity_origin(response.geturl())
+            data = read_response_bytes(response, max_bytes=max_bytes)
+            charset = response.headers.get_content_charset() or "utf-8"
+    except urllib.error.HTTPError as exc:
+        exc.close()
+        raise MyActivityError(f"{label} request failed with HTTP {exc.code}") from exc
+    except OSError as exc:
+        raise MyActivityError(f"Could not fetch {label}: {exc}") from exc
+    try:
+        return data.decode(charset, errors="replace")
+    except LookupError as exc:
+        raise MyActivityError(f"{label} returned an unsupported encoding") from exc
+
+
+def _fetch_my_activity_page(opener: Any, *, timeout: float) -> str:
+    request = urllib.request.Request(MY_ACTIVITY_YOUTUBE_URL, headers=_request_headers())
+    return request_activity_text(opener, request, timeout=timeout)
 
 
 def activity_continuation_form(
@@ -655,22 +687,8 @@ def _fetch_my_activity_continuation(
     timeout: float,
 ) -> MyActivityPage:
     request = _continuation_request(session, continuation_token)
-    try:
-        with open_with_request_pacing(opener, request, timeout=timeout) as response:
-            response_bytes = response.read()
-            charset = response.headers.get_content_charset() or "utf-8"
-    except urllib.error.HTTPError as exc:
-        raise MyActivityError(
-            f"Google My Activity continuation request failed with HTTP {exc.code}"
-        ) from exc
-    except OSError as exc:
-        raise MyActivityError(
-            f"Could not fetch a Google My Activity continuation page: {exc}"
-        ) from exc
-    return parse_my_activity_continuation_response(
-        response_bytes.decode(charset, errors="replace"),
-        session.rpc_id,
-    )
+    text = request_activity_text(opener, request, timeout=timeout)
+    return parse_my_activity_continuation_response(text, session.rpc_id)
 
 
 def iter_activity_pages(

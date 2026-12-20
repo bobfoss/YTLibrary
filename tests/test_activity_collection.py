@@ -93,6 +93,105 @@ class ActivityCollectionTests(unittest.TestCase):
                 )
             ]
 
+    def test_only_rejected_credentials_activate_the_plugin_fallback(self) -> None:
+        for expected, url, text in (
+            ("rejected", "https://accounts.google.com/ServiceLogin", "redirect"),
+            ("rejected", ACTIVITY, '<a href="https://accounts.google.com/ServiceLogin">Login</a>'),
+            ("error", ACTIVITY, "History currently missing ServiceLogin metadata"),
+            ("error", ACTIVITY, '<a href="https://other.test/ServiceLogin">Unrelated</a>'),
+            ("error", ACTIVITY, "response missing; accounts.google.com/assets"),
+            ("error", "https://accounts.google.com.other.test/", "unrelated"),
+            ("error", "https://status.invalid/", "ServiceLogin"),
+            ("error", "http://myactivity.google.com/", "ServiceLogin"),
+            ("error", ACTIVITY + ":9999/", "ServiceLogin"),
+            ("error", ACTIVITY + ":bad/", "ServiceLogin"),
+        ):
+            for continued in (False, True):
+                with self.subTest(expected=expected, url=url, page=continued, body=text):
+                    replies = []
+                    for _ in range(2):
+                        if continued:
+                            replies.append(first_page(watch("first")))
+                        replies.append(Response(text, url))
+                    self.opener.open.side_effect = replies
+                    status = self.sync()
+                    self.assertTrue(status["completed"] and status["source_failed"])
+                    self.assertEqual(core.worker_queue_count(self.conn), 0)
+                    self.assertEqual(core.cookie_auth_statuses(self.conn)["google"]["status"], expected)
+                    with PluginMyActivitySession(self.cookie, "") as plugin, self.assertRaises(RuntimeError) as failure:
+                        list(plugin.youtube_watch_pages())
+                    self.assertEqual(bool(getattr(failure.exception, "authentication_required", False)), expected == "rejected")
+                    self.assertTrue(all(r.closed for r in replies))
+                    if url != ACTIVITY:
+                        self.assertEqual(replies[-1].read_sizes, [])
+                        self.assertEqual(replies[len(replies) // 2 - 1].read_sizes, [])
+        self.assertEqual(self.evidence(self.paths.database), [[], [], []])
+
+    def test_transient_login_words_and_changed_files_are_not_credential_rejection(self) -> None:
+        self.opener.open.side_effect = TimeoutError("bootstrap request expired while waiting for cookies")
+        self.assertTrue(self.sync()["source_failed"])
+        self.assertEqual(core.cookie_auth_statuses(self.conn)["google"]["status"], "error")
+        for failure in (["first", "second"], PermissionError("busy")):
+            outcomes = failure * 2 if isinstance(failure, list) else failure
+            with self.subTest(failure=failure), patch.object(my_activity, "cookie_version", side_effect=outcomes):
+                self.assertTrue(self.sync()["source_failed"])
+                self.assertEqual(core.cookie_auth_statuses(self.conn)["google"]["status"], "error")
+                with self.assertRaises(RuntimeError) as exc:
+                    PluginMyActivitySession(self.cookie, "")
+                self.assertFalse(getattr(exc.exception, "authentication_required", False))
+                self.assertNotIn(str(self.cookie), str(exc.exception))
+        self.opener.open.assert_called_once()
+
+    def test_invalid_exports_indicate_credentials_are_required_without_sending_a_request(self) -> None:
+        for payload in (netscape_cookie("youtube.com"), b"invalid", netscape_cookie("google.com", expires=1)):
+            with self.subTest(export=payload[:3]):
+                self.cookie.write_bytes(payload)
+                self.assertTrue(self.sync()["source_failed"])
+                self.assertEqual(core.cookie_auth_statuses(self.conn)["google"]["status"], "rejected")
+                with self.assertRaises(RuntimeError) as failure:
+                    PluginMyActivitySession(self.cookie, "")
+                self.assertTrue(getattr(failure.exception, "authentication_required", False))
+                self.assertNotIn(str(self.cookie), str(failure.exception))
+        self.opener.open.assert_not_called()
+
+    def test_error_streams_close_and_bad_encodings_report_transient_failures(self) -> None:
+        for continued in (False, True):
+            for audience in ("plugin", "account"):
+                for code in ("charset", "503", "timeout"):
+                    with self.subTest(continued=continued, audience=audience, code=code):
+                        response = Response("body", ACTIVITY)
+                        self.addCleanup(response.close)
+                        if code == "503":
+                            failure = urllib.error.HTTPError(ACTIVITY, 503, "offline", {}, response)
+                        elif code == "charset":
+                            response.headers.replace_header("Content-Type", "text/html; charset=invalid-encoding")
+                            failure = response
+                        else:
+                            response.close()
+                            failure = TimeoutError("timeout")
+                        self.opener.open.side_effect = ([first_page(watch("first"))] if continued else []) + [failure]
+                        if audience == "plugin":
+                            with PluginMyActivitySession(self.cookie, "") as session, self.assertRaises(RuntimeError) as error:
+                                list(session.youtube_watch_pages())
+                            self.assertFalse(getattr(error.exception, "authentication_required", False))
+                        else:
+                            self.assertTrue(self.sync()["source_failed"])
+                            self.assertEqual(core.cookie_auth_statuses(self.conn)["google"]["status"], "error")
+                        self.assertTrue(response.closed)
+
+    def test_valid_activity_takes_precedence_over_login_links_in_the_envelope(self) -> None:
+        shell = '<a href="https://accounts.google.com/ServiceLogin?hl=en">Login</a>'
+        for audience in ("account", "plugin"):
+            self.opener.open.side_effect = [
+                Response(shell + bootstrap_page(watch("a")), ACTIVITY),
+                Response(shell + "\n" + activity_frame([watch("b", delta=1, title=shell)], ""), ACTIVITY),
+            ]
+            if audience == "account":
+                self.assertFalse(self.sync()["source_failed"])
+            else:
+                with PluginMyActivitySession(self.cookie, "") as plugin:
+                    self.assertTrue(list(plugin.youtube_watch_pages())[-1]["complete"])
+
     def test_plugin_rejects_invalid_continuations_before_the_consumer_sees_them(self) -> None:
         for reply, expected in (
             (continuation(watch("a")), "no new activity"),

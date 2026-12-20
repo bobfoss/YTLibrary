@@ -15,7 +15,7 @@ from ..core import (
     remove_worker_queue_entry,
     save_my_activity_events,
 )
-from ..my_activity import MyActivityError, activity_events, fetch_my_activity_pages
+from ..my_activity import MyActivityAuthenticationError, activity_events, fetch_my_activity_pages
 from ..network import proxy_unavailable_error, ProxyUnavailableError
 from ..request_pacing import QueueRateLimitStop, stop_on_http_429
 
@@ -106,31 +106,15 @@ def run_optional_account_sync(
             finally:
                 conn.close()
             return {"completed": False, "source_failed": True}
-        except (MyActivityError, OSError, RuntimeError) as exc:
+        except (OSError, RuntimeError) as exc:
             source_failed = True
             detected_proxy_error = proxy_unavailable_error(exc, proxy_url)
             conn = connect(db_path)
             try:
                 with conn:
-                    error_text = str(exc)
-                    lowered_error = error_text.casefold()
-                    auth_status = (
-                        "expired"
-                        if "expired" in lowered_error
-                        else "rejected"
-                        if any(
-                            marker in lowered_error
-                            for marker in ("cookie", "login", "bootstrap", "signed in")
-                        )
-                        else "error"
-                    )
                     if detected_proxy_error is None:
-                        record_cookie_auth_status(
-                            conn,
-                            "google",
-                            auth_status,
-                            error_text,
-                        )
+                        status = "rejected" if isinstance(exc, MyActivityAuthenticationError) else "error"
+                        record_cookie_auth_status(conn, "google", status, str(exc))
                     log_worker_queue_event(
                         conn,
                         "warn",

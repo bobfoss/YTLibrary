@@ -1736,7 +1736,13 @@ An empty terminal page and new records without watches are valid. The host
 keeps continuation/session details private and never prefetches another page;
 consumers must bound pages and honor cancellation. Credential errors expose
 `authentication_required = True` so providers can distinguish fallback policy
-from transient failures. Opaque record tokens are scoped by timestamp because
+from transient failures. This signal requires an unusable export (missing,
+invalid or lacking usable Google cookies), an explicit sign-in redirect or
+a sign-in shell instead of the expected data. Both bootstrap and continuation
+responses are checked. An export changing during load, other redirects,
+file or network errors and unrecognized metadata are not evidence of rejection.
+Account sync records those failures as errors without interpreting diagnostic
+text. Opaque record tokens are scoped by timestamp because
 Google reuses them across distinct watch occurrences.
 
 ### Host-owned worker queue

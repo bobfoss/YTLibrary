@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from yt_library import core, network, workers
-from yt_library.my_activity import MyActivityError
+from yt_library.my_activity import MyActivityAuthenticationError
 from yt_library.config import load_config
 from yt_library.workers import (
     ClipWorker,
@@ -4775,7 +4775,7 @@ class WorkerQueueTests(unittest.TestCase):
             config = load_config(root / "config.json")
             with patch(
                 "yt_library.workers.account.fetch_my_activity_pages",
-                side_effect=MyActivityError("refresh the cookie export"),
+                side_effect=MyActivityAuthenticationError("refresh the cookie export"),
             ) as fetch_activity:
                 dispatcher._run(
                     db_path,

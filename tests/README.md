@@ -108,6 +108,8 @@ stream cleanup for video, browse and My Activity separately. Pair with
 [queued job lifecycle](test_plugin_jobs.py). Verify [account and plugin
 continuations](test_activity_collection.py) with replay, overlap, subscription-only
 progress, empty terminal pages, page-size overrides and early consumer exit.
+Run sign-in, redirect, encoding and transport failures through both page
+types. Only credential failures should select a provider's login fallback.
 A rejected second launch must
 retain the active run ID. Check cancellation, retry, invalid payloads and
 the terminal history of an unavailable worker separately.

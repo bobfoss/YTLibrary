@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 
 from yt_library import core, workers
 from yt_library.config import load_config
-from yt_library.my_activity import MyActivityError
+from yt_library.my_activity import MyActivityAuthenticationError
 from yt_library.queries import channel_list_data
 from yt_library.request_pacing import QueueRateLimitStop, stop_on_http_429
 from yt_library.youtube_data_api import (
@@ -300,7 +300,7 @@ class YouTubeDataApiTests(unittest.TestCase):
                 ).fetchone()[0]
                 with patch(
                     "yt_library.workers.account.fetch_my_activity_pages",
-                    side_effect=MyActivityError("refresh the cookie export"),
+                    side_effect=MyActivityAuthenticationError("refresh the cookie export"),
                 ):
                     result = workers.account.run_optional_account_sync(
                         db_path,

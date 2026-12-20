@@ -18,9 +18,9 @@ from typing import Any, Iterator, Mapping, NoReturn, Protocol
 from .core import YouTubeAuthenticationError, check_youtube_challenge_page
 from .my_activity import (
     MY_ACTIVITY_CONTINUATION_PATH, MY_ACTIVITY_ORIGIN, MY_ACTIVITY_YOUTUBE_PATH,
-    MyActivityError, MyActivityPage, _my_activity_opener, _request_headers, _save_refreshed_cookies,
-    activity_continuation_form, iter_activity_pages, parse_my_activity_bootstrap,
-    parse_my_activity_continuation_response,
+    MyActivityAuthenticationError, MyActivityPage, _my_activity_opener, _request_headers,
+    _save_refreshed_cookies, activity_continuation_form, iter_activity_pages,
+    parse_my_activity_bootstrap, parse_my_activity_continuation_response, request_activity_text,
 )
 from .network import ResponseTooLargeError, read_response_bytes, socks5_proxy_handlers
 from .request_pacing import open_with_request_pacing
@@ -301,13 +301,21 @@ class PluginYoutubeBrowseSession:
         return response
 
 
+@contextmanager
+def _plugin_activity_auth() -> Iterator[None]:
+    try:
+        yield
+    except MyActivityAuthenticationError:
+        raise PluginAuthenticationError("My Activity requires a refreshed Google cookie export") from None
+
+
 class PluginMyActivitySession:
     """Keep cookie ownership, proxy policy and response limits in the host."""
 
     def __init__(self, cookie_file: Path, proxy_url: str) -> None:
         try:
             self._session = _my_activity_opener(cookie_file, proxy_url)
-        except MyActivityError:
+        except MyActivityAuthenticationError:
             raise PluginAuthenticationError("My Activity requires a valid Google cookie export") from None
         self._lock = threading.Lock()
 
@@ -335,30 +343,25 @@ class PluginMyActivitySession:
                 "X-Same-Domain": "1",
             },
         )
-        with self._lock, open_with_request_pacing(self._session.opener, request, timeout=30) as response:
-            if urllib.parse.urlsplit(response.geturl()).hostname != "myactivity.google.com":
-                raise PluginAuthenticationError("My Activity requires a refreshed Google cookie export")
-            with _describe_oversize("My Activity response"):
-                data = read_response_bytes(response, max_bytes=16 * 1024 * 1024)
-        return data.decode("utf-8", "replace")
+        with self._lock, _plugin_activity_auth(), _describe_oversize("My Activity response"):
+            return request_activity_text(
+                self._session.opener, request, timeout=30, max_bytes=16 * 1024 * 1024,
+            )
 
     def __enter__(self) -> PluginMyActivitySession:
         return self
 
     def youtube_watch_pages(self) -> Iterator[dict[str, Any]]:
         """Yield bounded exact-watch projections; callers own selection and storage."""
-        try:
+        with _plugin_activity_auth():
             first, session = parse_my_activity_bootstrap(
                 self.request_text(MY_ACTIVITY_YOUTUBE_PATH), allow_empty=True,
             )
-        except MyActivityError as exc:
-            if "signed-out" in str(exc):
-                raise PluginAuthenticationError("My Activity requires a refreshed Google cookie export") from None
-            raise
 
         def fetch_next(token: str) -> MyActivityPage:
             path, fields = activity_continuation_form(session, token, page_size=1000)
-            return parse_my_activity_continuation_response(self.request_text(path, fields), session.rpc_id)
+            with _plugin_activity_auth():
+                return parse_my_activity_continuation_response(self.request_text(path, fields), session.rpc_id)
 
         for page in iter_activity_pages(first, fetch_next):
             yield {
