@@ -60,7 +60,7 @@ PROTECTED = {
     "yt_library/server.py::LibraryHandler._set_display_timezone",
     "yt_library/sources/my_activity.py",
     "yt_library/database.py::connect", "yt_library/core.py::existing_takeout_history_event_keys",
-    "yt_library/history_reconciliation.py", "yt_library/core.py::save_my_activity_events",
+    "yt_library/history_reconciliation.py", "yt_library/storage/my_activity.py",
     "yt_library/core.py::SessionCheck", "yt_library/core.py::YouTubeAuthenticationError",
     "yt_library/core.py::history_page_login_state", "yt_library/core.py::youtube_page_login_state",
     "yt_library/core.py::youtube_page_requires_login", "yt_library/core.py::record_youtube_access_failure",

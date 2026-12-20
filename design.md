@@ -64,6 +64,7 @@ The compatibility CLI shim is `yt_library_manager.py`. Use these owners in
 | Fresh SQLite schema and in-place upgrades | `schema.sql`, `schema.py`, `database.py` |
 | Acquisition, integration writes and queue planning | `core.py`, `youtube_data_api.py` |
 | Canonical video and channel SQLite writes | `storage/entities.py` |
+| My Activity source evidence, canonical watch and subscription writes | `storage/my_activity.py` |
 | My Activity response checks, events and pagination for CLI, worker and plugin sessions | `sources/my_activity.py` |
 | Takeout archive selection, playlist, subscription and watch-history readers | `sources/takeout.py` |
 | External media links and channel references | `links.py` |
@@ -2124,8 +2125,11 @@ Source parsers provide evidence for one best-known current state:
   across pages: keep the last evidence per event and sort newest first, then
   by descending event ID. The CLI owns saved-page input and reporting; the
   account worker schedules metadata only for newly observed watches.
-  Finish acquisition before reserving the library writer. Count preexisting
-  source occurrences, update evidence and reconcile History in the same
+  Finish acquisition before reserving the library writer. The common source writer uses
+  an exact ID first, then subject and instant for a reissued ID. Reject
+  conflicts, retain the first collection time, and update observed text only
+  when supplied. Keep the History and subscription projections distinct.
+  Calculate overlap, update evidence and reconcile History in the same
   transaction; a missing canonical row can be new even for a known source.
   The unique occurrence indexes allow counting prior rows directly. For
   overlap count a source only on its first lookup in this batch, keyed by

@@ -33,7 +33,6 @@ from .core import (
     migrate_database,
     placeholder_recovery_candidate_rows,
     recover_archivarix_thumbnails,
-    save_my_activity_events,
     save_youtube_data_api_snapshot,
     worker_queue_rows_by_id,
 )
@@ -41,6 +40,7 @@ from .sources.my_activity import activity_events, fetch_my_activity_pages, parse
 from .plugin_installation import Installer
 from .request_pacing import configure_request_pacing, pace_outbound_request
 from .sources.takeout import TakeoutSourceError
+from .storage.my_activity import save_my_activity_events
 from .youtube_data_api import (
     YouTubeDataApiError,
     authorize_youtube_data_api,

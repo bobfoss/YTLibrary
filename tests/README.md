@@ -148,6 +148,9 @@ in Python and SQLite; keep the read-only archive display projection separate.
 occurrences from new canonical watches. Exercise conflicts and batch rollback,
 legacy IDs, repeated observations, subscription precedence, ambiguous matches
 and transfer of playback progress to one exact watch per ordinal.
+Check each source table after a token change: keep the original ID and collection
+time, update only supplied observations, and reject an ID that conflicts with
+an independently matching instant.
 Interleave another writer at the first read: the same database waits, the
 sibling library commits and a retry counts the original occurrence once.
 Use the small-batch row-factory test to bound source rows crossing into

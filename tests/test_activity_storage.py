@@ -8,10 +8,12 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from tests.support import migrated_connection
 from yt_library import core
 from yt_library.sources.my_activity import MyActivitySubscriptionEvent, MyActivityWatchEvent
+from yt_library.storage import my_activity as activity
 
 
 STAMP = "2026-07-30T01:50:34.250001Z"
@@ -27,11 +29,14 @@ class ReconciliationBoundaryTests(unittest.TestCase):
         code = """
 import sys
 from yt_library import history_reconciliation as matcher, time_utils
-for layer in ("core", "cli", "workers", "plugins", "server", "sources", "cookie_files", "config"):
+from yt_library.storage import my_activity
+for layer in ("core", "cli", "workers", "plugins", "server", "sources", "cookie_files", "config", "network", "database"):
     assert "yt_library." + layer not in sys.modules, layer
 
-from yt_library import core, server
-from yt_library.workers import history
+from yt_library import cli, core, server
+from yt_library.workers import account, history
+assert core.save_my_activity_events is cli.save_my_activity_events is account.save_my_activity_events
+assert core.save_my_activity_events is my_activity.save_my_activity_events
 for name in ("history_instant_key", "merge_my_activity_takeout_duplicates",
              "rebuild_history_reconciliation", "refresh_exact_history_dates"):
     assert getattr(core, name) is getattr(matcher, name), name
@@ -82,6 +87,39 @@ class ActivityStorageTests(unittest.TestCase):
         with self.db:
             empty = core.save_my_activity_events(self.db, [], [], "UTC")
         self.assertEqual((empty["known_before"], empty["overlap_events"], empty["first_collection"]), (4, 0, False))
+
+    def test_reissued_ids_preserve_source_identity_first_collection_and_unobserved_fields(self) -> None:
+        with patch.object(activity, "utc_now", return_value=STAMP), self.db:
+            core.save_my_activity_events(self.db, [WATCH], [SUB])
+        with patch.object(activity, "utc_now", return_value=LATER), self.db:
+            stats = core.save_my_activity_events(
+                self.db, [replace(WATCH, event_id="retry", title="", url="new watch")],
+                [replace(SUB, event_id="retry", title="new artist", url="")],
+            )
+        self.assertEqual((stats["overlap_events"], stats["watch_existing"], stats["subscription_existing"]), (2, 1, 1))
+        for table, event_id, title, url in (
+            ("my_activity_watch_events", WATCH.event_id, WATCH.title, "new watch"),
+            ("my_activity_subscription_events", SUB.event_id, "new artist", SUB.url),
+        ):
+            row, = self.db.execute(
+                f"SELECT event_id, observed_title, observed_url, collected_at, updated_at FROM {table}"
+            )
+            self.assertEqual(tuple(row), (event_id, title, url, STAMP, LATER))
+
+    def test_existing_id_conflict_wins_over_a_separate_matching_occurrence(self) -> None:
+        later_watch = replace(WATCH, event_id="next-watch", watched_at=LATER)
+        later_sub = replace(SUB, event_id="next-sub", subscribed_at=LATER)
+        with self.db:
+            core.save_my_activity_events(self.db, [WATCH, later_watch], [SUB, later_sub])
+        before = self.stored()
+        for watches, subs in (
+            ([replace(later_watch, event_id=WATCH.event_id)], []),
+            ([], [replace(later_sub, event_id=SUB.event_id)]),
+        ):
+            with self.subTest(watches=watches, subs=subs):
+                with self.assertRaisesRegex(RuntimeError, "Stored My Activity identity conflicts"), self.db:
+                    core.save_my_activity_events(self.db, watches, subs)
+                self.assertEqual(self.stored(), before)
 
     def test_source_conflicts_roll_back_the_entire_batch(self) -> None:
         with self.db:

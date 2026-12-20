@@ -383,7 +383,10 @@ plugin in its own integration pass. Do not import sibling code into core tests.
   session policy and no longer imports the plugin host. The [My Activity
   source](yt_library/sources/my_activity.py) parses and orders events without the CLI
   or storage. The CLI initializes the schema once; it and the queued account
-  worker share normalization and [write-path tests](tests/test_activity_collection.py).
+  worker share normalization, [activity persistence](yt_library/storage/my_activity.py)
+  and [write-path tests](tests/test_activity_collection.py). The same source
+  identity and update path serves watch and subscription evidence. The two
+  canonical projections retain their own precedence and counting rules.
   [Reconciliation](yt_library/history_reconciliation.py) matches and merges
   evidence on the supplied connection without loading the application, account
   or plugin host. [Calendar helpers](yt_library/time_utils.py) own the local
@@ -470,7 +473,7 @@ create empty packages or rename everything now.
 ```text
 yt_library/
     application/  runtime.py  configuration.py  paths.py
-    storage/      entities.py
+    storage/      entities.py  my_activity.py
     library/      videos.py  channels.py  playlists.py  recovery.py  clips.py  history.py  annotations.py
     sources/      youtube.py  my_activity.py  takeout.py  archivarix.py  youtube_data_api.py
     queries/      search.py  filters.py  collections.py  history.py  details.py
