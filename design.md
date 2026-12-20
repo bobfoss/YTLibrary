@@ -2351,7 +2351,12 @@ logs, retry policy, and error classification remain owned by each worker.
 
 Use one dispatcher per library and a process-wide request pacer. In `delay`
 mode an interval spaces that dispatcher's job launches. In `throttle` mode a shared randomized gate
-paces outbound requests, including yt-dlp, instead. YouTube and Archivarix
+paces outbound requests, including yt-dlp, instead. Reconfigure the shared
+gate in place. Saving settings while throttled honors the outstanding wait;
+the next request reserves its interval with the new range. Disabling throttle
+releases waiters. The server applies its settings once after bootstrap;
+CLI help, invalid commands and migrations do not reconfigure a running gate.
+YouTube and Archivarix
 retain independent concurrency caps. Priority changes affect future launches;
 active jobs keep their inputs. Account, History and playlist work wait for
 active jobs to finish when next in line; do not starve them by filling slots

@@ -29,8 +29,8 @@ class ServiceEntryTests(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.config_file = create_library(self.root / "amber")
         self.enterContext(redirect_stdout(StringIO()))
-        self.enterContext(patch.object(cli, "configure_request_pacing"))
-        self.enterContext(patch.object(server, "configure_request_pacing"))
+        self.cli_pacing = self.enterContext(patch.object(cli, "configure_request_pacing"))
+        self.server_pacing = self.enterContext(patch.object(server, "configure_request_pacing"))
         self.http = self.enterContext(patch.object(server.http.server, "ThreadingHTTPServer"))
         self.scheduler = self.enterContext(patch.object(server, "UpdateScheduler")).return_value
         self.plugins = self.enterContext(patch.object(server, "PluginManager"))
@@ -48,6 +48,8 @@ class ServiceEntryTests(unittest.TestCase):
         address, _ = self.http.call_args.args
         self.assertEqual(address, ("127.0.0.1", 18765))
         paths, settings, manager = self.scheduler.start.call_args.args
+        self.cli_pacing.assert_not_called()
+        self.server_pacing.assert_called_once_with(settings)
         db, cookie, thumbs = paths.database, paths.youtube_cookies, paths.video_thumbnail_dir
         self.assertEqual((db, cookie, thumbs), tuple(
             config_path(settings, key) for key in ("database", "youtube_cookies", "video_thumbnail_dir")

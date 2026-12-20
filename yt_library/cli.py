@@ -439,7 +439,6 @@ def main(argv: list[str] | None = None) -> int:
         argv = sys.argv[1:]
     argv, config = _preparse_config(argv)
     paths = LibraryPaths.from_config(config)
-    configure_request_pacing(config)
     parser = argparse.ArgumentParser(description="Import YouTube library data and browse it locally.")
     parser.add_argument("--version", action="version", version=f"YT Library {__version__}")
     parser.add_argument("--config", default=str(config["_config_path"]), help="Path to the JSON configuration file")
@@ -584,6 +583,8 @@ def main(argv: list[str] | None = None) -> int:
             paths, database=args.db, youtube_cookies=args.cookies,
             video_thumbnail_dir=args.video_thumbs, takeout_dir=args.takeout,
         )
+    elif args.command != "migrate":
+        configure_request_pacing(config)
     if hasattr(args, "db") and args.command not in {"serve", "migrate"}:
         migrate_database(Path(args.db))
     args.func(args)

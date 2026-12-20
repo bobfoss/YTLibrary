@@ -83,7 +83,7 @@ class PlaylistCompletionTests(unittest.TestCase):
         with (
             patch.object(cli, "HTTPConnection") as http,
             patch.object(workers, "WorkerQueueDispatcher", autospec=True) as local,
-            patch.object(cli, "configure_request_pacing"),
+            patch.object(cli, "configure_request_pacing") as pacing,
             patch.object(cli.time, "sleep", side_effect=consume_scans) as wait,
             redirect_stdout(StringIO()) as output,
         ):
@@ -94,6 +94,8 @@ class PlaylistCompletionTests(unittest.TestCase):
             local.return_value.is_alive.return_value = True
             self.assertEqual(cli.main(["--config", config["_config_path"], "scan-hidden"]), 0)
         wait.assert_called_once()
+        pacing.assert_called_once()
+        self.assertEqual(pacing.call_args.args[0]["_config_path"], config["_config_path"])
         if runner == "service":
             local.assert_not_called()
             self.assertEqual(http.return_value.request.call_args_list[1].args, ("POST", BOUND_QUEUE_START))
@@ -332,7 +334,7 @@ class BatchTests(unittest.TestCase):
         with (
             patch.object(cli, "Installer") as installer,
             patch.object(cli, "migrate") as migrate,
-            patch.object(cli, "configure_request_pacing"),
+            patch.object(cli, "configure_request_pacing") as pacing,
             redirect_stdout(StringIO()), redirect_stderr(StringIO()),
         ):
             runpy.run_module("yt_library_manager", run_name="import_only")
@@ -344,3 +346,4 @@ class BatchTests(unittest.TestCase):
                 self.assertEqual(exit.exception.code, code)
             migrate.assert_called_once()
             installer.assert_not_called()
+            pacing.assert_not_called()

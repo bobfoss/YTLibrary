@@ -62,6 +62,11 @@ refusals, cancellation, plugin failure and interruption, cleanup and retry.
 Use synchronization events and bounded joins, not assumptions about thread
 speed. No provider or network access is required.
 
+[Request pacing](test_pacing_lifetime.py) uses a fake clock and concurrent
+workers to check that saving dispatch settings does not reset the current
+interval. Exercise live disable, multiple callers and early wakeups;
+do not use real outbound traffic to measure spacing.
+
 [Combined acceptance (P10)](test_concurrent_libraries.py) starts both real
 schedulers and dispatchers with [a synthetic hosted plugin](plugin_fixture.py).
 Exercise simultaneous HTTP writes, settings and artwork with colliding IDs.

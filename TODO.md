@@ -10,7 +10,9 @@ On the isolated refactor branch, follow the [post-refactor review](CODE_REVIEW.m
 Keep account enrollment, profile selection and migration policy separate
 from these preparations.
 
-- Check process pacing and restart state (P7).
+- Bind service restart state to its source library (P7). Keep one process
+  pacing budget; choose how simultaneous settings are reconciled before
+  allowing different profiles to change it.
   Run the [storage check](tests/README.md#offline-libraries)
   before exercising multiple libraries together.
 - Reduce large workflow owners behind stronger behavioral tests and coverage
