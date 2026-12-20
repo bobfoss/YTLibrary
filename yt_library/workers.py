@@ -2450,18 +2450,17 @@ class PlaceholderRecoveryWorker(_ThreadWorkerLifecycle):
                         log_placeholder_recovery_event(conn, run_id, "warn", "Stop requested", video_id)
                     return
 
-            save_video_recovery(
-                conn,
-                video_id,
-                video,
-                status,
-                error,
-                thumbnail_url,
-                thumbnail_path,
-            )
-            title = (video or {}).get("title") or title
-
             with conn:
+                save_video_recovery(
+                    conn,
+                    video_id,
+                    video,
+                    status,
+                    error,
+                    thumbnail_url,
+                    thumbnail_path,
+                )
+                title = (video or {}).get("title") or title
                 if (
                     not recovery_options["no_api"]
                     and status in {"found", "thumbnail_only", "not_found", "rate_limited"}

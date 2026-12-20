@@ -1990,6 +1990,11 @@ rebuild strategy and failure behavior. Test a source change **without** another
 import or playlist scan. Compare the result, count, sort key, card, detail and
 eligible action where applicable. Label historical counters as observations.
 
+Recovery requests and retries finish before persistence. The worker saves
+recovered identity, the independent recovery record and the queue outcome
+in one transaction. On a write exception, roll it back before recording
+the failed run; the queued job remains available for retry.
+
 ### Playlist membership and dates
 
 Membership reconciliation preserves surviving SQLite rows. It matches stable
