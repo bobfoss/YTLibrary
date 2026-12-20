@@ -2482,6 +2482,10 @@ logs, retry policy, and error classification remain owned by each worker.
   An exact video result can finish immediately. Only a completed Archivarix
   search without that video establishes `NOT_FOUND`. A missing search stream,
   error event or premature end is not negative evidence; retain the queued job.
+  Compare archive channel IDs and YouTube channel IDs separately. Merge only
+  nonblank updates for compatible identities. A video’s own channel fields
+  precede a compatible resolution, then a caller-local cache. When a handle
+  resolves on YouTube, use the returned ID for optional channel recovery.
   Errors preserve recovered evidence; explicit manual refresh remains available.
   Distinguish HTTP 429 from an Archivarix-specific daily quota block. Only
   the latter is eligible for the optional automatic retry after UTC rollover.

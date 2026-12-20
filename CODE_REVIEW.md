@@ -331,6 +331,7 @@ checks when evaluating that boundary; see [remaining work](TODO.md).
 | P31 | Log counts classified tokens in Python but a separate SQL predicate hid matching rows. | [Log filter tests](tests/test_worker_logs.py) compare all pages against the same selection. Preserve mixed-token precedence, classify distinct levels, bind the accepted levels and use the creation-order index for pages. |
 | P32 | Live Admin logs classified mixed-case prefixes differently from pages and repeated missing recovery titles as IDs. | [Browser tests](tests/browser/documents.test.js) and [HTTP events](tests/test_admin_streams.py) compare server-owned rows, source and cumulative verbosity through replay, reload and filter changes. Keep grouped events for existing clients. |
 | P33 | A failed Archivarix search, missing stream or premature EOF could write `NOT_FOUND` and consume the job. | [Synthetic transport and worker tests](tests/test_archivarix.py) reserve that result for a completed search, retain failed attempts for retry, and distinguish stream quota, HTTP 429 and stop. |
+| P34 | Sparse archive updates erased resolved identity, and channel details could cross IDs or pollute another cache entry. | [Archive transport and SQLite tests](tests/test_archivarix.py) verify compatible partial evidence, wrong channels, handle resolution, malformed events and cache isolation. |
 
 ## Workflow inventory
 

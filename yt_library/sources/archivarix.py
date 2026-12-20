@@ -12,6 +12,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from ..links import is_canonical_youtube_channel_id, youtube_channel_id_from_url, youtube_channel_url
 from ..network import network_opener
 from ..request_pacing import open_with_request_pacing
 
@@ -129,6 +130,61 @@ def _search_events(
                 yield event, line.partition(":")[2].strip()
 
 
+def _event_payload(text: str) -> dict[str, Any]:
+    payload = json.loads(text)
+    if not isinstance(payload, dict):
+        raise ArchivarixSearchError("Invalid Archivarix search event")
+    return payload
+
+
+def _compatible_channels(*records: dict[str, Any]) -> bool:
+    """Compare like IDs only: an archive row ID is not a YouTube channel ID."""
+    external = set()
+    internal = set()
+    for row in records:
+        external.add(str(row.get("channelExternalId") or "").strip())
+        external.add(youtube_channel_id_from_url(str(row.get("channelUrl") or "")))
+        internal.add(str(row.get("archivarixChannelId") or "").strip())
+    return len(external - {""}) <= 1 and len(internal - {""}) <= 1
+
+
+def _video_channel_ids(video: dict[str, Any]) -> dict[str, str]:
+    channel_id = str(video.get("channelId") or "").strip()
+    external = str(video.get("channelExternalId") or "").strip()
+    if is_canonical_youtube_channel_id(channel_id):
+        external = external or channel_id
+        channel_id = ""
+    return {
+        "archivarixChannelId": channel_id,
+        "channelExternalId": external,
+        "channelUrl": str(video.get("channelUrl") or ""),
+    }
+
+
+def _channel_event(text: str) -> dict[str, str]:
+    fields = archivarix_channel_recovery_fields(_event_payload(text))
+    return {key: value for key, value in fields.items() if value.strip()}
+
+
+def _attach_channel(
+    video: dict[str, Any],
+    resolved: dict[str, str],
+    cache: dict[str, dict[str, Any]],
+) -> None:
+    identity = _video_channel_ids(video)
+    internal = identity["archivarixChannelId"]
+    cached = cache.get(internal, {}) if internal else {}
+    fields = resolved if _compatible_channels(identity, resolved) else {}
+    # Do not let a resolution without an archive ID follow every video in the stream.
+    if fields and internal:
+        resolved.setdefault("archivarixChannelId", internal)
+    if _compatible_channels(identity, fields, cached):
+        fields = {**cached, **fields}
+    if fields and internal:
+        cache[internal] = fields
+    apply_archivarix_channel_fields(video, fields)
+
+
 def archivarix_lookup_video(
     video_id: str,
     opener: urllib.request.OpenerDirector | None = None,
@@ -141,29 +197,25 @@ def archivarix_lookup_video(
         return None
     channel_cache = channel_cache if channel_cache is not None else {}
     youtube_url = f"https://www.youtube.com/watch?v={video_id}"
-    resolved_channel: dict[str, Any] = {}
+    resolved_channel: dict[str, str] = {}
     events = _search_events(
         youtube_url, opener, request_timeout=request_timeout, stream_timeout=stream_timeout, stop_event=stop_event,
     )
     with closing(events):
         for event, payload_text in events:
             if event == "search:channel_resolved":
-                payload = json.loads(payload_text)
-                resolved_channel = archivarix_channel_recovery_fields(payload)
+                resolved_channel = _channel_event(payload_text)
                 continue
             if event == "search:channel_update":
-                payload = json.loads(payload_text)
-                resolved_channel.update(archivarix_channel_recovery_fields(payload))
+                update = _channel_event(payload_text)
+                if _compatible_channels(resolved_channel, update):
+                    resolved_channel.update(update)
                 continue
             if event == "search:video":
-                payload = json.loads(payload_text)
-                internal_channel_id = str(payload.get("channelId") or "")
-                cached_channel = channel_cache.get(internal_channel_id, {}) if internal_channel_id else {}
-                channel_fields = dict(cached_channel)
-                channel_fields.update({k: v for k, v in resolved_channel.items() if v})
-                if internal_channel_id and channel_fields:
-                    channel_cache[internal_channel_id] = channel_fields
-                apply_archivarix_channel_fields(payload, channel_fields)
+                payload = _event_payload(payload_text)
+                if not isinstance(payload.get("videoId"), str) or not payload["videoId"].strip():
+                    raise ArchivarixSearchError("Missing video ID in Archivarix result")
+                _attach_channel(payload, resolved_channel, channel_cache)
                 if payload.get("videoId") == video_id:
                     return payload
             if event == "search:complete":
@@ -184,29 +236,30 @@ def archivarix_lookup_channel(
 ) -> dict[str, Any]:
     if not channel_id:
         return {}
-    fields: dict[str, Any] = {}
+    expected = channel_id if is_canonical_youtube_channel_id(channel_id) else youtube_channel_id_from_url(channel_id)
+    target = {"channelExternalId": expected}
+    fields: dict[str, str] = {}
+    accepting_updates = True
     try:
         with closing(_search_events(channel_id, opener)) as events:
             for event, payload_text in events:
-                if event in {"search:channel_resolved", "search:channel_update"}:
-                    payload = json.loads(payload_text)
-                    fields.update({k: v for k, v in archivarix_channel_recovery_fields(payload).items() if v})
-                    status = str(payload.get("channelStatus") or "").strip()
-                    if status:
-                        fields["channelStatus"] = status
-                    internal_id = str(payload.get("id") or payload.get("internalId") or "").strip()
-                    if internal_id:
-                        fields["archivarixChannelId"] = internal_id
-                    if fields.get("channelTitle") and fields.get("channelThumbnailUrl"):
-                        return fields
-                    continue
-                if event == "search:video":
-                    payload = json.loads(payload_text)
-                    internal_id = str(payload.get("channelId") or "").strip()
-                    if internal_id:
-                        fields["archivarixChannelId"] = internal_id
+                if event == "search:channel_resolved":
+                    incoming = _channel_event(payload_text)
+                    accepting_updates = _compatible_channels(target, fields, incoming)
+                    if accepting_updates:
+                        fields.update(incoming)
+                elif event == "search:channel_update" and accepting_updates:
+                    incoming = _channel_event(payload_text)
+                    if _compatible_channels(target, fields, incoming):
+                        fields.update(incoming)
+                elif event == "search:video" and accepting_updates:
+                    identity = _video_channel_ids(_event_payload(payload_text))
+                    if identity["archivarixChannelId"] and _compatible_channels(target, fields, identity):
+                        fields["archivarixChannelId"] = identity["archivarixChannelId"]
                     return fields
-                if event in {"search:complete", "search:error"}:
+                elif event in {"search:complete", "search:error"}:
+                    return fields
+                if fields.get("channelTitle") and fields.get("channelThumbnailUrl"):
                     return fields
     except (ArchivarixSearchError, ArchivarixQuotaExceeded):
         # Optional identity fallback; only a recovery job can establish a quota hold.
@@ -214,13 +267,11 @@ def archivarix_lookup_channel(
     return fields
 
 
-def archivarix_channel_recovery_fields(payload: dict[str, Any]) -> dict[str, Any]:
-    channel_id = str(payload.get("channelId") or "")
-    if channel_id and not channel_id.startswith("UC"):
+def archivarix_channel_recovery_fields(payload: dict[str, Any]) -> dict[str, str]:
+    channel_id = str(payload.get("channelExternalId") or payload.get("channelId") or "").strip()
+    if not channel_id.startswith(("UC", "HC")):
         channel_id = ""
-    channel_url = str(payload.get("channelUrl") or "")
-    if not channel_url and channel_id:
-        channel_url = f"https://www.youtube.com/channel/{channel_id}"
+    channel_url = str(payload.get("channelUrl") or "").strip() or youtube_channel_url(channel_id)
     thumbnail_url = str(
         payload.get("thumbnailUrl")
         or payload.get("avatarLocalUrl")
@@ -235,7 +286,10 @@ def archivarix_channel_recovery_fields(payload: dict[str, Any]) -> dict[str, Any
         "channelExternalId": channel_id,
         "channelUrl": channel_url,
         "channelThumbnailUrl": thumbnail_url,
-        "archivarixChannelId": str(payload.get("archivarixChannelId") or payload.get("internalId") or ""),
+        "archivarixChannelId": str(
+            payload.get("id") or payload.get("internalId") or payload.get("archivarixChannelId") or ""
+        ).strip(),
+        "channelStatus": str(payload.get("channelStatus") or "").strip(),
         "channelDescription": str(payload.get("channelDescription") or payload.get("description") or ""),
         "channelAliases": ", ".join(str(item) for item in payload.get("channelAliases") or payload.get("aliases") or []),
     }

@@ -2842,13 +2842,14 @@ def fetch_channel_metadata(
                 if archivarix_cookie_file is not None
                 else network_opener(proxy_url)
             )
-            archivarix_fields = archivarix_lookup_channel(channel_id, archivarix_opener)
+            lookup_id = metadata.get("channel_id") or channel_id
+            archivarix_fields = archivarix_lookup_channel(lookup_id, archivarix_opener)
         except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError):
             archivarix_fields = {}
         if archivarix_fields:
             metadata = merge_channel_metadata(
                 metadata,
-                archivarix_channel_metadata(archivarix_fields, channel_id),
+                archivarix_channel_metadata(archivarix_fields, lookup_id),
             )
     metadata["requested_channel_reference"] = channel_id
     metadata["channel_thumbnail_path"] = cache_channel_thumbnail(

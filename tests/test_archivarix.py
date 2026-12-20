@@ -18,6 +18,9 @@ from yt_library.config import config_path, load_config
 
 SESSION = '{"data":{"sseEndpointUrl":"/stream/123"}}'
 QUOTA = "Archivarix daily search limit reached"
+OWNER = "UC" + "a" * 22
+OTHER = "UC" + "b" * 22
+OWNER_URL = f"https://www.youtube.com/channel/{OWNER}"
 
 
 def event(name: str, **fields: object) -> str:
@@ -60,7 +63,7 @@ class SearchTests(unittest.TestCase):
 
     def test_channel_identity_resolution_fills_only_missing_video_fields_and_caches_per_caller(self) -> None:
         existing = {"channelTitle": "Embedded", "channelUrl": "channel URL",
-                    "channelExternalId": "UCembedded", "channelThumbnailUrl": "thumbnail"}
+                    "channelExternalId": CHANNEL, "channelThumbnailUrl": "thumbnail"}
         cache = {"42": {"channelTitle": "old"}}
         self.respond(
             event("channel_resolved", channelId="internal", channel="provisional")
@@ -72,12 +75,100 @@ class SearchTests(unittest.TestCase):
         fields = {"channelTitle": "Archive", "channelExternalId": CHANNEL,
                   "channelUrl": f"https://www.youtube.com/channel/{CHANNEL}",
                   "channelThumbnailUrl": "https://tube.archivarix.net/thumb"}
-        self.assertEqual(cache, {"42": fields})
+        self.assertEqual(cache, {"42": dict(fields, archivarixChannelId="42")})
         self.respond(event("video", videoId=VIDEO, channelId="42"))
         self.assertEqual(core.archivarix_lookup_video(VIDEO, self.opener, channel_cache=cache),
                          dict(fields, videoId=VIDEO, channelId="42"))
         self.respond(event("video", videoId=VIDEO, channelId="42"))
         self.assertEqual(core.archivarix_lookup_video(VIDEO, self.opener), {"videoId": VIDEO, "channelId": "42"})
+
+    def test_partial_channel_updates_do_not_erase_earlier_video_identity(self) -> None:
+        self.respond(
+            event("channel_resolved", channelId=OWNER, channelTitle="Known", internalId=22)
+            + event("channel_update", thumbnailUrl="/avatar", channelTitle="  ")
+            + event("video", videoId=VIDEO, channelId=22)
+        )
+        video = core.archivarix_lookup_video(VIDEO, self.opener)
+        self.assertEqual(video["channelExternalId"], OWNER)
+        self.assertEqual(video["channelUrl"], f"https://www.youtube.com/channel/{OWNER}")
+        self.assertEqual(video["channelTitle"], "Known")
+        self.assertEqual(video["channelThumbnailUrl"], "https://tube.archivarix.net/avatar")
+
+    def test_a_resolved_channel_cannot_leak_to_another_video_or_its_cache(self) -> None:
+        for identity in ({"channelId": 22}, {"channelId": 24, "channelExternalId": OWNER},
+                         {"channelId": OWNER}, {"channelId": 24, "channelUrl": OWNER_URL}):
+            with self.subTest(identity=identity):
+                cache = {}
+                self.respond(
+                    event("channel_resolved", channelId=OTHER, id=24, channelTitle="Other")
+                    + event("video", videoId="other", channelId="24")
+                    + event("video", videoId=VIDEO, **identity)
+                )
+                video = core.archivarix_lookup_video(VIDEO, self.opener, cache)
+                self.assertEqual(video, dict(identity, videoId=VIDEO))
+                self.assertEqual(cache["24"]["channelTitle"], "Other")
+                self.assertEqual(set(cache), {"24"})
+
+    def test_unrelated_update_cannot_stitch_two_channel_identities_together(self) -> None:
+        self.respond(
+            event("channel_resolved", channelId=OWNER, internalId=22, channelTitle="Owner")
+            + event("channel_update", internalId=24, thumbnailUrl="/other")
+            + event("video", videoId=VIDEO, channelId=22)
+        )
+        result = core.archivarix_lookup_video(VIDEO, self.opener)
+        self.assertEqual(result["channelTitle"], "Owner")
+        self.assertNotIn("channelThumbnailUrl", result)
+
+    def test_an_unlabeled_channel_can_only_follow_the_first_video_channel(self) -> None:
+        self.respond(
+            event("channel_resolved", channelTitle="Other", channelId=OTHER)
+            + event("video", videoId="other", channelId=24)
+            + event("video", videoId=VIDEO, channelId=22)
+        )
+        result = core.archivarix_lookup_video(VIDEO, self.opener)
+        self.assertEqual(result, {"videoId": VIDEO, "channelId": 22})
+
+    def test_malformed_search_results_are_not_authoritative_misses(self) -> None:
+        for body in ("event: search:video\ndata: null\n\n", event("video"), event("video", videoId=["other"])):
+            with self.subTest(body=body):
+                self.respond(body + event("complete"))
+                with self.assertRaises(OSError):
+                    core.archivarix_lookup_video(VIDEO, self.opener)
+
+    def test_handle_fallback_uses_the_channel_id_already_observed_on_youtube(self) -> None:
+        self.respond(event("channel_resolved", channelId=OTHER, channelTitle="Unrelated", thumbnailUrl="/other"))
+        page = ('<script>var ytInitialData = {"metadata":{"channelMetadataRenderer":'
+                '{"externalId":"' + OWNER + '","title":"Owner"}}};</script>')
+        with (
+            patch.object(core, "request_text", return_value=page),
+            patch.object(core, "network_opener", return_value=self.opener),
+            patch.object(core, "cache_channel_thumbnail", return_value=""),
+        ):
+            metadata = core.fetch_channel_metadata(object(), "@owner", Path("unused"))
+        self.assertEqual(json.loads(self.opener.open.call_args_list[0].args[0].data), {"query": OWNER})
+        self.assertEqual(metadata["channel_id"], OWNER)
+        self.assertEqual(metadata["channel_thumbnail_url"], "")
+        self.assertEqual(metadata["requested_channel_reference"], "@owner")
+
+    def test_direct_channel_search_accepts_only_compatible_identity_evidence(self) -> None:
+        unrelated = event("channel_resolved", channelId=OTHER, channelTitle="Other", id=24,
+                          thumbnailUrl="/other", channelStatus="deleted")
+        self.respond(unrelated + event("channel_update", channelTitle="Still other") + event("video", channelId=24))
+        self.assertEqual(core.archivarix_lookup_channel(OWNER, self.opener), {})
+        self.respond(
+            unrelated
+            + event("channel_resolved", channelId=OWNER, channelTitle="Owner", id=22)
+            + event("channel_update", channelId=OTHER, thumbnailUrl="/other", channelStatus="deleted")
+            + event("video", channelId=24)
+        )
+        result = core.archivarix_lookup_channel(OWNER, self.opener)
+        self.assertEqual(result, {
+            "channelTitle": "Owner", "channelExternalId": OWNER, "channelUrl": OWNER_URL, "archivarixChannelId": "22",
+        })
+        self.respond(event("channel_resolved", channelUrl=OWNER_URL, channelTitle="From URL") + event("video", channelId=15))
+        result = core.archivarix_lookup_channel("@example", self.opener)
+        self.assertEqual(result["archivarixChannelId"], "15")
+        self.assertEqual(result["channelTitle"], "From URL")
 
     def test_channel_search_collects_partial_updates_and_honors_existing_completion_points(self) -> None:
         self.assertEqual(core.archivarix_lookup_channel("", self.opener), {})
@@ -90,7 +181,7 @@ class SearchTests(unittest.TestCase):
         for tail, updates in (
             (event("channel_update", avatarLocalUrl="/image") + event("video", channelId="ignored"),
              {"channelThumbnailUrl": "https://tube.archivarix.net/image"}),
-            (event("video", channelId=27), {"archivarixChannelId": "27"}),
+            (event("video", channelId=27), {}),
             (event("video"), {}),
             (event("complete"), {}),
             (event("error"), {}),
@@ -264,3 +355,23 @@ class RecoveryStreamTests(unittest.TestCase):
             channel_id, "Archive title", "Video description", "8:08", "Archive Channel",
             "Channel description", "youtube.com/@archive", "12345", "", "", "12345", "DELETED_FULL_META",
         ))
+
+    def test_worker_does_not_attach_an_unrelated_channel_to_the_library(self) -> None:
+        result = (
+            event("channel_resolved", channelId=OTHER, id=24, channelTitle="Other", channelStatus="deleted")
+            + event("video", videoId=VIDEO, channelId=22, status="DELETED_FULL_META")
+        )
+        self.assertEqual(self.attempt("unrelated", result), ("complete", "found"))
+        self.assertIsNone(self.db.execute("SELECT 1 FROM channels WHERE channel_id=?", (OTHER,)).fetchone())
+        row = self.db.execute(
+            """SELECT v.channel_id,r.archivarix_channel_id FROM videos v
+               JOIN video_recovery r USING(video_id) WHERE video_id=?""", (VIDEO,),
+        ).fetchone()
+        self.assertEqual(tuple(row), (CHANNEL, "22"))
+        self.assertEqual(self.evidence(), ("found", "DELETED_FULL_META", 0, "public", 1))
+
+    def test_invalid_video_payload_is_not_saved_as_a_completed_miss(self) -> None:
+        status = self.attempt("incomplete", event("video") + event("complete"))
+        self.assertEqual(status, ("blocked", "error"))
+        self.assertEqual(core.worker_queue_count(self.db), 1)
+        self.assertEqual(self.evidence(), ("error", "DELETED_FULL_META", 1, "public", 1))
