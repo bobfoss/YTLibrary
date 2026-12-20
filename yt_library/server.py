@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 import html
 import http.server
@@ -20,7 +21,7 @@ import time
 import urllib.parse
 import uuid
 from pathlib import Path
-from typing import Any, Callable, Iterable, Mapping
+from typing import Any, Callable, Iterable, Iterator, Mapping
 
 from . import __version__
 from .application.paths import BOUND_QUEUE_START, LIBRARY_ID_HEADER, LibraryPaths
@@ -973,16 +974,11 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
         previous = self._update_config(update_timezone)
         self._apply_timezone_change(previous, value)
 
-    def _run_transaction(
-        self,
-        operation: Callable[[sqlite3.Connection], Any],
-    ) -> Any:
-        conn = connect(self.db_path)
-        try:
-            with conn:
-                return operation(conn)
-        finally:
-            conn.close()
+    @contextmanager
+    def _transaction(self) -> Iterator[sqlite3.Connection]:
+        """Open this library's database and finish writes before dispatch or response."""
+        with closing(connect(self.db_path)) as conn, conn:
+            yield conn
 
     def _start_worker_queue(self, *, resume_holds: bool = False) -> dict[str, Any]:
         dispatcher = _start_library_queue(
@@ -997,7 +993,8 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
         self,
         enqueue: Callable[[sqlite3.Connection], Any],
     ) -> tuple[Any, dict[str, Any]]:
-        result = self._run_transaction(enqueue)
+        with self._transaction() as conn:
+            result = enqueue(conn)
         return result, self._start_worker_queue()
 
     def _handle_initialize(self) -> None:
@@ -2463,78 +2460,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             parsed.path,
         )
         if plugin_enabled_match:
-            if getattr(self, "plugin_installer", None) is not None:
-                self.send_json({"error": "Use Admin package management for coordinated enable/disable"}, status=409)
-                return
-            plugin_id = plugin_enabled_match.group(1)
-            plugins = self.config_data.get("plugins")
-            plugin_config = plugins.get(plugin_id) if isinstance(plugins, dict) else None
-            if not isinstance(plugin_config, dict):
-                self.send_json(
-                    {"error": f"Plugin is not configured: {plugin_id}"},
-                    status=404,
-                )
-                return
-            enabled = (params.get("enabled") or [""])[0].strip().lower() in {
-                "1",
-                "true",
-                "yes",
-                "on",
-            }
-            previous_enabled = plugin_config.get("enabled") is True
-            if previous_enabled == enabled:
-                self.send_json(
-                    {
-                        "ok": True,
-                        "pluginId": plugin_id,
-                        "enabled": enabled,
-                        "restartScheduled": False,
-                        "service": self.service_status(),
-                    }
-                )
-                return
-            if self.dispatcher.is_alive():
-                self.send_json(
-                    {"error": "Stop active workers before changing plugin state"},
-                    status=409,
-                )
-                return
-            current_status = next(
-                (
-                    status
-                    for status in self.plugin_manager.statuses()
-                    if status.get("id") == plugin_id
-                ),
-                {},
-            )
-            display_name = str(current_status.get("name") or "").strip()
-
-            def update_plugin_state(config: dict[str, Any]) -> None:
-                plugins = config.get("plugins")
-                current_plugin = (
-                    plugins.get(plugin_id) if isinstance(plugins, dict) else None
-                )
-                if not isinstance(current_plugin, dict):
-                    raise KeyError(f"Plugin is not configured: {plugin_id}")
-                if display_name:
-                    current_plugin["name"] = display_name
-                current_plugin["enabled"] = enabled
-
-            try:
-                self._update_config(update_plugin_state)
-            except KeyError:
-                self.send_json({"error": f"Plugin is not configured: {plugin_id}"}, status=404)
-                return
-            scheduled = self.request_restart()
-            self.send_json(
-                {
-                    "ok": True,
-                    "pluginId": plugin_id,
-                    "enabled": enabled,
-                    "restartScheduled": bool(scheduled or self.restart_pending()),
-                    "service": self.service_status(),
-                }
-            )
+            self._handle_plugin_toggle(plugin_enabled_match.group(1), params)
             return
         plugin_process_match = re.fullmatch(
             r"/api/admin/plugins/([a-z][a-z0-9_-]*)/processes/"
@@ -2542,183 +2468,33 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             parsed.path,
         )
         if plugin_process_match:
-            plugin_id, worker_id = plugin_process_match.groups()
-            try:
-                queue = self._run_transaction(
-                    lambda conn: self.plugin_manager.enqueue_process(conn, plugin_id, worker_id, params, manual=True)
-                )
-            except LookupError as exc:
-                self.send_json({"error": str(exc)}, status=404)
-                return
-            except (RuntimeError, TypeError, ValueError) as exc:
-                self.send_json({"error": str(exc)}, status=400)
-                return
-            dispatcher = self._start_worker_queue()
-            self.send_json(
-                {"ok": True, "queue": queue, "dispatcher": dispatcher}
-            )
+            self._handle_plugin_process(*plugin_process_match.groups(), params)
             return
-        if parsed.path == "/api/admin/initialize":
+
+        path = parsed.path
+        if path == "/api/admin/initialize":
             self._handle_initialize()
-            return
-        if parsed.path == "/api/admin/update/start":
-            result = enqueue_library_update(
-                self.paths,
-                self.config_data,
-                queue_dispatcher=self.dispatcher,
-                plugin_manager=getattr(self, "plugin_manager", None),
-            )
-            queued_at = utc_now()
-            self.scheduler.record_update_result(
-                result.get("queue") or {},
-                scheduled=False,
-                queued_at=queued_at,
-            )
-            result["queue"] = {
-                **(result.get("queue") or {}),
-                "source": "manual",
-                "queuedAt": queued_at,
-            }
-            self.send_json({"ok": True, **result})
-            return
-        if parsed.path == "/api/admin/metadata/start":
+        elif path == "/api/admin/update/start":
+            self._handle_update_start()
+        elif path == "/api/admin/metadata/start":
             self._handle_metadata_start(params)
-            return
-        if parsed.path == "/api/admin/clips/discover":
-            conn = connect(self.db_path)
-            try:
-                with conn:
-                    subject_key = enqueue_clip_item(
-                        conn,
-                        task_type="discover",
-                        mode="all",
-                        priority=0,
-                        manual=True,
-                    )
-            finally:
-                conn.close()
-            dispatcher = self._start_worker_queue()
-            self.send_json(
-                {
-                    "ok": True,
-                    "subject_key": subject_key,
-                    "dispatcher": dispatcher,
-                }
-            )
-            return
-        if parsed.path == "/api/admin/feature-backfill/start":
+        elif path == "/api/admin/clips/discover":
+            self._handle_clip_discovery()
+        elif path == "/api/admin/feature-backfill/start":
             self._handle_feature_backfill_start(params)
-            return
-        if parsed.path == "/api/admin/queue/add-target":
-            target = (params.get("target") or [""])[0]
-            conn = connect(self.db_path)
-            try:
-                with conn:
-                    try:
-                        result = enqueue_worker_queue_target(conn, target)
-                    except ValueError as exc:
-                        self.send_json({"error": str(exc)}, status=400)
-                        return
-                    video_id = result.get("video_id", "")
-                    plugin_queue = (
-                        self.plugin_manager.enqueue_hook(
-                            conn,
-                            "video_scan",
-                            {"video_id": [video_id]},
-                            manual=True,
-                        )
-                        if video_id
-                        else []
-                    )
-                self.send_json(
-                    {"ok": True, **result, "pluginQueue": plugin_queue}
-                )
-            finally:
-                conn.close()
-            return
-        if parsed.path == "/api/admin/queue/rebuild":
-            if self.dispatcher.is_alive():
-                self.send_json({"error": "Stop active workers before rebuilding the queue"}, status=409)
-                return
-            conn = connect(self.db_path)
-            try:
-                with conn:
-                    queue = rebuild_library_queue(conn, self.config_data)
-                self.send_json(
-                    {
-                        "ok": True,
-                        "cleared": queue["cleared"],
-                        "clearedByType": queue["cleared_by_type"],
-                        "preserved": queue["preserved"],
-                        "preservedByType": queue["preserved_by_type"],
-                        "metadata": {
-                            "cleared": queue["cleared_by_type"].get("metadata", 0),
-                            "inserted": queue["metadata"],
-                        },
-                        "playlists": {
-                            "cleared": queue["cleared_by_type"].get("playlist", 0),
-                            "inserted": queue["playlist_scans"],
-                        },
-                        "history": queue["history"],
-                        "account": queue["account"],
-                        "clips": queue["clips"],
-                        "discovery": queue["discovery"],
-                        "started": False,
-                    }
-                )
-            finally:
-                conn.close()
-            return
-        if parsed.path == "/api/admin/queue/clear":
-            if self.dispatcher.is_alive():
-                self.send_json({"error": "Stop active workers before clearing the queue"}, status=409)
-                return
-            conn = connect(self.db_path)
-            try:
-                with conn:
-                    cleared = clear_worker_queue(conn)
-            finally:
-                conn.close()
-            self.send_json({"ok": True, "cleared": cleared})
-            return
-        if parsed.path == "/api/admin/queue/remove":
-            queue_id = _queue_integer(params, "queue_id")
-            if not queue_id:
-                self.send_json({"error": "Missing queue_id"}, status=400)
-                return
-            conn = connect(self.db_path)
-            try:
-                with conn:
-                    removed = remove_worker_queue_entry(conn, queue_id)
-            finally:
-                conn.close()
-            self.send_json({"ok": removed, "removed": removed})
-            return
-        if parsed.path == BOUND_QUEUE_START:
+        elif path == "/api/admin/queue/add-target":
+            self._handle_queue_target(params)
+        elif path == "/api/admin/queue/rebuild":
+            self._handle_queue_rebuild()
+        elif path == "/api/admin/queue/clear":
+            self._handle_queue_clear()
+        elif path == "/api/admin/queue/remove":
+            self._handle_queue_remove(params)
+        elif path == BOUND_QUEUE_START:
             self._start_bound_queue()
-            return
-        if parsed.path in {"/api/admin/queue/start", "/api/admin/queue/resume"}:
-            resume_holds = (
-                parsed.path.endswith("/resume")
-                or params.get("resume_holds") == ["1"]
-                or params.get("resume_youtube") == ["1"]
-            )
-            dispatcher = self._start_worker_queue(resume_holds=resume_holds)
-            if (
-                dispatcher.get("blocked")
-                and not resume_holds
-                and params.get("automatic") != ["1"]
-                and (self.headers.get("Origin") or self.headers.get("Sec-Fetch-Site") == "same-origin")
-            ):
-                # Older Admin tabs used the same URL as automatic starts.
-                self.send_json({
-                    "error": f"{dispatcher['message']} Reload Admin before using Start queue.",
-                    "dispatcher": dispatcher,
-                }, status=409)
-                return
-            self.send_json({"ok": True, "dispatcher": dispatcher})
-            return
-        if parsed.path == "/api/admin/archivarix/retry":
+        elif path in {"/api/admin/queue/start", "/api/admin/queue/resume"}:
+            self._handle_queue_start(path, params)
+        elif path == "/api/admin/archivarix/retry":
             result = retry_archivarix_queue(
                 self.paths,
                 self.config_data,
@@ -2726,154 +2502,330 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
                 plugin_manager=self.plugin_manager,
             )
             self.send_json({"ok": True, **result})
+        elif path == "/api/admin/proxy/retry":
+            self._handle_proxy_retry()
+        elif path == "/api/admin/queue/stop":
+            result = self.dispatcher.request_stop()
+            self.send_json({"ok": True, **result})
+        elif path == "/api/admin/playlists/start":
+            self._handle_playlist_scan_start(params)
+        elif path == "/api/admin/playlists/reconcile":
+            self._handle_playlist_reconciliation()
+        elif path == "/api/admin/live-history/start":
+            self._handle_history_fetch_start("recent")
+        elif path == "/api/admin/live-history/verify":
+            self._handle_history_fetch_start("verify")
+        elif path == "/api/admin/history/import-takeout":
+            self._handle_takeout_import()
+        elif path == "/api/admin/history/reconcile":
+            with self._transaction() as conn:
+                stats = rebuild_history_reconciliation(conn, effective_display_timezone(self.config_data))
+            self.send_json({"ok": True, **stats})
+        else:
+            self.send_error(404, "Not found")
+
+    def _handle_plugin_toggle(self, plugin_id: str, params: dict[str, list[str]]) -> None:
+        if getattr(self, "plugin_installer", None) is not None:
+            self.send_json({"error": "Use Admin package management for coordinated enable/disable"}, status=409)
             return
-        if parsed.path == "/api/admin/proxy/retry":
-            conn = connect(self.db_path)
-            try:
-                with conn:
-                    was_blocked = external_service_block(conn, "proxy")["blocked"]
-                    log_worker_queue_event(
-                        conn,
-                        "info",
-                        "Proxy retry requested; restarting the worker queue.",
-                    )
-            finally:
-                conn.close()
-            dispatcher = self._start_worker_queue()
-            conn = connect(self.db_path)
-            try:
-                proxy_block = external_service_block(conn, "proxy")
-            finally:
-                conn.close()
+        plugins = self.config_data.get("plugins")
+        plugin_config = plugins.get(plugin_id) if isinstance(plugins, dict) else None
+        if not isinstance(plugin_config, dict):
+            self.send_json(
+                {"error": f"Plugin is not configured: {plugin_id}"},
+                status=404,
+            )
+            return
+        enabled = (params.get("enabled") or [""])[0].strip().lower() in {
+            "1",
+            "true",
+            "yes",
+            "on",
+        }
+        previous_enabled = plugin_config.get("enabled") is True
+        if previous_enabled == enabled:
             self.send_json(
                 {
-                    "ok": not bool(dispatcher.get("blocked")),
-                    "cleared": bool(was_blocked and not proxy_block["blocked"]),
-                    "proxyBlock": proxy_block,
-                    "dispatcher": dispatcher,
+                    "ok": True,
+                    "pluginId": plugin_id,
+                    "enabled": enabled,
+                    "restartScheduled": False,
+                    "service": self.service_status(),
                 }
             )
             return
-        if parsed.path == "/api/admin/queue/stop":
-            result = self.dispatcher.request_stop()
-            self.send_json({"ok": True, **result})
+        if self.dispatcher.is_alive():
+            self.send_json(
+                {"error": "Stop active workers before changing plugin state"},
+                status=409,
+            )
             return
-        if parsed.path == "/api/admin/playlists/start":
-            self._handle_playlist_scan_start(params)
+        current_status = next(
+            (
+                status
+                for status in self.plugin_manager.statuses()
+                if status.get("id") == plugin_id
+            ),
+            {},
+        )
+        display_name = str(current_status.get("name") or "").strip()
+
+        def update_plugin_state(config: dict[str, Any]) -> None:
+            plugins = config.get("plugins")
+            current_plugin = (
+                plugins.get(plugin_id) if isinstance(plugins, dict) else None
+            )
+            if not isinstance(current_plugin, dict):
+                raise KeyError(f"Plugin is not configured: {plugin_id}")
+            if display_name:
+                current_plugin["name"] = display_name
+            current_plugin["enabled"] = enabled
+
+        try:
+            self._update_config(update_plugin_state)
+        except KeyError:
+            self.send_json({"error": f"Plugin is not configured: {plugin_id}"}, status=404)
             return
-        if parsed.path == "/api/admin/playlists/reconcile":
-            conn = connect(self.db_path)
-            run_id = uuid.uuid4().hex
-            started_at = utc_now()
+        scheduled = self.request_restart()
+        self.send_json(
+            {
+                "ok": True,
+                "pluginId": plugin_id,
+                "enabled": enabled,
+                "restartScheduled": bool(scheduled or self.restart_pending()),
+                "service": self.service_status(),
+            }
+        )
+
+    def _handle_plugin_process(
+        self, plugin_id: str, worker_id: str, params: dict[str, list[str]],
+    ) -> None:
+        try:
+            with self._transaction() as conn:
+                queue = self.plugin_manager.enqueue_process(conn, plugin_id, worker_id, params, manual=True)
+        except LookupError as exc:
+            self.send_json({"error": str(exc)}, status=404)
+            return
+        except (RuntimeError, TypeError, ValueError) as exc:
+            self.send_json({"error": str(exc)}, status=400)
+            return
+        dispatcher = self._start_worker_queue()
+        self.send_json({"ok": True, "queue": queue, "dispatcher": dispatcher})
+
+    def _handle_update_start(self) -> None:
+        result = enqueue_library_update(
+            self.paths,
+            self.config_data,
+            queue_dispatcher=self.dispatcher,
+            plugin_manager=getattr(self, "plugin_manager", None),
+        )
+        queued_at = utc_now()
+        self.scheduler.record_update_result(
+            result.get("queue") or {},
+            scheduled=False,
+            queued_at=queued_at,
+        )
+        result["queue"] = {
+            **(result.get("queue") or {}),
+            "source": "manual",
+            "queuedAt": queued_at,
+        }
+        self.send_json({"ok": True, **result})
+
+    def _handle_clip_discovery(self) -> None:
+        subject_key, dispatcher = self._enqueue_and_start(
+            lambda conn: enqueue_clip_item(conn, task_type="discover", mode="all", priority=0, manual=True)
+        )
+        self.send_json({"ok": True, "subject_key": subject_key, "dispatcher": dispatcher})
+
+    def _handle_queue_target(self, params: dict[str, list[str]]) -> None:
+        target = (params.get("target") or [""])[0]
+        with self._transaction() as conn:
             try:
-                with conn:
-                    runs = WorkerRunRecorder(conn, "playlist")
-                    runs.start(
-                        run_id,
-                        message="Playlist reconciliation started",
-                        started_at=started_at,
-                        requested_limit=0,
-                    )
-                    log_playlist_scan_event(conn, run_id, "info", "Playlist reconciliation started")
-                    stats = rebuild_playlist_reconciliation(conn)
-                    message = (
-                        f"Playlist reconciliation complete: {stats['rows']} rows, "
-                        f"{stats['inferred']} inferred, {stats['ambiguous']} ambiguous"
-                    )
-                    runs.finish(
-                        run_id,
-                        status="complete",
-                        message=message,
-                        total=stats["playlists"],
-                        processed=stats["playlists"],
-                        found=stats["inferred"],
-                        failed=0,
-                    )
-                    log_playlist_scan_event(conn, run_id, "info", message)
-            finally:
-                conn.close()
-            self.send_json({"ok": True, "run_id": run_id, **stats})
-            return
-        if parsed.path == "/api/admin/live-history/start":
-            self._handle_history_fetch_start("recent")
-            return
-        if parsed.path == "/api/admin/live-history/verify":
-            self._handle_history_fetch_start("verify")
-            return
-        if parsed.path == "/api/admin/history/import-takeout":
-            try:
-                ensure_directory(self.takeout_dir)
-            except OSError as exc:
-                self.send_json({"error": f"Could not create Takeout directory: {exc}"}, status=500)
+                result = enqueue_worker_queue_target(conn, target)
+            except ValueError as exc:
+                self.send_json({"error": str(exc)}, status=400)
                 return
-            run_id = uuid.uuid4().hex
-            started_at = utc_now()
-            conn = connect(self.db_path)
-            try:
-                with conn:
-                    WorkerRunRecorder(conn, "history").start(
-                        run_id,
-                        message="Takeout directory import started",
-                        started_at=started_at,
-                        requested_limit=0,
-                    )
-                    log_live_history_event(conn, run_id, "info", "Takeout directory import started")
-            finally:
-                conn.close()
-            try:
-                import_stats = import_history(
-                    argparse.Namespace(
-                        db=str(self.db_path),
-                        takeout=str(self.takeout_dir),
-                        history_key="",
-                        config_data=self.config_data,
-                    )
+            video_id = result.get("video_id", "")
+            plugin_queue = (
+                self.plugin_manager.enqueue_hook(
+                    conn,
+                    "video_scan",
+                    {"video_id": [video_id]},
+                    manual=True,
                 )
-            except Exception as exc:
-                source_error = isinstance(exc, TakeoutSourceError)
-                message = str(exc) if source_error else f"Takeout import failed ({type(exc).__name__})"
-                conn = connect(self.db_path)
-                try:
-                    with conn:
-                        WorkerRunRecorder(conn, "history").finish(
-                            run_id,
-                            status="error",
-                            message=message,
-                            failed=1,
-                        )
-                        log_live_history_event(conn, run_id, "error", message)
-                finally:
-                    conn.close()
-                self.send_json({"error": message}, status=400 if source_error else 500)
-                return
-            message = takeout_import_message(import_stats)
-            conn = connect(self.db_path)
-            try:
-                with conn:
-                    WorkerRunRecorder(conn, "history").finish(
-                        run_id,
-                        status="complete",
-                        message=message,
-                        total=import_stats["total_watch_rows"],
-                        processed=import_stats["total_watch_rows"],
-                        found=import_stats["inserted_watch_rows"],
-                        skipped=import_stats["duplicate_watch_rows"],
-                    )
-                    log_live_history_event(conn, run_id, "info", message)
-            finally:
-                conn.close()
-            self.send_json({"ok": True, "run_id": run_id, "message": message, **import_stats})
+                if video_id
+                else []
+            )
+        self.send_json({"ok": True, **result, "pluginQueue": plugin_queue})
+
+    def _handle_queue_rebuild(self) -> None:
+        if self.dispatcher.is_alive():
+            self.send_json({"error": "Stop active workers before rebuilding the queue"}, status=409)
             return
-        if parsed.path == "/api/admin/history/reconcile":
-            conn = connect(self.db_path)
-            try:
-                with conn:
-                    stats = rebuild_history_reconciliation(conn, effective_display_timezone(self.config_data))
-            finally:
-                conn.close()
-            self.send_json({"ok": True, **stats})
+        with self._transaction() as conn:
+            queue = rebuild_library_queue(conn, self.config_data)
+        self.send_json(
+            {
+                "ok": True,
+                "cleared": queue["cleared"],
+                "clearedByType": queue["cleared_by_type"],
+                "preserved": queue["preserved"],
+                "preservedByType": queue["preserved_by_type"],
+                "metadata": {
+                    "cleared": queue["cleared_by_type"].get("metadata", 0),
+                    "inserted": queue["metadata"],
+                },
+                "playlists": {
+                    "cleared": queue["cleared_by_type"].get("playlist", 0),
+                    "inserted": queue["playlist_scans"],
+                },
+                "history": queue["history"],
+                "account": queue["account"],
+                "clips": queue["clips"],
+                "discovery": queue["discovery"],
+                "started": False,
+            }
+        )
+
+    def _handle_queue_clear(self) -> None:
+        if self.dispatcher.is_alive():
+            self.send_json({"error": "Stop active workers before clearing the queue"}, status=409)
             return
-        self.send_error(404, "Not found")
+        with self._transaction() as conn:
+            cleared = clear_worker_queue(conn)
+        self.send_json({"ok": True, "cleared": cleared})
+
+    def _handle_queue_remove(self, params: dict[str, list[str]]) -> None:
+        queue_id = _queue_integer(params, "queue_id")
+        if not queue_id:
+            self.send_json({"error": "Missing queue_id"}, status=400)
+            return
+        with self._transaction() as conn:
+            removed = remove_worker_queue_entry(conn, queue_id)
+        self.send_json({"ok": removed, "removed": removed})
+
+    def _handle_queue_start(self, path: str, params: dict[str, list[str]]) -> None:
+        resume_holds = (
+            path.endswith("/resume")
+            or params.get("resume_holds") == ["1"]
+            or params.get("resume_youtube") == ["1"]
+        )
+        dispatcher = self._start_worker_queue(resume_holds=resume_holds)
+        if (
+            dispatcher.get("blocked")
+            and not resume_holds
+            and params.get("automatic") != ["1"]
+            and (self.headers.get("Origin") or self.headers.get("Sec-Fetch-Site") == "same-origin")
+        ):
+            # Older Admin tabs used the same URL as automatic starts.
+            self.send_json({
+                "error": f"{dispatcher['message']} Reload Admin before using Start queue.",
+                "dispatcher": dispatcher,
+            }, status=409)
+            return
+        self.send_json({"ok": True, "dispatcher": dispatcher})
+
+    def _handle_proxy_retry(self) -> None:
+        with self._transaction() as conn:
+            was_blocked = external_service_block(conn, "proxy")["blocked"]
+            log_worker_queue_event(
+                conn,
+                "info",
+                "Proxy retry requested; restarting the worker queue.",
+            )
+        dispatcher = self._start_worker_queue()
+        with closing(connect(self.db_path)) as conn:
+            proxy_block = external_service_block(conn, "proxy")
+        self.send_json(
+            {
+                "ok": not bool(dispatcher.get("blocked")),
+                "cleared": bool(was_blocked and not proxy_block["blocked"]),
+                "proxyBlock": proxy_block,
+                "dispatcher": dispatcher,
+            }
+        )
+
+    def _handle_playlist_reconciliation(self) -> None:
+        with self._transaction() as conn:
+            run_id = uuid.uuid4().hex
+            started_at = utc_now()
+            runs = WorkerRunRecorder(conn, "playlist")
+            runs.start(
+                run_id,
+                message="Playlist reconciliation started",
+                started_at=started_at,
+                requested_limit=0,
+            )
+            log_playlist_scan_event(conn, run_id, "info", "Playlist reconciliation started")
+            stats = rebuild_playlist_reconciliation(conn)
+            message = (
+                f"Playlist reconciliation complete: {stats['rows']} rows, "
+                f"{stats['inferred']} inferred, {stats['ambiguous']} ambiguous"
+            )
+            runs.finish(
+                run_id,
+                status="complete",
+                message=message,
+                total=stats["playlists"],
+                processed=stats["playlists"],
+                found=stats["inferred"],
+                failed=0,
+            )
+            log_playlist_scan_event(conn, run_id, "info", message)
+        self.send_json({"ok": True, "run_id": run_id, **stats})
+
+    def _handle_takeout_import(self) -> None:
+        try:
+            ensure_directory(self.takeout_dir)
+        except OSError as exc:
+            self.send_json({"error": f"Could not create Takeout directory: {exc}"}, status=500)
+            return
+        run_id = uuid.uuid4().hex
+        started_at = utc_now()
+        with self._transaction() as conn:
+            WorkerRunRecorder(conn, "history").start(
+                run_id,
+                message="Takeout directory import started",
+                started_at=started_at,
+                requested_limit=0,
+            )
+            log_live_history_event(conn, run_id, "info", "Takeout directory import started")
+        try:
+            import_stats = import_history(
+                argparse.Namespace(
+                    db=str(self.db_path),
+                    takeout=str(self.takeout_dir),
+                    history_key="",
+                    config_data=self.config_data,
+                )
+            )
+        except Exception as exc:
+            source_error = isinstance(exc, TakeoutSourceError)
+            message = str(exc) if source_error else f"Takeout import failed ({type(exc).__name__})"
+            with self._transaction() as conn:
+                WorkerRunRecorder(conn, "history").finish(
+                    run_id,
+                    status="error",
+                    message=message,
+                    failed=1,
+                )
+                log_live_history_event(conn, run_id, "error", message)
+            self.send_json({"error": message}, status=400 if source_error else 500)
+            return
+        message = takeout_import_message(import_stats)
+        with self._transaction() as conn:
+            WorkerRunRecorder(conn, "history").finish(
+                run_id,
+                status="complete",
+                message=message,
+                total=import_stats["total_watch_rows"],
+                processed=import_stats["total_watch_rows"],
+                found=import_stats["inserted_watch_rows"],
+                skipped=import_stats["duplicate_watch_rows"],
+            )
+            log_live_history_event(conn, run_id, "info", message)
+        self.send_json({"ok": True, "run_id": run_id, "message": message, **import_stats})
 
     def _start_bound_queue(self) -> None:
         service = self.service_status()

@@ -2411,6 +2411,10 @@ does not define a generic rebuild hook.
 Queue plans that select candidates and report before/after counts reserve the
 database writer before those reads. Join the caller's transaction when one
 already exists. Commit the jobs and queue events before starting dispatch.
+Admin actions use `LibraryHandler._transaction` for one database operation
+and `_enqueue_and_start` for work that starts immediately. Send success and
+start dispatch only after commit. Takeout needs separate run-start,
+import and terminal writes so the error record survives an import rollback.
 Starting metadata reuses pending work of the requested kind, including manual
 jobs. Force changes candidate selection only when that scope is empty; it is
 never an instruction to delete a pending job.
