@@ -2110,6 +2110,9 @@ Source parsers provide evidence for one best-known current state:
   calendar day with `local_date_for_utc_instant` in the library display
   timezone, including on timezone changes. Leave unknown times undated and
   keep date-only plays on their observed dates.
+  Reserve the selected database writer before reading rows for reconciliation
+  or date refresh. Admin resolves the current timezone after that wait. Join
+  an existing transaction without committing it; never lock another library.
 - My Activity supplies exact watch and subscription records. Reconcile matching
   live and exported events instead of counting the same occurrence twice.
   The reader validates record identity for page progress independently from

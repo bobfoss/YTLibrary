@@ -16,6 +16,7 @@ def history_instant_key(video_id: str, watched_at: str) -> tuple[str, str]:
 
 
 def refresh_exact_history_dates(conn: sqlite3.Connection, timezone_name: str) -> None:
+    begin_write(conn)
     rows = conn.execute(
         "SELECT event_id, watched_at FROM history_events WHERE time_precision = 'exact'"
     ).fetchall()
@@ -161,6 +162,7 @@ def rebuild_history_reconciliation(
     conn: sqlite3.Connection,
     timezone_name: str = DEFAULT_DISPLAY_TIMEZONE,
 ) -> dict[str, int]:
+    begin_write(conn)
     now = utc_now()
     youtube_rows = conn.execute(
         """

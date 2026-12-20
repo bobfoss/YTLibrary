@@ -55,6 +55,8 @@ PROTECTED = {
     "yt_library/plugins.py::PluginWorkerRuntime.log", "yt_library/plugins.py::PluginWorkerRuntime._interrupt_access_failure",
     "yt_library/plugin_transport.py", "yt_library/core.py::request_bytes",
     "yt_library/network.py::read_response_bytes",
+    "yt_library/server.py::LibraryHandler._history_write", "yt_library/server.py::LibraryHandler._apply_timezone_change",
+    "yt_library/server.py::LibraryHandler._set_display_timezone",
     "yt_library/sources/my_activity.py",
     "yt_library/database.py::connect", "yt_library/core.py::existing_takeout_history_event_keys",
     "yt_library/history_reconciliation.py", "yt_library/core.py::save_my_activity_events",

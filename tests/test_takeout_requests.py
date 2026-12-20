@@ -184,6 +184,50 @@ class TakeoutRequestTests(unittest.TestCase):
         self.assertIn("1 rows scanned, 1 distinct videos", self.output.getvalue())
         self.assert_midnight_date("2026-07-03", "2026-07-02T21:10:00Z")
 
+    def switch_timezone_at_writer_boundary(self, path: str) -> dict:
+        changed = []
+        errors = []
+
+        def observe(statement: str) -> None:
+            if changed or not statement.startswith("BEGIN"):
+                return
+            changed.append(statement)
+            try:
+                self.api("/api/settings/timezone?value=America%2FLos_Angeles", "POST")
+            except Exception as exc:
+                # SQLite ignores exceptions escaping trace callbacks.
+                errors.append(exc)
+
+        def traced(database: Path) -> sqlite3.Connection:
+            conn = connect(database)
+            conn.set_trace_callback(observe)
+            return conn
+
+        with patch.object(server, "connect", side_effect=traced):
+            response = self.api(path, "POST")
+        self.assertEqual(errors, [])
+        self.assertEqual(changed, ["BEGIN IMMEDIATE"])
+        self.assertEqual(self.service.config["display_timezone"], "America/Los_Angeles")
+        return response
+
+    def test_waiting_timezone_refresh_cannot_overwrite_a_newer_timezone(self) -> None:
+        with closing(connect(self.service.database)) as conn, conn:
+            conn.execute("UPDATE history_events SET watched_at='2026-07-02T03:00:00Z' WHERE event_id='latest'")
+        self.switch_timezone_at_writer_boundary("/api/settings/timezone?value=Asia%2FTokyo")
+        dates = {r["event_id"]: r["watch_date"] for r in self.rows("history_events")}
+        self.assertEqual(dates, {"earlier": "2026-07-01", "latest": "2026-07-01"})
+
+    def test_waiting_admin_reconciliation_uses_the_current_timezone(self) -> None:
+        with closing(connect(self.service.database)) as conn, conn:
+            conn.execute(
+                """UPDATE history_events SET watched_at='2026-07-02T03:00:00Z', takeout_history_key='export',
+                       takeout_row_key='row' WHERE event_id='latest'"""
+            )
+        report = self.switch_timezone_at_writer_boundary("/api/admin/history/reconcile")
+        self.assertEqual((report["matched"], report["rows"]), (1, 1))
+        watch, = self.rows("history_events")
+        self.assertEqual((watch["watch_date"], watch["watch_progress_percent"]), ("2026-07-01", 40))
+
     def test_timezone_errors_do_not_replace_the_previous_library_setting(self) -> None:
         with self.service.request("/api/settings/timezone?value=Not%2FAZone", method="POST") as response:
             self.assertEqual(response.status, 400)

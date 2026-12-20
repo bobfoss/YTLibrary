@@ -951,19 +951,19 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             self.config_store = store
         return store.update(mutation)
 
+    @contextmanager
+    def _history_write(self) -> Iterator[tuple[sqlite3.Connection, str]]:
+        with self._transaction() as conn:
+            # A newer timezone may have been saved while this request waited.
+            begin_write(conn)
+            yield conn, effective_display_timezone(self.config_data)
+
     def _apply_timezone_change(self, previous: str, current: str) -> None:
         if previous == current:
             return
         self.scheduler.schedule_changed(self.config_data)
-        conn = connect(self.db_path)
-        try:
-            with conn:
-                refresh_exact_history_dates(
-                    conn,
-                    effective_display_timezone(self.config_data),
-                )
-        finally:
-            conn.close()
+        with self._history_write() as (conn, timezone_name):
+            refresh_exact_history_dates(conn, timezone_name)
 
     def _set_display_timezone(self, value: str) -> None:
         def update_timezone(config: dict[str, Any]) -> str:
@@ -2518,8 +2518,8 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
         elif path == "/api/admin/history/import-takeout":
             self._handle_takeout_import()
         elif path == "/api/admin/history/reconcile":
-            with self._transaction() as conn:
-                stats = rebuild_history_reconciliation(conn, effective_display_timezone(self.config_data))
+            with self._history_write() as (conn, timezone_name):
+                stats = rebuild_history_reconciliation(conn, timezone_name)
             self.send_json({"ok": True, **stats})
         else:
             self.send_error(404, "Not found")

@@ -182,6 +182,9 @@ back the library changes while retaining its terminal Admin run and log.
 The [activity storage tests](test_activity_storage.py) also import the
 reconciler in a fresh interpreter. Check that it does not initialize runtime
 layers and that compatibility, worker and HTTP callers use the same functions.
+Race progress and date changes using independent SQLite connections. Trigger a
+second timezone request just as the first tries to acquire the writer. Check
+the latest saved timezone against both matched occurrences and stored dates.
 
 Run [Takeout playlist tests](test_takeout_playlists.py) through both CLI
 commands. Compare unscanned seeds, dates after a scan, stale or unmatched

@@ -206,6 +206,57 @@ class ActivityStorageTests(unittest.TestCase):
         self.assertEqual((retry["known_before"], retry["overlap_events"], retry["watch_inserted"]), (1, 1, 0))
         self.assertEqual(sibling.execute("SELECT COUNT(*) FROM history_events").fetchone()[0], 1)
 
+    def test_reconciliation_and_date_refresh_reserve_only_the_selected_writer_before_reads(self) -> None:
+        other = self.enterContext(closing(core.connect(self.root / "events.sqlite3")))
+        sibling = self.enterContext(closing(migrated_connection(self.root / "sibling.sqlite3")))
+        for conn in (other, sibling):
+            conn.execute("PRAGMA busy_timeout=0")
+            with conn:
+                core.save_my_activity_events(conn, [WATCH], [], "UTC")
+                conn.execute(
+                    """INSERT INTO history_events(event_id,video_id,watch_date,time_precision,
+                              youtube_ordinal,watch_progress_percent)
+                       VALUES('date',?,'2026-07-30','date_only',3,10)""",
+                    (VIDEO,),
+                )
+        before = self.stored()
+        for operation, zone, sql in (
+            (core.rebuild_history_reconciliation, "UTC",
+             "UPDATE history_events SET watch_progress_percent=92 WHERE youtube_ordinal=3"),
+            (core.refresh_exact_history_dates, "America/Los_Angeles",
+             "UPDATE history_events SET watched_at='2026-08-04T00:01:47Z',watch_date='2026-08-03' WHERE event_id='watch'"),
+        ):
+            with self.subTest(operation=operation.__name__):
+                results = []
+
+                def compete(statement: str) -> None:
+                    if results or not statement.strip().startswith("SELECT"):
+                        return
+                    for conn in (other, sibling):
+                        try:
+                            with conn:
+                                changed = conn.execute(sql).rowcount
+                        except sqlite3.OperationalError as exc:
+                            results.append(exc.sqlite_errorcode)
+                        else:
+                            results.append(changed)
+
+                self.db.set_trace_callback(compete)
+                try:
+                    operation(self.db, zone)
+                    self.assertEqual(results, [sqlite3.SQLITE_BUSY, 1])
+                    self.assertNotEqual(self.stored(), before)
+                finally:
+                    self.db.set_trace_callback(None)
+                    self.db.rollback()
+                self.assertEqual(self.stored(), before)
+
+        with other:
+            other.execute("UPDATE history_events SET watch_progress_percent=92 WHERE youtube_ordinal=3")
+        with self.db:
+            self.assertEqual(core.rebuild_history_reconciliation(self.db, "UTC")["matched"], 1)
+        self.assertEqual(other.execute("SELECT watch_progress_percent FROM history_events").fetchone()[0], 92)
+
     def test_missing_canonical_row_counts_as_new_watch_but_preexisting_source_evidence(self) -> None:
         with self.db:
             core.save_my_activity_events(self.db, [WATCH], [], "UTC")
