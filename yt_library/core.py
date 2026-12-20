@@ -281,7 +281,7 @@ def watch_playability_availability(
             offer.get("itemTitle"),
             offer.get("offerDescription"),
         )
-    ).lower()
+    ).strip().lower()
     if offer_id == "sponsors_only_video" or any(
         marker in text
         for marker in (
@@ -318,14 +318,10 @@ def watch_playability_availability(
 
 def watch_primary_info_availability(initial_data: dict[str, Any]) -> str:
     for node in walk(initial_data):
-        if not isinstance(node, dict):
-            continue
         primary_info = node.get("videoPrimaryInfoRenderer")
         if not isinstance(primary_info, dict):
             continue
         for badge_node in walk(primary_info.get("badges", [])):
-            if not isinstance(badge_node, dict):
-                continue
             badge = badge_node.get("metadataBadgeRenderer")
             if not isinstance(badge, dict):
                 badge = badge_node.get("badgeViewModel")
@@ -3127,6 +3123,25 @@ def resolve_content_checked_player_response(
     )
 
 
+def _watch_access_fields(
+    initial_data: dict[str, Any],
+    playability: dict[str, Any],
+    microformat: dict[str, Any],
+    details: dict[str, Any],
+) -> dict[str, str]:
+    """Use the same player and badge evidence for watch pages and Clip sources."""
+    status = str(playability.get("status") or "").strip()
+    reason = text_from_runs(playability.get("reason")).strip()
+    availability = watch_primary_info_availability(initial_data) or watch_playability_availability(
+        playability, microformat, details,
+    )
+    return {
+        "playability_status": status,
+        "yt_status": f"{status}: {reason}" if reason and status and reason not in status else status,
+        "availability": availability,
+    }
+
+
 def extract_watch_metadata(
     html_text: str,
     video_id: str,
@@ -3160,18 +3175,9 @@ def extract_watch_metadata(
     channel_url = youtube_path_url(str(microformat.get("ownerProfileUrl") or "")) or extract_channel_url(initial_data)
     channel_id = extract_channel_id(initial_data, channel_url)
     reaction = extract_reaction_from_initial_data(initial_data)
-    status = str(playability.get("status") or "").strip()
-    reason = text_from_runs(playability.get("reason")).strip()
-    availability = watch_primary_info_availability(initial_data) or watch_playability_availability(
-        playability,
-        microformat,
-        details,
-    )
-    playability_status = status
-    if reason and status and reason not in status:
-        status = f"{status}: {reason}"
+    access = _watch_access_fields(initial_data, playability, microformat, details)
     channel = str(details.get("author") or "").strip()
-    if status.upper().startswith("ERROR") and title in {"", "YouTube", "- YouTube"}:
+    if access["yt_status"].upper().startswith("ERROR") and title in {"", "YouTube", "- YouTube"}:
         channel_id = ""
         channel = ""
         channel_url = ""
@@ -3202,9 +3208,7 @@ def extract_watch_metadata(
         "thumbnail_url": thumbnail_url,
         "channel_thumbnail_url": channel_thumbnail_url,
         "reaction": reaction,
-        "availability": availability,
-        "playability_status": playability_status,
-        "yt_status": status or ("OK" if title else ""),
+        **access,
     }
 
 
@@ -4076,6 +4080,10 @@ def parse_clip_page(
     playability = player_response.get("playabilityStatus")
     playability = playability if isinstance(playability, dict) else {}
     source_video_id = str(details.get("videoId") or "").strip()
+    source = WatchAvailability.from_metadata({
+        "video_id": source_video_id,
+        **_watch_access_fields(initial_data, playability, microformat, details),
+    }) if source_video_id else WatchAvailability("", None)
     owner_title, owner_channel_id, owner_channel_url = _channel_from_runs(
         attribution.get("author")
         or attribution.get("authorText")
@@ -4135,12 +4143,8 @@ def parse_clip_page(
             pick_thumbnail(source_owner_thumbnails)
             or extract_channel_thumbnail_url(initial_data)
         ),
-        "source_is_playable": 1 if str(playability.get("status") or "").upper() == "OK" else 0,
-        "source_availability": watch_playability_availability(
-            playability,
-            microformat,
-            details,
-        ),
+        "source_is_playable": source.is_playable,
+        "source_availability": source.availability,
         "start_ms": int(config.get("startTimeMs") or 0),
         "end_ms": int(config.get("endTimeMs") or 0),
         "view_count": _clip_view_count(view_count_text),

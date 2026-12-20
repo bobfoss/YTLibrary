@@ -96,3 +96,48 @@ class ClipObservationTests(unittest.TestCase):
             result = core.save_discovered_clips(self.db, [{}, {"clip_id": CLIP}])
             self.assertEqual(result["new_ids"], [])
         self.assertEqual([row[0] for row in self.db.execute("SELECT clip_id FROM clips")], [CLIP])
+
+    def test_missing_player_evidence_never_changes_known_source_visibility(self) -> None:
+        for status in ({}, {"status": "UNKNOWN"}, {"status": "ERROR"},
+                       {"status": "UNPLAYABLE", "reason": "   "}, {"status": "LOGIN_REQUIRED"},
+                       {"status": "LOGIN_REQUIRED", "reason": "Sign in to confirm you're not a bot"}):
+            with self.subTest(status=status):
+                player = {"videoDetails": {"videoId": VIDEO, "title": "Useful title"}, "playabilityStatus": status}
+                data = clip_data()
+                watch = core.extract_watch_metadata(page(data, player), VIDEO)
+                clip = core.parse_clip_page(data, player, CLIP)
+                self.assertEqual(core.WatchAvailability.from_metadata(watch), core.WatchAvailability("", None))
+                self.assertEqual((clip["source_availability"], clip["source_is_playable"]), ("", None))
+                with self.db:
+                    self.db.execute("UPDATE videos SET availability='unlisted' WHERE video_id=?", (VIDEO,))
+                    core.store_video_metadata(self.db, watch, "ok")
+                    core.save_clip_metadata(self.db, clip, fetched=True)
+                item = self.detail()
+                self.assertEqual((item["source_availability"], item["source_is_playable"]), ("unlisted", 1))
+                self.assertEqual(item["source_video_title"], "Useful title")
+                self.assertEqual(item["availability"], "active")
+        for title in ("YouTube", "Some video - YouTube"):
+            watch = core.extract_watch_metadata(f"<title>{title}</title>", VIDEO)
+            self.assertEqual(core.WatchAvailability.from_metadata(watch), core.WatchAvailability("", None))
+
+    def test_unidentified_clip_source_does_not_carry_a_playability_verdict(self) -> None:
+        player = {"playabilityStatus": {"status": "UNPLAYABLE", "reason": "Video was removed"}}
+        record = core.parse_clip_page(clip_data(), player, CLIP)
+        self.assertEqual((record["source_video_id"], record["source_availability"], record["source_is_playable"]),
+                         ("", "", None))
+
+    def test_active_member_badge_wins_on_both_paths_and_can_clear(self) -> None:
+        player = {"videoDetails": {"videoId": VIDEO}, "playabilityStatus": {"status": "OK"}}
+        for badges, expected in (
+            ([{"metadataBadgeRenderer": {"style": "BADGE_STYLE_TYPE_MEMBERS_ONLY"}}], "subscriber_only"),
+            ([{"badgeViewModel": {"badgeText": "Members only"}}], "subscriber_only"),
+            ([], "public"),
+        ):
+            with self.subTest(badges=badges):
+                data = {**clip_data(), "videoPrimaryInfoRenderer": {"badges": badges}}
+                watch = core.extract_watch_metadata(page(data, player), VIDEO)
+                self.assertEqual(watch["availability"], expected)
+                with self.db:
+                    core.save_clip_metadata(self.db, core.parse_clip_page(data, player, CLIP), fetched=True)
+                item = self.detail()
+                self.assertEqual((item["source_availability"], item["source_is_playable"]), (expected, 1))

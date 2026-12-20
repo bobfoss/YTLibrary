@@ -170,6 +170,7 @@ PROTECTED = {
     "yt_library/core.py::save_clip_metadata", "yt_library/core.py::save_discovered_clips",
     "yt_library/core.py::_clip_created_metadata", "yt_library/core.py::_channel_from_runs",
     "yt_library/core.py::watch_playability_availability", "yt_library/core.py::extract_watch_metadata",
+    "yt_library/core.py::_watch_access_fields", "yt_library/core.py::watch_primary_info_availability",
     "yt_library/core.py::playlist_continuation_token", "yt_library/core.py::_command_token",
     "yt_library/core.py::_continuation_item_token", "yt_library/core.py::_feed_continuation",
 }

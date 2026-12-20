@@ -191,6 +191,11 @@ that an incomplete response is safe. Include Clip discovery from embedded
 and browse pages, duplicate-only continuations, a missing web configuration
 and Stop during the final request.
 
+[Clip observations](test_clip_observations.py) send identical player data
+through video and Clip readers. Check the source independently of the Clip,
+including a playable members-only badge, missing player status, a status
+with no reason, title-only data and an unknown source ID.
+
 [Channel jobs](test_channel_jobs.py) bind direct and discovered channel
 fallback to the selected library, including a custom credential location.
 Mock the transport, not the dispatcher. Check the failing subject, video
