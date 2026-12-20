@@ -152,6 +152,7 @@ from .queries import (
 from .templates import load_template
 from .worker_runs import WorkerRunRecorder
 from .workers import WorkerQueueDispatcher
+from .youtube_identity import YoutubeAccountIdentity
 
 
 INDEX_HTML = load_template("index.html")
@@ -849,10 +850,22 @@ def retry_archivarix_queue(
 class LibraryRuntime:
     """The lifetime of one served library. Process-wide pacing stays outside it."""
 
-    def __init__(self, paths: LibraryPaths, config_data: dict[str, Any], plugin_manager: PluginManager) -> None:
+    def __init__(
+        self, paths: LibraryPaths, config_data: dict[str, Any], *, entry_points: Iterable[Any] | None = None,
+    ) -> None:
         self.paths = paths
         self.config_store = ConfigStore(config_data)
-        self.plugin_manager = plugin_manager
+        proxy_url = configured_proxy(config_data)
+        self.youtube_account_identity = YoutubeAccountIdentity(paths.youtube_cookies, proxy_url)
+        self.plugin_manager = PluginManager(
+            config_data,
+            db_path=paths.database,
+            entry_points=entry_points,
+            youtube_cookie_file=paths.youtube_cookies,
+            my_activity_cookie_file=paths.my_activity_cookies,
+            proxy_url=proxy_url,
+            youtube_account_identity=self.youtube_account_identity,
+        )
         self.dispatcher = WorkerQueueDispatcher()
         self.scheduler = UpdateScheduler(self.dispatcher)
 
@@ -3226,14 +3239,7 @@ def serve(args: argparse.Namespace, *, plugin_installer: Installer) -> None:
     finally:
         conn.close()
     reconcile_worker_runs(db_path)
-    plugin_manager = PluginManager(
-        args.config_data,
-        db_path=db_path,
-        youtube_cookie_file=paths.youtube_cookies,
-        my_activity_cookie_file=paths.my_activity_cookies,
-        proxy_url=configured_proxy(args.config_data),
-    )
-    runtime = LibraryRuntime(paths, args.config_data, plugin_manager)
+    runtime = LibraryRuntime(paths, args.config_data)
     service_started_at = utc_now()
     restart_requested = threading.Event()
     server: http.server.ThreadingHTTPServer | None = None

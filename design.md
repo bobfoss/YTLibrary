@@ -871,6 +871,10 @@ automatically retry a command whose delivery is uncertain.
 
 `youtube_account_identity_v1` adds `context.youtube_account_identity()`, returning
 only `channel_id` and UTC `checked_at` for the active YouTube cookie account.
+The library runtime owns a single lazy lookup and gives the host its callable.
+All providers in that runtime share the observation; a provider never needs
+to locate credentials, pick an account or implement its own identity cache.
+The observed channel is not an enrolled owner or a routing ID.
 The host fetches the authenticated account settings page through its configured
 proxy and pacer, and accepts only its channel-settings avatar identity. Lookup
 is lazy, serialized, and cached for 15 minutes (failed lookups for one minute);
@@ -2322,8 +2326,8 @@ records and logs. The dispatcher reads the next eligible `worker_queue` row
 by priority before each launch.
 
 `serve` constructs one `LibraryRuntime` per served library, after reconciling
-interrupted runs in that database. Its settings store, plugin host, scheduler
-and dispatcher live together. HTTP actions, scheduled updates and retries
+interrupted runs in that database. Its settings store, account lookup,
+plugin host, scheduler and dispatcher live together. HTTP actions, scheduled updates and retries
 start that dispatcher with the same bound paths. The offline CLI owns only
 its local dispatcher and joins it on exit; interrupting a CLI observer must
 not stop a running service.

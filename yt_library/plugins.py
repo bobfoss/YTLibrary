@@ -1486,6 +1486,7 @@ class PluginManager:
         youtube_cookie_file: Path | None = None,
         proxy_url: str = "",
         youtube_session_factory: Callable[[str], PluginYoutubeSession] | None = None,
+        youtube_account_identity: Callable[[], dict[str, str]] | None = None,
         my_activity_cookie_file: Path | None = None,
     ) -> None:
         self._config = config
@@ -1502,12 +1503,7 @@ class PluginManager:
             if my_activity_cookie_file is not None else None
         )
         self._youtube_session_factory = youtube_session_factory
-        from .youtube_identity import YoutubeAccountIdentity
-
-        self._youtube_account_identity = (
-            YoutubeAccountIdentity(Path(youtube_cookie_file), str(proxy_url or ""))
-            if youtube_cookie_file is not None else None
-        )
+        self._youtube_account_identity = youtube_account_identity
         if self._youtube_session_factory is None and youtube_cookie_file is not None:
             self._youtube_session_factory = partial(
                 _open_plugin_youtube_session,

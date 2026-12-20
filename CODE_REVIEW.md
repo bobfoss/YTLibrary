@@ -299,7 +299,7 @@ checks when evaluating that boundary; see [remaining work](TODO.md).
 | ID | Evidence and next boundary | Disposition |
 | --- | --- | --- |
 | P1 | A repeated discovery token returned a partial list that deleted an omitted owned playlist and its unretained videos. A short History batch could also end verification. | Checked pagination, cancellation and retries through [both workers and the CLI](tests/test_feed_discovery.py). |
-| P2 | A valid session alone does not identify the intended owner. | Separate account identity verification from any future enrollment policy. |
+| P2 | A valid session alone does not identify the intended owner. | A [lazy runtime observation](tests/test_library_account.py) is shared with providers but isolated between libraries. No automatic enrollment or expected-account policy. |
 | P3 | Channel fallback used the checkout's Archivarix cookie instead of the selected library's. | [Direct and video-discovered channels](tests/test_channel_jobs.py) now use the dispatch binding. Failures retain queue and subject semantics. |
 | P4 | Thumbnail writers and HTTP resolution assumed checkout paths. | [Storage](tests/test_thumbnails.py), [clip](tests/test_clip_jobs.py) and [playlist](tests/test_playlist_jobs.py) tests cover configured folders, different bytes for identical names and external roots. |
 | P5 | A tab can outlive its listener. | [Document binding](tests/test_browser_binding.py) now covers both shells, the host client, event streams, assets and retained Search. Unbound callers remain compatible; require an explicit reload on mismatch. |

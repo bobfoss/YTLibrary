@@ -9,7 +9,6 @@ from unittest.mock import Mock
 from yt_library import server
 from yt_library.application.paths import LibraryPaths
 from yt_library.config import load_config
-from yt_library.plugins import PluginManager
 
 
 class _QuietHandler(server.LibraryHandler):
@@ -23,8 +22,8 @@ class OfflineService(server.LibraryRuntime):
         paths = LibraryPaths.from_config(self.config)
         self.library_id = paths.routing_id()
         self.database = paths.database
-        self.plugins = PluginManager(self.config, db_path=self.database, entry_points=entry_points)
-        super().__init__(paths, self.config, self.plugins)
+        super().__init__(paths, self.config, entry_points=entry_points)
+        self.plugins = self.plugin_manager
         self.installer = None
         self.request_restart = Mock(side_effect=AssertionError("Unexpected restart"))
 

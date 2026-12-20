@@ -16,8 +16,8 @@ from these preparations.
   before exercising multiple libraries together.
 - Reduce large workflow owners behind stronger behavioral tests and coverage
   gates (P9). Keep reader, transaction and dispatch responsibilities distinct.
-- Separate account identity evidence from enrollment decisions (P2). Keep
-  the [two-runtime acceptance test](tests/test_concurrent_libraries.py) passing.
+- Decide expected-account and mismatch policy when designing profiles.
+  Keep the [two-runtime acceptance test](tests/test_concurrent_libraries.py) passing.
 
 ## Ranked Remaining Cleanup
 

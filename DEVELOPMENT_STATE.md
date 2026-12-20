@@ -136,7 +136,9 @@ core to implement. Availability depends on the installed package and settings.
   queue stop, restart or authorized recovery. Custom launches cannot manage
   the standard installation.
 - The [library runtime](design.md#worker-model) owns its scheduler and
-  [dispatcher](yt_library/workers/dispatcher.py) and per-library diagnostics.
+  [dispatcher](yt_library/workers/dispatcher.py), diagnostics and lazy
+  [YouTube account lookup](yt_library/youtube_identity.py). A successful
+  lookup identifies a cookie's channel; it does not select a library.
   Stop requests cancellation; wait for draining to finish before
   clearing or rebuilding a queue. Request pacing remains process-wide.
 - [Initialize, Update and Rebuild](design.md#worker-model) share one planner.

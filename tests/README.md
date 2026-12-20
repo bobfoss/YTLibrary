@@ -47,6 +47,12 @@ They exercise HTTP parsing and serialization, the handler, plugin host with
 no installed providers, SQL and response bodies. They do not test real
 browser rendering or the Windows service lifecycle.
 
+[Account lookup (P2)](test_library_account.py) uses the same runtime constructor
+with controlled provider discovery and synthetic account pages. Two providers
+and the host share one lookup; a sibling with identical cookie bytes can
+complete independently. Exercise replacement through the Admin route and
+keep both positive and negative caches scoped to their library.
+
 The original review probes now run as regression tests: [playlist retention
 (R1)](test_playlist_retention.py), [CLI completion and interruption
 (R2)](test_cli_workflows.py), [annotation transactions (R3)](test_annotations.py)
@@ -216,7 +222,7 @@ move. Paths are repository-relative with forward slashes.
 - **Goal:** at least 95% of executable statements **and** branches across
   production Python, aiming for 100% of reachable behavior. No broad
   architectural rewrite before the safety net is ready.
-- **Current floor:** 87.0% statements and 79.6% branches independently.
+- **Current floor:** 87.1% statements and 79.7% branches independently.
   Raise these as durable gains land. Do not lower them or drop untested files
   for a green result. [The checker](check_coverage.py) inventories root Python,
   the application and Python scripts recursively, including unimported files.

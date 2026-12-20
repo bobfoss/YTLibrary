@@ -84,6 +84,8 @@ class ServiceEntryTests(unittest.TestCase):
         options = handler.call_args.kwargs
         runtime = options["runtime"]
         paths = runtime.paths
+        self.assertIs(self.plugins.call_args.kwargs["youtube_account_identity"], runtime.youtube_account_identity)
+        self.assertEqual(runtime.youtube_account_identity.cookie_file, cookie)
         self.assertIs(runtime.scheduler, self.scheduler)
         self.assertIs(runtime.plugin_manager, self.plugins.return_value)
         self.assertIs(self.scheduler.start.call_args.args[0], paths)

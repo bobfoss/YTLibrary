@@ -9,12 +9,72 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from yt_library.plugin_transport import PluginMyActivitySession, PluginYoutubeBrowseSession, _SameOriginRedirect
-from yt_library.plugins import PluginManager, PluginWorkerRuntime, PluginYoutubeSession
+from yt_library import core
+from yt_library.plugins import PluginManager, PluginWorkerRuntime, PluginWorkerStopped, PluginYoutubeSession
 from tests.support import migrated_connection
 from tests.test_plugins import FakeEntryPoint, FakePlugin
 
 
 class PluginServiceTests(unittest.TestCase):
+    def test_unbound_context_does_not_fall_back_to_checkout_sessions(self) -> None:
+        plugin = FakePlugin()
+        manager = PluginManager({"plugins": {"subtitles": {"enabled": True}}},
+                                entry_points=[FakeEntryPoint(lambda: plugin)])
+        self.addCleanup(manager.shutdown)
+        for method, args in (
+            ("youtube_video_session", ("abcdefghijk",)),
+            ("youtube_browse_session", ()),
+            ("my_activity_session", ()),
+            ("youtube_account_identity", ()),
+        ):
+            with self.subTest(method=method), self.assertRaisesRegex(RuntimeError, "unavailable"):
+                getattr(plugin.context, method)(*args)
+
+    def test_session_factories_receive_only_their_bound_paths_and_proxy(self) -> None:
+        plugin = FakePlugin()
+        youtube, activity = Path("youtube.txt"), Path("activity.txt")
+        with (
+            patch("yt_library.plugin_transport.PluginYoutubeBrowseSession") as browse,
+            patch("yt_library.plugin_transport.PluginMyActivitySession") as history,
+            patch("yt_library.plugins._open_plugin_youtube_session") as video,
+        ):
+            manager = PluginManager({"plugins": {"subtitles": {"enabled": True}}},
+                                    entry_points=[FakeEntryPoint(lambda: plugin)],
+                                    youtube_cookie_file=youtube, my_activity_cookie_file=activity,
+                                    proxy_url="configured-proxy")
+            self.addCleanup(manager.shutdown)
+            for factory in (browse, history, video):
+                factory.assert_not_called()
+            context = plugin.context
+            self.assertIs(context.youtube_browse_session("https://music.youtube.com"), browse.return_value)
+            self.assertIs(context.my_activity_session(), history.return_value)
+            self.assertIs(context.youtube_video_session("abcdefghijk"), video.return_value)
+            browse.assert_called_once_with(youtube, "configured-proxy", "https://music.youtube.com")
+            history.assert_called_once_with(activity, "configured-proxy")
+            video.assert_called_once_with(youtube, "configured-proxy", "abcdefghijk")
+
+    def test_authentication_failure_during_a_worker_holds_just_its_library_and_unwinds_context(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "host.db"
+            migrated_connection(path).close()
+            plugin = FakePlugin()
+            factory = Mock(side_effect=core.YouTubeAuthenticationError("synthetic signed-out page"))
+            manager = PluginManager({"plugins": {"subtitles": {"enabled": True}}}, db_path=path,
+                                    entry_points=[FakeEntryPoint(lambda: plugin)], youtube_session_factory=factory)
+            self.addCleanup(manager.shutdown)
+            plugin.run_worker = lambda *_: plugin.context.youtube_video_session("abcdefghijk")
+            stopped = threading.Event()
+            runtime = PluginWorkerRuntime(path, run_id="a", queue_id=1, plugin_id="subtitles",
+                                          worker_id="fetch", subject_id="item", stop_event=stopped)
+            with self.assertRaisesRegex(PluginWorkerStopped, "synthetic signed-out"):
+                manager.run_worker("subtitles", "fetch", {}, runtime)
+            self.assertTrue(stopped.is_set())
+            self.assertTrue(core.admin_runtime_status(path)["youtubeBlock"]["blocked"])
+            stopped.clear()
+            with self.assertRaises(core.YouTubeAuthenticationError):
+                plugin.context.youtube_video_session("abcdefghijk")
+            self.assertFalse(stopped.is_set())
+
     def test_filter_metadata_projection_uses_canonical_status_and_current_membership(self):
         from yt_library.plugins import _library_videos_by_id
         with tempfile.TemporaryDirectory() as temp:
@@ -80,13 +140,12 @@ class PluginServiceTests(unittest.TestCase):
     def test_account_identity_is_host_owned_lazy_and_exposed_to_plugins(self):
         plugin = FakePlugin()
         identity = Mock(return_value={"channel_id": "UC" + "a" * 22, "checked_at": "2026-10-03T00:00:00Z"})
-        with patch("yt_library.youtube_identity.YoutubeAccountIdentity", return_value=identity) as factory:
-            PluginManager({"plugins": {"subtitles": {"enabled": True}}},
-                          entry_points=[FakeEntryPoint(lambda: plugin)],
-                          youtube_cookie_file=Path("cookies.txt"), proxy_url="configured-proxy")
-            identity.assert_not_called()
-            self.assertEqual(plugin.context.youtube_account_identity()["channel_id"], "UC" + "a" * 22)
-            factory.assert_called_once_with(Path("cookies.txt"), "configured-proxy")
+        manager = PluginManager({"plugins": {"subtitles": {"enabled": True}}},
+                                entry_points=[FakeEntryPoint(lambda: plugin)], youtube_account_identity=identity)
+        self.addCleanup(manager.shutdown)
+        identity.assert_not_called()
+        self.assertEqual(plugin.context.youtube_account_identity()["channel_id"], "UC" + "a" * 22)
+        identity.assert_called_once_with()
 
     def test_discovery_adds_real_identity_without_watch_and_preserves_known_video(self):
         with tempfile.TemporaryDirectory() as temp:
