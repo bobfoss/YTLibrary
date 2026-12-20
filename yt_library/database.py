@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 import sqlite3
 import threading
 from pathlib import Path
@@ -147,7 +148,8 @@ def _migrate_playlist_ownership_v20(conn: sqlite3.Connection) -> None:
     columns = {row["name"] for row in conn.execute("PRAGMA table_info(playlists)")}
     if "library_missing_at" not in columns:
         conn.execute("ALTER TABLE playlists ADD COLUMN library_missing_at TEXT")
-    conn.executescript(
+    _migration_script(
+        conn,
         """
         CREATE TABLE IF NOT EXISTS playlist_tombstones (
           playlist_id TEXT PRIMARY KEY,
@@ -241,20 +243,27 @@ def _migrate_playlist_ownership_v20(conn: sqlite3.Connection) -> None:
 
 def migrate_database(db_path: Path) -> None:
     """Initialize or upgrade the database schema."""
-    conn = connect(db_path)
-    try:
-        with _DATABASE_BOOTSTRAP_LOCK:
-            with conn:
-                _migrate_database(conn)
-    except Exception:
-        conn.close()
-        raise
-    else:
-        conn.close()
+    with _DATABASE_BOOTSTRAP_LOCK, closing(connect(db_path)) as conn, conn:
+        if _schema_version(conn) == SCHEMA_VERSION:
+            return
+        begin_write(conn)
+        # Another process may have migrated while we waited for the writer.
+        _migrate_database(conn)
+
+
+def _migration_script(conn: sqlite3.Connection, script: str) -> None:
+    """Run trusted schema SQL without executescript's implicit pre-commit."""
+    start = 0
+    for end, char in enumerate(script, 1):
+        if char == ";" and sqlite3.complete_statement(script[start:end]):
+            conn.execute(script[start:end])
+            start = end
+    if tail := script[start:].strip():
+        conn.execute(tail)
 
 
 def _bootstrap_database(conn: sqlite3.Connection) -> None:
-    conn.executescript(SCHEMA)
+    _migration_script(conn, SCHEMA)
     conn.execute(
         "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (?, ?)",
         (SCHEMA_VERSION, utc_now()),
@@ -874,7 +883,8 @@ def _migrate_database(conn: sqlite3.Connection) -> None:
             conn.execute(
                 "ALTER TABLE worker_queue ADD COLUMN plugin_subject_id TEXT NOT NULL DEFAULT ''"
             )
-        conn.executescript(
+        _migration_script(
+            conn,
             """
             CREATE TABLE IF NOT EXISTS plugin_worker_runs (
               run_id TEXT PRIMARY KEY,
@@ -921,7 +931,8 @@ def _migrate_database(conn: sqlite3.Connection) -> None:
             (17, utc_now()),
         )
     if current_version < 18:
-        conn.executescript(
+        _migration_script(
+            conn,
             """
             CREATE TABLE IF NOT EXISTS playlist_collaborators (
               playlist_id TEXT NOT NULL REFERENCES playlists(playlist_id) ON DELETE CASCADE,
@@ -938,7 +949,8 @@ def _migrate_database(conn: sqlite3.Connection) -> None:
             (18, utc_now()),
         )
     if current_version < 19:
-        conn.executescript(
+        _migration_script(
+            conn,
             """
             CREATE TABLE IF NOT EXISTS clips (
               clip_id TEXT PRIMARY KEY,
@@ -997,7 +1009,8 @@ def _migrate_database(conn: sqlite3.Connection) -> None:
         ).fetchone()
         videos_sql = str(videos_sql_row["sql"] or "") if videos_sql_row else ""
         if "INDIFFERENT" not in videos_sql.upper():
-            conn.executescript(
+            _migration_script(
+                conn,
                 """
                 ALTER TABLE videos RENAME COLUMN reaction TO legacy_reaction;
                 ALTER TABLE videos ADD COLUMN reaction TEXT NOT NULL DEFAULT ''
@@ -1062,7 +1075,8 @@ def _migrate_database(conn: sqlite3.Connection) -> None:
         ).fetchone()
         videos_sql = str(videos_sql_row["sql"] or "") if videos_sql_row else ""
         if "video_type" in video_columns and "'movie'" not in videos_sql.casefold():
-            conn.executescript(
+            _migration_script(
+                conn,
                 """
                 ALTER TABLE videos RENAME COLUMN video_type TO legacy_video_type;
                 ALTER TABLE videos ADD COLUMN video_type TEXT NOT NULL DEFAULT ''
@@ -1121,7 +1135,8 @@ def _migrate_database(conn: sqlite3.Connection) -> None:
         ).fetchone()
         videos_sql = str(videos_sql_row["sql"] or "") if videos_sql_row else ""
         if "video_type" in video_columns and "'livestream'" not in videos_sql.casefold():
-            conn.executescript(
+            _migration_script(
+                conn,
                 """
                 ALTER TABLE videos RENAME COLUMN video_type TO legacy_video_type;
                 ALTER TABLE videos ADD COLUMN video_type TEXT NOT NULL DEFAULT ''
@@ -1169,7 +1184,8 @@ def _migrate_database(conn: sqlite3.Connection) -> None:
             (27, utc_now()),
         )
     if current_version < 28:
-        conn.executescript(
+        _migration_script(
+            conn,
             """
             CREATE TABLE IF NOT EXISTS channel_featured_channels (
               owner_channel_id TEXT NOT NULL REFERENCES channels(channel_id) ON DELETE CASCADE,
@@ -1205,7 +1221,7 @@ def _migrate_database(conn: sqlite3.Connection) -> None:
             (29, utc_now()),
         )
     if current_version < 30:
-        conn.executescript(SCHEMA)
+        _migration_script(conn, SCHEMA)
         conn.execute("DELETE FROM entity_note_fts")
         for entity_kind, table_name, id_column in (
             ("video", "videos", "video_id"),
@@ -1227,7 +1243,8 @@ def _migrate_database(conn: sqlite3.Connection) -> None:
             (30, utc_now()),
         )
     if current_version < 31:
-        conn.executescript(
+        _migration_script(
+            conn,
             """
             CREATE INDEX IF NOT EXISTS idx_metadata_worker_log_created
               ON metadata_worker_log(created_at DESC, id DESC);

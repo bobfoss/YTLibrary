@@ -2769,5 +2769,9 @@ See [Insights metric rules](YTI_PLAN.md#metric-rules) for evidence coverage.
 - Treat `schema.sql` as the canonical fresh-install schema and preserve supported
   existing databases through ordered migrations in `database.py`. Every schema
   change must update `SCHEMA_VERSION`, provide a data-preserving migration, and
-  include both fresh-bootstrap and upgrade-path tests.
+  include both fresh-bootstrap and upgrade-path tests. Reserve the SQLite
+  writer and recheck the version before changing an older database. Schema,
+  data and migration records must commit or roll back together, including
+  multi-statement SQL and trigger definitions. Use `_migration_script` inside
+  that transaction; `executescript` can commit pending changes first.
 - Keep personal artifacts out of Git: cookies, Takeout zips, SQLite databases, logs, and cached images.

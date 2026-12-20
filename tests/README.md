@@ -331,6 +331,17 @@ Pair with [offline Music responses](test_playlist_date_web.py) and the
 use the [matching benchmark](../CODE_REVIEW.md#r12-measure-repeated-membership-lookups-before-indexing)
 to compare elapsed time separately from acquisition and membership changes.
 
+## Database upgrades
+
+[Migration transaction tests](test_migration_transactions.py) interrupt fresh
+and older installations, compare the original database after failure, and
+retry. [Evidence tests](test_migration_evidence.py) exercise historical
+playlist ownership and My Activity identities. For a migration change also
+run the actual `yt_library/schema.sql` from each prior version in a disposable
+database. Check both `integrity_check` and `foreign_key_check` and assert
+that representative rows and worker state survived. Never use the live
+database as a migration fixture.
+
 ## Release tools
 
 [Version tests](test_release.py) and [candidate tests](test_release_candidates.py)
@@ -391,7 +402,7 @@ move. Paths are repository-relative with forward slashes.
 - **Goal:** at least 95% of executable statements **and** branches across
   production Python, aiming for 100% of reachable behavior. No broad
   architectural rewrite before the safety net is ready.
-- **Current floor:** 97.8% statements and 95.2% branches independently.
+- **Current floor:** 98.0% statements and 95.4% branches independently.
   Raise these as durable gains land. Do not lower them or drop untested files
   for a green result. [The checker](check_coverage.py) inventories root Python,
   the application and Python scripts recursively, including unimported files.
