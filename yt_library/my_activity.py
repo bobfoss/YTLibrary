@@ -324,7 +324,7 @@ def _record_id(record: Any) -> str:
     if not isinstance(token, str) or not token:
         return ""
     # Google can reuse a token across distinct YouTube and Music occurrences.
-    timestamp = record[4] if len(record) > 4 else None
+    timestamp = record[4]
     identity = json.dumps([token, timestamp], separators=(",", ":"))
     return hashlib.sha256(identity.encode("utf-8", "replace")).hexdigest()
 
@@ -354,8 +354,6 @@ def _activity_page_from_payload(payload: Any) -> MyActivityPage:
     events: dict[str, MyActivityWatchEvent] = {}
     subscription_events: dict[str, MyActivitySubscriptionEvent] = {}
     for record in records:
-        if not isinstance(record, list):
-            continue
         event = _watch_event_from_record(record)
         if event:
             events[event.event_id] = event
@@ -690,10 +688,6 @@ def _follow_my_activity_continuations(
     seen_tokens: set[str] = set()
     token = first_page.continuation_token
     while token and len(pages) < max_pages:
-        if token in seen_tokens:
-            raise MyActivityError(
-                "My Activity repeated a continuation token; collection stopped"
-            )
         seen_tokens.add(token)
         page = fetch_next(token)
         if page.continuation_token in seen_tokens:
