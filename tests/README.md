@@ -402,7 +402,7 @@ move. Paths are repository-relative with forward slashes.
 - **Goal:** at least 95% of executable statements **and** branches across
   production Python, aiming for 100% of reachable behavior. No broad
   architectural rewrite before the safety net is ready.
-- **Current floor:** 98.0% statements and 95.4% branches independently.
+- **Current floor:** 98.0% statements and 95.5% branches independently.
   Raise these as durable gains land. Do not lower them or drop untested files
   for a green result. [The checker](check_coverage.py) inventories root Python,
   the application and Python scripts recursively, including unimported files.

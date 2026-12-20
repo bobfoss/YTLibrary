@@ -116,3 +116,25 @@ class LegacyEvidenceTests(unittest.TestCase):
             "SELECT h.event_id, a.observed_title FROM history_events h "
             "JOIN my_activity_watch_events a ON a.event_id=h.my_activity_event_id"
         ).fetchall(), [("my_activity:view", "History")])
+
+        self.assertIn(("my_activity_watch_events", "my_activity_event_id", "event_id"),
+                      [row[2:5] for row in db.execute("PRAGMA foreign_key_list(history_events)")])
+        db.execute("PRAGMA foreign_keys = ON")
+        with self.assertRaises(sqlite3.IntegrityError):
+            db.execute("DELETE FROM my_activity_watch_events")
+
+    def test_unversioned_existing_tables_are_ready_before_schema_indexes(self) -> None:
+        self.seed(0, """
+            DELETE FROM schema_migrations;
+            DROP INDEX idx_history_my_activity_event;
+            ALTER TABLE history_events DROP COLUMN my_activity_event_id;
+            DROP INDEX idx_clips_feed_ordinal;
+            ALTER TABLE clips DROP COLUMN youtube_feed_ordinal;
+            INSERT INTO clips(clip_id, title) VALUES ('clip', 'Saved clip');
+        """)
+        db = self.upgrade()
+        self.assertEqual(db.execute("SELECT title, youtube_feed_ordinal FROM clips").fetchall(),
+                         [("Saved clip", None)])
+        for name, column in (("idx_history_my_activity_event", "my_activity_event_id"),
+                             ("idx_clips_feed_ordinal", "youtube_feed_ordinal")):
+            self.assertEqual([row[2] for row in db.execute(f"PRAGMA index_info({name})")], [column])

@@ -254,12 +254,24 @@ def _migration_script(conn: sqlite3.Connection, script: str) -> None:
         conn.execute(tail)
 
 
-def _bootstrap_database(conn: sqlite3.Connection) -> None:
-    _migration_script(conn, SCHEMA)
-    conn.execute(
-        "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (?, ?)",
-        (SCHEMA_VERSION, utc_now()),
-    )
+def _prepare_schema_columns(conn: sqlite3.Connection, current_version: int) -> None:
+    """Prepare existing tables before schema.sql installs indexes and triggers."""
+    def add_missing(table: str, **declarations: str) -> None:
+        columns = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+        if columns:
+            for name, declaration in declarations.items():
+                if name not in columns:
+                    conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {declaration}")
+
+    if current_version < 13:
+        add_missing("channels", subscribed_at="TEXT", subscribed_at_source="TEXT NOT NULL DEFAULT ''")
+        add_missing("playlists", created_at="TEXT")
+        add_missing("history_events", my_activity_event_id="TEXT REFERENCES my_activity_watch_events(event_id)")
+    if current_version < 22:
+        add_missing("clips", youtube_feed_ordinal="INTEGER")
+    if current_version < 30:
+        for table in ("videos", "clips", "playlists", "channels"):
+            add_missing(table, note="TEXT NOT NULL DEFAULT ''")
 
 
 def _detach_duplicate_my_activity_history(
@@ -484,55 +496,8 @@ def _migrate_database(conn: sqlite3.Connection) -> None:
         return
     if current_version == 13:
         _deduplicate_my_activity_occurrences(conn)
-    if 0 < current_version < 13:
-        existing_tables = {
-            row["name"]
-            for row in conn.execute(
-                "SELECT name FROM sqlite_master WHERE type='table'"
-            )
-        }
-        if "channels" in existing_tables:
-            channel_columns = {
-                row["name"] for row in conn.execute("PRAGMA table_info(channels)")
-            }
-            if "subscribed_at" not in channel_columns:
-                conn.execute("ALTER TABLE channels ADD COLUMN subscribed_at TEXT")
-            if "subscribed_at_source" not in channel_columns:
-                conn.execute(
-                    "ALTER TABLE channels ADD COLUMN subscribed_at_source TEXT NOT NULL DEFAULT ''"
-                )
-        if "playlists" in existing_tables:
-            playlist_columns = {
-                row["name"] for row in conn.execute("PRAGMA table_info(playlists)")
-            }
-            if "created_at" not in playlist_columns:
-                conn.execute("ALTER TABLE playlists ADD COLUMN created_at TEXT")
-        if "history_events" in existing_tables:
-            history_columns = {
-                row["name"] for row in conn.execute("PRAGMA table_info(history_events)")
-            }
-            if "my_activity_event_id" not in history_columns:
-                conn.execute(
-                    "ALTER TABLE history_events ADD COLUMN my_activity_event_id TEXT"
-                )
-    if 0 < current_version < 22:
-        clip_table = conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'clips'"
-        ).fetchone()
-        clip_columns = (
-            {row["name"] for row in conn.execute("PRAGMA table_info(clips)")}
-            if clip_table
-            else set()
-        )
-        if clip_table and "youtube_feed_ordinal" not in clip_columns:
-            conn.execute("ALTER TABLE clips ADD COLUMN youtube_feed_ordinal INTEGER")
-    if 0 < current_version < 30:
-        # The bootstrap installs note-search triggers before older table alterations run.
-        for table_name in ("videos", "clips", "playlists", "channels"):
-            columns = {row["name"] for row in conn.execute(f"PRAGMA table_info({table_name})")}
-            if columns and "note" not in columns:
-                conn.execute(f"ALTER TABLE {table_name} ADD COLUMN note TEXT NOT NULL DEFAULT ''")
-    _bootstrap_database(conn)
+    _prepare_schema_columns(conn, current_version)
+    _migration_script(conn, SCHEMA)
     if current_version < 2:
         conn.execute("DROP TABLE IF EXISTS app_settings")
         conn.execute(
@@ -762,36 +727,6 @@ def _migrate_database(conn: sqlite3.Connection) -> None:
             (12, utc_now()),
         )
     if current_version < 13:
-        channel_columns = {
-            row["name"]
-            for row in conn.execute("PRAGMA table_info(channels)")
-        }
-        if "subscribed_at" not in channel_columns:
-            conn.execute("ALTER TABLE channels ADD COLUMN subscribed_at TEXT")
-        if "subscribed_at_source" not in channel_columns:
-            conn.execute(
-                "ALTER TABLE channels ADD COLUMN subscribed_at_source TEXT NOT NULL DEFAULT ''"
-            )
-
-        playlist_columns = {
-            row["name"]
-            for row in conn.execute("PRAGMA table_info(playlists)")
-        }
-        if "created_at" not in playlist_columns:
-            conn.execute("ALTER TABLE playlists ADD COLUMN created_at TEXT")
-
-        history_columns = {
-            row["name"]
-            for row in conn.execute("PRAGMA table_info(history_events)")
-        }
-        if "my_activity_event_id" not in history_columns:
-            conn.execute(
-                """
-                ALTER TABLE history_events
-                ADD COLUMN my_activity_event_id TEXT
-                REFERENCES my_activity_watch_events(event_id)
-                """
-            )
         conn.execute(
             """
             INSERT OR IGNORE INTO my_activity_watch_events(
@@ -1032,15 +967,6 @@ def _migrate_database(conn: sqlite3.Connection) -> None:
             (21, utc_now()),
         )
     if current_version < 22:
-        clip_columns = {
-            row["name"] for row in conn.execute("PRAGMA table_info(clips)")
-        }
-        if "youtube_feed_ordinal" not in clip_columns:
-            conn.execute("ALTER TABLE clips ADD COLUMN youtube_feed_ordinal INTEGER")
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_clips_feed_ordinal "
-            "ON clips(youtube_feed_ordinal)"
-        )
         conn.execute(
             "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (?, ?)",
             (22, utc_now()),
@@ -1213,7 +1139,6 @@ def _migrate_database(conn: sqlite3.Connection) -> None:
             (29, utc_now()),
         )
     if current_version < 30:
-        _migration_script(conn, SCHEMA)
         conn.execute("DELETE FROM entity_note_fts")
         for entity_kind, table_name, id_column in (
             ("video", "videos", "video_id"),
@@ -1411,6 +1336,9 @@ def _migrate_database(conn: sqlite3.Connection) -> None:
             if "outcome_scope" not in columns:
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN outcome_scope TEXT NOT NULL DEFAULT ''")
         conn.execute("INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (?, ?)", (40, utc_now()))
+
+    if _schema_version(conn) != SCHEMA_VERSION:
+        raise RuntimeError(f"Database migrations did not reach schema version {SCHEMA_VERSION}")
 
 
 def _schema_version(conn: sqlite3.Connection) -> int:

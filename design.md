@@ -2776,5 +2776,9 @@ See [Insights metric rules](YTI_PLAN.md#metric-rules) for evidence coverage.
   writer and recheck the version before changing an older database. Schema,
   data and migration records must commit or roll back together, including
   multi-statement SQL and trigger definitions. Use `_migration_script` inside
-  that transaction; `executescript` can commit pending changes first.
+  that transaction; `executescript` can commit pending changes first. Prepare
+  missing columns on older tables before loading the current indexes and
+  triggers. Each upgrade step records its version after its own work; never
+  stamp the target version during bootstrap. Check the final version before
+  committing.
 - Keep personal artifacts out of Git: cookies, Takeout zips, SQLite databases, logs, and cached images.

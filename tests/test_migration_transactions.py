@@ -138,3 +138,11 @@ class MigrationTests(unittest.TestCase):
             self.assertTrue(conn.in_transaction)
             conn.rollback()
             self.assertFalse(conn.execute("SELECT name FROM sqlite_master").fetchall())
+
+    def test_missing_upgrade_step_cannot_claim_an_unimplemented_schema_version(self) -> None:
+        database.migrate_database(self.path)
+        before = self.snapshot()
+        with patch.object(database, "SCHEMA_VERSION", database.SCHEMA_VERSION + 1):
+            with self.assertRaisesRegex(RuntimeError, "did not reach"):
+                database.migrate_database(self.path)
+        self.assertEqual(self.snapshot(), before)
