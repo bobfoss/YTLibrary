@@ -2454,6 +2454,10 @@ expiry. No token values, client secrets, raw parser errors, refresh requests or
 YouTube requests are exposed or triggered. Ready means locally unexpired, not
 remote validation; an expired refreshable token is distinguished from missing
 credentials or required sign-in. Disabled API collection does not read the grant.
+On an actual API request, validate the configured proxy before credential
+refresh. Explicit authorization and refresh check for usable credentials
+before replacing the saved file atomically. Report the failed step without
+copying provider responses or token-parser details to the user.
 Changing the checkbox immediately requests a settings save. The persisted
 value controls runtime API use.
 

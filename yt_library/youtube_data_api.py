@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator
 
 from .links import is_canonical_youtube_channel_id
+from .network import parse_socks5_proxy_url
 from .request_pacing import check_http_rate_limit
 
 
@@ -138,10 +139,19 @@ def authorize_youtube_data_api(client_secrets_path: Path, token_path: Path) -> P
         credentials = flow.run_local_server(port=0, open_browser=True)
     except Exception as exc:
         raise YouTubeDataApiAuthenticationError(
-            f"YouTube OAuth authorization failed: {exc}"
+            "YouTube OAuth authorization failed. Check the desktop client configuration and retry."
         ) from exc
+    _require_valid_grant(credentials, client_secrets_path)
     _write_private_text_atomic(token_path, credentials.to_json())
     return token_path
+
+
+def _require_valid_grant(credentials: Any, client_secrets_path: Path) -> None:
+    if not credentials.valid:
+        raise YouTubeDataApiAuthenticationError(
+            "The YouTube OAuth token is no longer valid; run authorize-youtube-data-api again. "
+            f"Client secrets are expected at {client_secrets_path}."
+        )
 
 
 def _load_credentials(client_secrets_path: Path, token_path: Path, proxy_url: str = "") -> Any:
@@ -157,9 +167,10 @@ def _load_credentials(client_secrets_path: Path, token_path: Path, proxy_url: st
         )
     except Exception as exc:
         raise YouTubeDataApiAuthenticationError(
-            f"Could not load the YouTube OAuth token: {exc}"
+            "Could not load the YouTube OAuth token. Check the saved file or authorize again."
         ) from exc
-    if credentials.expired and credentials.refresh_token:
+    refresh = credentials.expired and bool(credentials.refresh_token)
+    if refresh:
         class RefreshRequest(Request):
             def __call__(self, *args: Any, **kwargs: Any) -> Any:
                 response = super().__call__(*args, **kwargs)
@@ -177,18 +188,11 @@ def _load_credentials(client_secrets_path: Path, token_path: Path, proxy_url: st
                 credentials.refresh(RefreshRequest())
         except Exception as exc:
             raise YouTubeDataApiAuthenticationError(
-                f"Could not refresh the YouTube OAuth token: {exc}"
+                "Could not refresh the YouTube OAuth token. Check connectivity or authorize again."
             ) from exc
+    _require_valid_grant(credentials, client_secrets_path)
+    if refresh:
         _write_private_text_atomic(token_path, credentials.to_json())
-    if not credentials.valid:
-        suffix = (
-            f" Client secrets are expected at {client_secrets_path}."
-            if client_secrets_path
-            else ""
-        )
-        raise YouTubeDataApiAuthenticationError(
-            "The YouTube OAuth token is no longer valid; authorize it again." + suffix
-        )
     return credentials
 
 
@@ -235,42 +239,31 @@ def build_youtube_data_service(
 ) -> Any:
     """Build an authenticated YouTube v3 service from local OAuth material."""
 
+    try:
+        proxy = parse_socks5_proxy_url(proxy_url)
+        if proxy_url and proxy is None:
+            raise ValueError("Empty proxy address")
+    except ValueError as exc:
+        raise YouTubeDataApiError("Check the configured YouTube Data API proxy address.") from exc
+
     _Request, _Credentials, _InstalledAppFlow, build = _google_dependencies()
     credentials = _load_credentials(client_secrets_path, token_path, proxy_url)
     try:
-        if proxy_url:
-            import httplib2
-            import socks
-            from google_auth_httplib2 import AuthorizedHttp
-
-            from .network import parse_socks5_proxy_url
-
-            proxy = parse_socks5_proxy_url(proxy_url)
-            if proxy is None:
-                raise ValueError("Proxy configuration was empty")
-            proxy_info = httplib2.ProxyInfo(
-                socks.PROXY_TYPE_SOCKS5,
-                proxy.host,
-                proxy.port,
-                proxy_rdns=proxy.remote_dns,
-                proxy_user=proxy.username or None,
-                proxy_pass=proxy.password or None,
-            )
-            authorized_http = AuthorizedHttp(
-                credentials,
-                http=httplib2.Http(proxy_info=proxy_info, timeout=30),
-            )
-            return build(
-                "youtube",
-                "v3",
-                http=authorized_http,
-                cache_discovery=False,
-            )
         import httplib2
         from google_auth_httplib2 import AuthorizedHttp
-        return build("youtube", "v3", http=AuthorizedHttp(credentials, http=httplib2.Http(timeout=30)), cache_discovery=False)
+
+        options = {}
+        if proxy:
+            import socks
+
+            options["proxy_info"] = httplib2.ProxyInfo(
+                socks.PROXY_TYPE_SOCKS5, proxy.host, proxy.port, proxy_rdns=proxy.remote_dns,
+                proxy_user=proxy.username or None, proxy_pass=proxy.password or None,
+            )
+        transport = AuthorizedHttp(credentials, http=httplib2.Http(timeout=30, **options))
+        return build("youtube", "v3", http=transport, cache_discovery=False)
     except Exception as exc:
-        raise YouTubeDataApiError(f"Could not initialize the YouTube Data API: {exc}") from exc
+        raise YouTubeDataApiError("Could not initialize the YouTube Data API. Check connectivity and setup.") from exc
 
 
 def _response_pages(
