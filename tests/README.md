@@ -281,6 +281,10 @@ Simulate service control, downloads and installation in a temporary checkout.
 The separate offline resolver and wheel smoke tests use no-index pip with
 either dry-run or a disposable install target and no dependency downloads.
 Never change the environment or call the running controller in tests.
+Use the [package validation matrix](test_package_validation.py) for the
+catalog, inspection and preparation CLIs. Send the same synthetic resolver
+report through dry run and staging; rejected reports must leave no ready
+directory or download dependencies before the entire plan is accepted.
 
 [Service entry](test_library_target.py) injects binding, activation, schema,
 plugin, scheduler and shutdown failures. On Windows also check duplicate
@@ -355,7 +359,7 @@ move. Paths are repository-relative with forward slashes.
 - **Goal:** at least 95% of executable statements **and** branches across
   production Python, aiming for 100% of reachable behavior. No broad
   architectural rewrite before the safety net is ready.
-- **Current floor:** 94.1% statements and 89.5% branches independently.
+- **Current floor:** 94.8% statements and 90.5% branches independently.
   Raise these as durable gains land. Do not lower them or drop untested files
   for a green result. [The checker](check_coverage.py) inventories root Python,
   the application and Python scripts recursively, including unimported files.

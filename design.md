@@ -757,7 +757,11 @@ entire operation, including contention with other chats and service actions:
 
 1. Prepare while the old service remains online. Resolve core and all installed
    plugins' requirements/extras with every existing dependency version pinned.
-   Accept wheels only, download new dependencies from PyPI, and verify hashes.
+   Validate the entire wheel-only report, including filenames, platform,
+   unique distributions and the selected artifact, before downloading new
+   dependencies from PyPI. The CLI dry run shares these checks but stops
+   without these downloads. Never save temporary dependency URLs in the plan.
+   Verify staged hashes.
    Include Subtitles' curl-cffi extra. Fetch the exact approved prior wheel before
    an update; refuse updates without a rollback artifact.
 2. Retain the exact environment used for dependency resolution. Reject any
