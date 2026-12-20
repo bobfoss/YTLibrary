@@ -1,0 +1,332 @@
+"""Offline supervisory transitions: no Windows services, real children, or external I/O."""
+
+from __future__ import annotations
+
+from contextlib import redirect_stdout
+from io import BytesIO, StringIO
+import json
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import call, patch
+
+from scripts import service_runtime as runtime
+from scripts import windows_service_host as service
+
+
+class RuntimeStateTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+
+    def command(self, *args) -> dict:
+        out = StringIO()
+        with (
+            patch.object(sys, "argv", ["helper", "--log-directory", str(self.root), *args]),
+            redirect_stdout(out), self.assertRaises(SystemExit) as exit_code,
+        ):
+            runpy.run_path(runtime.__file__, run_name="__main__")
+        self.assertEqual(exit_code.exception.code, 0)
+        return json.loads(out.getvalue())
+
+    def test_controller_commands_record_intent_separately_from_manifests(self) -> None:
+        intent = self.command("queue-intent", "running", "--source", "controller")
+        self.assertIs(intent["queueShouldRun"], True)
+        initial = self.command("prepare", "--mode", "direct")
+        self.assertEqual(self.command("update"), initial)
+        updated = self.command(
+            "update", "--launcher-pid", "123", "--service-pid", "456", "--healthy",
+            "--exit-code", "75", "--stopped", "--stop-reason", "application-restart",
+        )
+        self.assertEqual(updated["runId"], initial["runId"])
+        self.assertEqual((updated["launcherPid"], updated["servicePid"]), (123, 456))
+        self.assertTrue(updated["healthyAt"] and updated["stoppedAt"])
+        self.assertEqual(updated["exitCode"], 75)
+        self.assertEqual(updated["stopReason"], "application-restart")
+        self.assertNotEqual(self.command("prepare")["runId"], updated["runId"])
+        self.assertEqual(runtime.queue_intent(self.root), intent)
+        self.assertFalse(self.command("queue-intent", "stopped")["queueShouldRun"])
+
+    def test_archive_orphaned_streams_handles_corrupt_and_colliding_runs(self) -> None:
+        log = self.root / "service.stdout.log"
+        log.write_text("orphan", encoding="utf-8")
+        manifest = self.root / "service-run.json"
+        manifest.write_text("[1]", encoding="utf-8")
+        archived = runtime.archive_current_run(self.root, reason="early-exit")
+        self.assertEqual((archived / log.name).read_text(encoding="utf-8"), "orphan")
+        record = json.loads((archived / manifest.name).read_text(encoding="utf-8"))
+        self.assertTrue(record["runId"] and record["startedAt"])
+        manifest.write_text(json.dumps(record), encoding="utf-8")
+        second = runtime.archive_current_run(self.root, reason="again")
+        self.assertNotEqual(archived, second)
+        self.assertTrue(second.name.startswith(archived.name + "-"))
+        self.assertIn("abc", runtime._archive_name({"startedAt": "bad", "runId": "abc"}))
+        manifest.write_text("invalid", encoding="utf-8")
+        self.assertEqual(runtime.update_manifest(self.root, servicePid=2)["mode"], "unknown")
+
+    def test_ignores_disappearing_streams_and_refuses_out_of_root_pruning(self) -> None:
+        old = self.root / "archive" / "2024a"
+        old.mkdir(parents=True)
+        (old / "sub").mkdir()
+        stream = old / "stream"
+        stream.write_bytes(b"fixture")
+        with (
+            patch.object(Path, "is_file", return_value=True),
+            patch.object(Path, "stat", side_effect=FileNotFoundError("moved")),
+            patch.object(Path, "rglob", return_value=[stream]),
+        ):
+            self.assertEqual(runtime._directory_size(old), 0)
+        resolve = Path.resolve
+        with patch.object(Path, "resolve", lambda path: self.root if path == old else resolve(path)):
+            with self.assertRaisesRegex(RuntimeError, "outside archive"):
+                runtime.prune_archives(self.root, keep_runs=0)
+        self.assertEqual(stream.read_bytes(), b"fixture")
+
+
+class SupervisorTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.config = service.HostConfiguration(self.root, "Fixture")
+        self.logs = self.config.log_directory
+        self.host = service.WindowsServiceHost(self.config)
+        self.request = self.enterContext(patch.object(service, "_request_json"))
+        self.launch = self.enterContext(patch.object(service.subprocess, "Popen"))
+        self.finish = self.enterContext(patch.object(service.subprocess, "run"))
+        self.exit = self.enterContext(patch.object(service.os, "_exit", side_effect=SystemExit))
+        self.api = self.enterContext(patch.object(service.ctypes, "WinDLL", create=True)).return_value
+        self.enterContext(patch.object(service.ctypes, "get_last_error", return_value=7, create=True))
+        self.status = {"service": {"pid": 4321}, "workerQueueRunning": False}
+        self.process = self.launch.return_value
+        self.process.pid = 1234
+
+    def test_startup_and_shutdown_control_uses_pending_checkpoints(self) -> None:
+        self.api.RegisterServiceCtrlHandlerExW.return_value = 111
+        states = []
+
+        def report(handle, pointer):
+            item = pointer._obj
+            states.append((handle, item.dwCurrentState, item.dwCheckPoint, item.dwControlsAccepted))
+            return True
+
+        self.api.SetServiceStatus.side_effect = report
+        with patch.object(self.host, "_run_supervisor") as run:
+            self.host._service_main(0, None)
+        run.assert_called_once_with()
+        self.host._report_status(service.SERVICE_RUNNING)
+        self.host._control_handler(999, 0, 0, 0)
+        self.assertFalse(self.host.stop_event.is_set())
+        for control, reason in ((service.SERVICE_CONTROL_STOP, "service-stop"),
+                                (service.SERVICE_CONTROL_SHUTDOWN, "system-shutdown")):
+            self.assertEqual(self.host._control_handler(control, 0, 0, 0), service.NO_ERROR)
+            self.assertEqual(self.host.stop_reason, reason)
+            self.assertTrue(self.host.stop_event.is_set())
+        self.assertEqual(states, [
+            (111, service.SERVICE_START_PENDING, 1, 0),
+            (111, service.SERVICE_RUNNING, 0, service.SERVICE_ACCEPT_STOP | service.SERVICE_ACCEPT_SHUTDOWN),
+            (111, service.SERVICE_STOP_PENDING, 1, 0),
+            (111, service.SERVICE_STOP_PENDING, 2, 0),
+        ])
+
+    def test_startup_failures_are_logged_and_crash_is_reported_to_supervision(self) -> None:
+        self.api.RegisterServiceCtrlHandlerExW.return_value = 0
+        self.host._service_main(0, None)
+        self.api.SetServiceStatus.assert_not_called()
+        self.api.RegisterServiceCtrlHandlerExW.return_value = 7
+        self.api.SetServiceStatus.return_value = False
+        with patch.object(self.host, "_run_supervisor", side_effect=RuntimeError("fixture")), self.assertRaises(SystemExit):
+            self.host._service_main(0, None)
+        self.exit.assert_called_once_with(1)
+        log = (self.logs / "service-host.log").read_text(encoding="utf-8")
+        for text in ("RegisterServiceCtrlHandlerExW failed", "SetServiceStatus failed", "Service host failed"):
+            self.assertIn(text, log)
+
+    def test_host_log_rotates_at_limit(self) -> None:
+        self.logs.mkdir(parents=True)
+        (self.logs / "service-host.log").write_bytes(b"x" * (512 * 1024))
+        self.host._host_log("INFO", "started")
+        self.assertEqual((self.logs / "service-host.previous.log").stat().st_size, 512 * 1024)
+        self.assertIn("started", (self.logs / "service-host.log").read_text(encoding="utf-8"))
+
+    def test_health_skips_a_running_queue_and_handles_blocked_resume(self) -> None:
+        self.process.poll.return_value = None
+        self.request.side_effect = [None, dict(self.status, workerQueueRunning=True)]
+        with patch.object(self.host.stop_event, "wait") as wait:
+            self.assertTrue(self.host._wait_for_health(self.process, desired_queue_running=True))
+        wait.assert_called_once_with(0.5)
+        self.assertTrue(all(c.args[0].endswith("/status") for c in self.request.call_args_list))
+        self.assertEqual(runtime.update_manifest(self.logs)["servicePid"], 4321)
+        self.request.side_effect = [self.status, {"dispatcher": {"blocked": True, "message": "fixture hold"}}]
+        self.assertTrue(self.host._wait_for_health(self.process, desired_queue_running=True))
+        self.assertEqual(self.request.call_args.kwargs["method"], "POST")
+        self.assertIn("fixture hold", (self.logs / "service-host.log").read_text(encoding="utf-8"))
+        self.request.side_effect = [self.status, None]
+        self.assertTrue(self.host._wait_for_health(self.process, desired_queue_running=True))
+
+    def test_health_wait_stops_on_child_exit_or_shutdown(self) -> None:
+        self.process.poll.return_value = 3
+        self.assertFalse(self.host._wait_for_health(self.process, desired_queue_running=False))
+        self.host.stop_event.set()
+        self.assertFalse(self.host._wait_for_health(self.process, desired_queue_running=False))
+        self.request.assert_not_called()
+
+    def test_monitor_records_changes_not_polling_or_queue_drain(self) -> None:
+        self.request.side_effect = [
+            None, dict(self.status, workerQueueStopping=True), dict(self.status, workerQueueRunning=True),
+            dict(self.status, workerQueueRunning=True), dict(self.status, proxyBlock={"blocked": True}), self.status,
+        ]
+        for _ in range(2):
+            self.host._remember_runtime_state()
+        self.assertFalse(runtime.queue_intent(self.logs))
+        self.host._remember_runtime_state()
+        saved = runtime.queue_intent(self.logs)
+        self.assertTrue(saved["queueShouldRun"])
+        for _ in range(2):
+            self.host._remember_runtime_state()
+            self.assertEqual(runtime.queue_intent(self.logs), saved)
+        self.host._remember_runtime_state()
+        self.assertFalse(runtime.queue_intent(self.logs)["queueShouldRun"])
+
+    def test_shutdown_retains_queue_intent_but_explicit_stop_clears_it(self) -> None:
+        self.process.poll.return_value = 0
+        self.request.side_effect = [dict(self.status, workerQueueRunning=True), {}, self.status]
+        self.host._stop_child(self.process, preserve_queue_intent=True)
+        self.assertTrue(runtime.queue_intent(self.logs)["queueShouldRun"])
+        self.assertTrue(self.request.call_args.args[0].endswith("/queue/stop"))
+        self.host._stop_child(self.process, preserve_queue_intent=False)
+        self.assertFalse(runtime.queue_intent(self.logs)["queueShouldRun"])
+        self.finish.assert_not_called()
+
+    def test_unhealthy_stop_uses_only_its_own_child_and_records_timeout(self) -> None:
+        self.request.return_value = None
+        self.process.poll.return_value = None
+        self.process.wait.side_effect = subprocess.TimeoutExpired("fixture", 10)
+        self.host._stop_child(self.process, preserve_queue_intent=True)
+        self.assertIn(str(self.process.pid), self.finish.call_args.args[0])
+        self.assertIn("did not exit", (self.logs / "service-host.log").read_text(encoding="utf-8"))
+
+    def install_fixture(self) -> None:
+        self.config.venv_python.parent.mkdir(parents=True, exist_ok=True)
+        self.config.venv_python.touch()
+        self.config.manager_script.touch()
+
+    def test_launch_refuses_missing_runtime_and_manager(self) -> None:
+        with self.assertRaisesRegex(FileNotFoundError, "venv Python"):
+            self.host._run_child_once()
+        self.config.venv_python.parent.mkdir(parents=True)
+        self.config.venv_python.touch()
+        with self.assertRaisesRegex(FileNotFoundError, "manager"):
+            self.host._run_child_once()
+        self.launch.assert_not_called()
+
+    def test_child_restart_records_the_right_launcher_and_exit_reason(self) -> None:
+        self.install_fixture()
+        self.request.return_value = self.status
+        self.process.poll.side_effect = [None, None, 75, 75]
+        with patch.object(self.host.stop_event, "wait", return_value=False):
+            code, _ = self.host._run_child_once()
+        self.assertEqual(code, 75)
+        self.assertEqual(self.launch.call_args.args[0], self.config.child_command)
+        self.assertEqual(self.launch.call_args.kwargs["cwd"], str(self.root))
+        self.assertEqual(self.launch.call_args.kwargs["env"][service.SERVICE_ENVIRONMENT_KEY], "1")
+        self.assertEqual(self.request.call_count, 2)
+        manifest = runtime.update_manifest(self.logs)
+        self.assertEqual(manifest["stopReason"], "application-restart")
+        self.assertEqual((manifest["launcherPid"], manifest["servicePid"]), (1234, 4321))
+        self.finish.assert_not_called()
+
+    def test_unhealthy_child_is_replaced_and_early_stop_preserves_shutdown_intent(self) -> None:
+        self.install_fixture()
+        self.process.poll.side_effect = [None, 3, 3]
+        with (
+            patch.object(self.host, "_wait_for_health", return_value=False),
+            patch.object(self.host, "_stop_child") as stop,
+        ):
+            self.assertEqual(self.host._run_child_once()[0], 3)
+            stop.assert_called_once_with(self.process, preserve_queue_intent=True)
+            self.assertEqual(runtime.update_manifest(self.logs)["stopReason"], "unexpected-child-exit")
+            self.host.stop_reason = "service-stop"
+            self.host.stop_event.set()
+            self.process.poll.side_effect = None
+            self.process.poll.return_value = None
+            self.process.wait.return_value = 0
+            self.assertEqual(self.host._run_child_once()[0], 0)
+            stop.assert_called_with(self.process, preserve_queue_intent=False)
+            self.process.wait.assert_called_once_with(timeout=5)
+
+    def test_supervisor_backoff_resets_on_request_and_stable_runs(self) -> None:
+        with (
+            patch.object(self.host, "_run_child_once", side_effect=[
+                (1, 1), (1, 1), (75, 1), (1, 1), (1, 400),
+            ]),
+            patch.object(self.host.stop_event, "wait", side_effect=[False, False, False, True]) as wait,
+        ):
+            self.host._run_supervisor()
+        self.assertEqual(wait.call_args_list, [call(5), call(10), call(5), call(5)])
+
+        def shutdown():
+            self.host.stop_event.set()
+            return 0, 30
+
+        with patch.object(self.host, "_run_child_once", side_effect=shutdown), patch.object(self.host.stop_event, "wait") as wait:
+            self.host._run_supervisor()
+            self.host._run_supervisor()  # A stop was already requested before entry.
+        wait.assert_not_called()
+
+    def test_dispatcher_requires_windows_and_service_control_manager(self) -> None:
+        with patch.object(service.os, "name", "posix"), self.assertRaisesRegex(RuntimeError, "Windows"):
+            self.host.run_dispatcher()
+        with patch.object(service.os, "name", "nt"):
+            self.api.StartServiceCtrlDispatcherW.return_value = False
+            with (
+                patch.object(service.ctypes, "get_last_error", return_value=1063),
+                self.assertRaisesRegex(RuntimeError, "Service Control Manager"),
+            ):
+                self.host.run_dispatcher()
+            with (
+                patch.object(service.ctypes, "WinError", return_value=OSError("fixture"), create=True),
+                self.assertRaisesRegex(OSError, "fixture"),
+            ):
+                self.host.run_dispatcher()
+            self.api.StartServiceCtrlDispatcherW.return_value = True
+            self.host.run_dispatcher()
+
+    def test_cli_uses_selected_checkout_without_starting_a_real_service(self) -> None:
+        with patch.object(service.WindowsServiceHost, "run_dispatcher", autospec=True) as run:
+            self.assertEqual(service.main(["--repo-root", str(self.root), "--service-name", "Fixture"]), 0)
+        self.assertEqual(run.call_args.args[0].config, self.config)
+
+    def test_direct_script_import_path_and_entry_point(self) -> None:
+        with (
+            patch.object(sys, "argv", ["host", "--repo-root", str(self.root)]),
+            patch.dict(sys.modules, {"service_runtime": runtime}),
+        ):
+            if sys.platform == "win32":
+                with self.assertRaises(SystemExit) as exit_code:
+                    runpy.run_path(service.__file__, run_name="__main__")
+                self.assertEqual(exit_code.exception.code, 0)
+                self.api.StartServiceCtrlDispatcherW.assert_called_once()
+            else:
+                with self.assertRaisesRegex(RuntimeError, "Windows"):
+                    runpy.run_path(service.__file__, run_name="__main__")
+
+
+class HostTransportTests(unittest.TestCase):
+    def test_status_transport_handles_empty_invalid_and_valid_responses(self) -> None:
+        with patch.object(service.urllib.request, "urlopen", side_effect=[
+            TimeoutError("timeout"), BytesIO(b"[]"), BytesIO(b"invalid"), BytesIO(b'{"ok":true}'),
+        ]) as send:
+            url = "http://127.0.0.1:18766/api/admin/runtime/status"
+            for _ in range(3):
+                self.assertIsNone(service._request_json(url))
+            self.assertEqual(service._request_json(url, method="POST", timeout=1), {"ok": True})
+        self.assertEqual(send.call_args.args[0].method, "POST")
+        self.assertEqual(send.call_args.kwargs["timeout"], 1)
+
+    def test_bad_config_falls_back_to_localhost(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            for text in ("not json", "[]", '{"host":null,"port":""}'):
+                (root / "yt_library.config.json").write_text(text, encoding="utf-8")
+                self.assertEqual(service.service_base_url(root), "http://127.0.0.1:8765")

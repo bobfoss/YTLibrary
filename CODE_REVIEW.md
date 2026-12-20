@@ -399,14 +399,13 @@ uses the same offline handler. No new coverage exclusions.
 | Branches | 4,234/6,290 (67.31%) | 4,374/6,290 (69.54%) | 4,661/6,306 (73.91%) | ≥95% separately; critical transitions exercised |
 | Browser behavior | Node wrapper | 184/184 Node tests | 183 Node + 33 DOM | Run both suites and live QA; retained URL tested through navigation instead of a source match |
 
-The aggregate goal is **not** achieved. With a fixed denominator, another
-2,148 statements and 1,330 branches would be needed for 95%. No single
+The aggregate goal was **not** achieved at R12. No single
 percentage authorizes a move. SQL executed inside a covered line still needs
 a semantic matrix: R1 was reproducible even with full line and branch coverage
 of `reconcile_missing_library_playlists`.
 
 [Run the gate](tests/README.md#coverage-contract) on both sides of a move.
-It protects 107 fully covered files or symbols and rejects missing modules.
+It protects fully covered files or symbols and rejects missing modules.
 The CLI and shim, config, paths, history identity, annotations, request pacing, account
 identity, worker-run recorder, queue planning, scheduler and selected server
 and canonical write paths are protected. This includes playlist pruning,
@@ -416,7 +415,7 @@ the four observation modules, their main write adapters, the request parser,
 the GET and mutation routers, shell rendering, the search pipeline, package
 bootstrap, the file-serving boundary and playlist date acquisition and matching.
 
-| Current area | Statement / branch | Add before moving |
+| Area at R12 | Statement / branch at R12 | Add before moving |
 |---|---:|---|
 | `WorkerQueueDispatcher` | 100.00 / 100.00 | Keep R5 interleaving, cancellation and shutdown tests with the owner |
 | `cli.py` | 100.00 / 100.00 | Retain R6 identity and R11 pre-import and service launch checks |
@@ -426,6 +425,12 @@ bootstrap, the file-serving boundary and playlist date acquisition and matching.
 | `plugins.py` | 83.40 / 69.31 | Lifecycle, version negotiation, bounded calls, invalid contributions, teardown |
 | `plugin_transport.py` / `plugin_installation.py` | 63.04 / 43.48 and 68.18 / 53.12 | Fake HTTP/session expiry, preparation and post-apply verification |
 | `scripts/service_runtime.py` | 65.56 / 47.83 | Simulate restarts, hold preservation and interrupted run state; controller QA separately |
+
+The pre-binding [service lifecycle suite](tests/test_service_lifecycle.py)
+brings both Python service scripts to 100% statements and branches, including
+the distinction between shutdown and explicit stop. The PowerShell controller
+and real SCM are outside that measurement. Repository checkpoint: 1,039 tests,
+87.07% statements and 79.63% branches; see the gate for enforced floors.
 
 The [Takeout reader](yt_library/sources/takeout.py) and [link helpers](yt_library/links.py)
 are independent of persistence. Queries use the history and playlist owners

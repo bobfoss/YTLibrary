@@ -138,6 +138,12 @@ overrides, and [offline installation](test_plugin_installation.py) for
 interruption and rollback. Simulate package operations only in temporary
 roots; do not call pip or a live controller from the suite.
 
+[Service lifecycle](test_service_lifecycle.py) exercises supervisor launch,
+health, drain, shutdown, backoff, log rotation and controller metadata in
+temporary roots. Fake the child process, clock, HTTP and Windows service
+manager at the boundary. These tests do not install a service or replace an
+isolated rehearsal with the PowerShell controller.
+
 [Playlist date tests (R12)](test_playlist_date_collection.py) check both lookup
 keys, conflicts, replay without writes, rollback and source-specific timers.
 Pair with [offline Music responses](test_playlist_date_web.py) and the
@@ -185,7 +191,7 @@ move. Paths are repository-relative with forward slashes.
 - **Goal:** at least 95% of executable statements **and** branches across
   production Python, aiming for 100% of reachable behavior. No broad
   architectural rewrite before the safety net is ready.
-- **Current floor:** 85.6% statements and 78.0% branches independently.
+- **Current floor:** 86.9% statements and 79.4% branches independently.
   Raise these as durable gains land. Do not lower them or drop untested files
   for a green result. [The checker](check_coverage.py) inventories root Python,
   the application and Python scripts recursively, including unimported files.
