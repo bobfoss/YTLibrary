@@ -2404,6 +2404,13 @@ due-work plan and does not start the dispatcher automatically. Plugins receive `
 `library_update` hooks; Rebuild preserves plugin rows because the host contract
 does not define a generic rebuild hook.
 
+Queue plans that select candidates and report before/after counts reserve the
+database writer before those reads. Join the caller's transaction when one
+already exists. Commit the jobs and queue events before starting dispatch.
+Starting metadata reuses pending work of the requested kind, including manual
+jobs. Force changes candidate selection only when that scope is empty; it is
+never an instruction to delete a pending job.
+
 Workers should be visible and interruptible from `/admin`. Queue counts, previews, timing estimates, stop buttons, and incrementally polled logs are part of the design, not just debugging conveniences. A server restart interrupts active in-process workers, so unfinished metadata, playlist, history, and placeholder recovery runs are marked interrupted during startup.
 
 Automatic broadcast metadata rechecks follow `broadcast_polling` in the runtime

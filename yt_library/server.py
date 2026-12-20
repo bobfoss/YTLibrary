@@ -97,6 +97,7 @@ from .core import (
     enqueue_feature_backfill,
     enqueue_history_task,
     enqueue_initialization_tasks,
+    enqueue_metadata_if_empty,
     enqueue_update_tasks,
     enqueue_worker_queue_target,
     external_service_block,
@@ -104,11 +105,9 @@ from .core import (
     log_live_history_event,
     log_playlist_scan_event,
     log_worker_queue_event,
-    metadata_queue_count,
     migrate_database,
     rebuild_history_reconciliation,
     rebuild_library_queue,
-    rebuild_metadata_queue,
     rebuild_playlist_reconciliation,
     reconcile_worker_runs,
     refresh_exact_history_dates,
@@ -1018,21 +1017,11 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             )
             return
 
-        def enqueue(conn: sqlite3.Connection) -> dict[str, Any]:
-            if metadata_queue_count(conn, metadata_kind=metadata_kind) == 0:
-                return rebuild_metadata_queue(
-                    conn,
-                    force=force,
-                    stale_days=stale_days,
-                    metadata_kind=metadata_kind,
-                )
-            return {
-                "cleared": 0,
-                "inserted": 0,
-                "queued": metadata_queue_count(conn, metadata_kind=metadata_kind),
-            }
-
-        queue_stats, dispatcher = self._enqueue_and_start(enqueue)
+        queue_stats, dispatcher = self._enqueue_and_start(
+            lambda conn: enqueue_metadata_if_empty(
+                conn, force=force, stale_days=stale_days, metadata_kind=metadata_kind,
+            )
+        )
         self.send_json({"queue": queue_stats, "dispatcher": dispatcher})
 
     def _handle_feature_backfill_start(self, params: dict[str, list[str]]) -> None:

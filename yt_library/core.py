@@ -8301,35 +8301,22 @@ def clear_external_service_block(conn: sqlite3.Connection, service: str) -> bool
     return cursor.rowcount > 0
 
 
-def clear_worker_queue_type(conn: sqlite3.Connection, worker_type: str) -> int:
-    worker_type = (worker_type or "").strip()
-    count = worker_queue_type_count(conn, worker_type)
-    conn.execute("DELETE FROM worker_queue WHERE worker_type = ?", (worker_type,))
-    return count
+def _begin_queue_plan(conn: sqlite3.Connection) -> None:
+    """Reserve the writer before selection and counts; the caller owns commit or rollback."""
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
 
 
 def clear_automatic_worker_queue_type(conn: sqlite3.Connection, worker_type: str) -> int:
     worker_type = (worker_type or "").strip()
-    row = conn.execute(
-        """
-        SELECT COUNT(*) AS count
-        FROM worker_queue
-        WHERE worker_type = ? AND COALESCE(manual, 0) = 0
-        """,
-        (worker_type,),
-    ).fetchone()
-    count = int(row["count"] or 0)
-    conn.execute(
+    return conn.execute(
         "DELETE FROM worker_queue WHERE worker_type = ? AND COALESCE(manual, 0) = 0",
         (worker_type,),
-    )
-    return count
+    ).rowcount
 
 
 def clear_worker_queue(conn: sqlite3.Connection) -> int:
-    count = worker_queue_count(conn)
-    conn.execute("DELETE FROM worker_queue")
-    return count
+    return conn.execute("DELETE FROM worker_queue").rowcount
 
 
 def remove_worker_queue_entry(conn: sqlite3.Connection, queue_id: int) -> bool:
@@ -8568,10 +8555,6 @@ def playlist_scan_queue_count(conn: sqlite3.Connection) -> int:
     return worker_queue_type_count(conn, "playlist")
 
 
-def clear_playlist_scan_queue(conn: sqlite3.Connection) -> int:
-    return clear_worker_queue_type(conn, "playlist")
-
-
 def enqueue_all_playlist_scan_items(
     conn: sqlite3.Connection,
     *,
@@ -8579,6 +8562,7 @@ def enqueue_all_playlist_scan_items(
     discover_current: bool = False,
     manual: bool = False,
 ) -> dict[str, int]:
+    _begin_queue_plan(conn)
     rows = playlist_scan_candidate_rows(conn, force=force)
     queued_before = playlist_scan_queue_count(conn)
     if discover_current:
@@ -8612,6 +8596,7 @@ def enqueue_all_playlist_scan_items(
 def enqueue_all_playlist_metadata_scan_items(
     conn: sqlite3.Connection,
 ) -> dict[str, int | str]:
+    _begin_queue_plan(conn)
     rows = conn.execute(
         """
         SELECT playlist_id, title
@@ -8640,21 +8625,6 @@ def enqueue_all_playlist_metadata_scan_items(
         "inserted": max(0, queued_after - queued_before),
         "queued": queued_after,
     }
-
-
-def rebuild_playlist_scan_queue(
-    conn: sqlite3.Connection,
-    *,
-    force: bool = False,
-    discover_current: bool = False,
-) -> dict[str, int]:
-    cleared = clear_playlist_scan_queue(conn)
-    stats = enqueue_all_playlist_scan_items(
-        conn,
-        force=force,
-        discover_current=discover_current,
-    )
-    return {**stats, "cleared": cleared}
 
 
 FEATURE_BACKFILL_KINDS = {
@@ -8843,6 +8813,7 @@ def enqueue_feature_backfill(
     limit: int = 0,
 ) -> dict[str, int | str]:
     kind = (kind or "").strip().lower()
+    _begin_queue_plan(conn)
     rows = feature_backfill_candidate_rows(conn, kind, limit=limit)
     before = worker_queue_count(conn)
     if kind == "playlist_metadata":
@@ -9107,22 +9078,6 @@ def metadata_queue_count(
     return int(row[0] or 0)
 
 
-def clear_metadata_queue(conn: sqlite3.Connection, metadata_kind: str = "all") -> int:
-    metadata_kind = (metadata_kind or "all").strip().lower()
-    if metadata_kind == "all":
-        return clear_worker_queue_type(conn, "metadata")
-    count = metadata_queue_count(conn, metadata_kind=metadata_kind)
-    operator = "=" if metadata_kind == "channel" else "<>"
-    conn.execute(
-        f"""
-        DELETE FROM worker_queue
-        WHERE worker_type = 'metadata'
-          AND task_type {operator} 'channel'
-        """
-    )
-    return count
-
-
 def enqueue_metadata_item(
     conn: sqlite3.Connection,
     *,
@@ -9230,21 +9185,23 @@ def enqueue_new_history_metadata_targets(
     return video_ids
 
 
-def rebuild_metadata_queue(
+def enqueue_metadata_if_empty(
     conn: sqlite3.Connection,
     *,
     force: bool = False,
     stale_days: int = 30,
     metadata_kind: str = "all",
 ) -> dict[str, int]:
+    _begin_queue_plan(conn)
+    queued = metadata_queue_count(conn, metadata_kind)
+    if queued:
+        return {"cleared": 0, "inserted": 0, "queued": queued}
     rows = metadata_queue_candidate_rows(
         conn,
         force=force,
         stale_days=stale_days,
         metadata_kind=metadata_kind,
     )
-    cleared = clear_metadata_queue(conn, metadata_kind=metadata_kind)
-    inserted = 0
     for index, row in enumerate(rows, start=1):
         source = row["metadata_source"] or "history"
         priority = int(row["priority"] or 0) * 1_000_000 + index
@@ -9259,8 +9216,7 @@ def rebuild_metadata_queue(
             priority=priority,
             manual=False,
         )
-        inserted += 1
-    return {"cleared": cleared, "inserted": inserted}
+    return {"cleared": 0, "inserted": len(rows)}
 
 
 def library_has_data(conn: sqlite3.Connection) -> bool:
@@ -9355,6 +9311,7 @@ def enqueue_library_queue_plan(
     if plan.metadata_selection not in {"due", "never"}:
         raise ValueError(f"Unsupported metadata queue selection: {plan.metadata_selection}")
 
+    _begin_queue_plan(conn)
     playlist_rows = playlist_scan_candidate_rows(
         conn,
         force=plan.playlist_selection == "all",
@@ -9524,6 +9481,7 @@ def enqueue_update_tasks(conn: sqlite3.Connection, config_data: dict[str, Any] |
 
 
 def enqueue_initialization_tasks(conn: sqlite3.Connection, config_data: dict[str, Any] | None = None) -> dict[str, int | bool]:
+    _begin_queue_plan(conn)
     had_data = library_has_data(conn)
     stats = enqueue_library_queue_plan(conn, INITIALIZATION_QUEUE_PLAN, config_data)
     return {
@@ -9554,6 +9512,7 @@ def enqueue_playlist_metadata_targets(
     playlist_id = (playlist_id or "").strip()
     if not playlist_id:
         raise ValueError("Enter a YouTube playlist URL or playlist ID.")
+    _begin_queue_plan(conn)
     metadata_condition = ""
     if never_fetched_only:
         metadata_condition = "AND pi.membership_state = 'current' AND v.fetched_at IS NULL"

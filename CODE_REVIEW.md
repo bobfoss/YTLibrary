@@ -310,6 +310,7 @@ checks when evaluating that boundary; see [remaining work](TODO.md).
 | P10 | Independent unit fixtures do not exercise every combined transition. | [Concurrent runtimes](tests/test_concurrent_libraries.py) cover simultaneous edits and plugin work, interrupted restart and retry, settings, media, hold and outcome persistence. Real listener replacement is a separate browser and controller check. |
 | P11 | A rejected manual plan could commit a generator's earlier inserts and reprioritize unrelated pending work. | [Planning entry points](tests/test_plugin_plans.py) check rollback before error handling, commit before dispatch, hook isolation and automatic follow-ups. |
 | P12 | A failed Takeout archive or reconciliation left an Admin run marked running. | [Source and request tests](tests/test_takeout_requests.py) distinguish input and processing failures, verify rollback and retry, and retain CLI exit behavior. |
+| P13 | Starting metadata could clear manual work queued after the empty check. Other batch plans could count a concurrent insert as their own. | [Two-connection tests](tests/test_admin_queue.py) verify read-before-write planning, scoped reuse, rollback and commit before dispatch. No metadata rebuild or clear is needed. |
 
 ## Workflow inventory
 

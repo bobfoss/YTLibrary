@@ -9,8 +9,8 @@ import tempfile
 
 
 # Ratchet independently as characterization grows. These are floors, not targets.
-STATEMENT_FLOOR = 87.2
-BRANCH_FLOOR = 80.0
+STATEMENT_FLOOR = 87.4
+BRANCH_FLOOR = 80.2
 PROTECTED = {
     "yt_library/playlist_dates.py",
     "yt_library/links.py",
@@ -27,6 +27,15 @@ PROTECTED = {
     "yt_library/server.py::LibraryHandler._start_worker_queue",
     "yt_library/server.py::LibraryRuntime", "yt_library/server.py::_start_library_queue",
     "yt_library/server.py::enqueue_recent_broadcast_retries",
+    "yt_library/core.py::_begin_queue_plan", "yt_library/core.py::metadata_queue_count",
+    "yt_library/core.py::enqueue_metadata_item", "yt_library/core.py::enqueue_metadata_if_empty",
+    "yt_library/core.py::enqueue_all_playlist_scan_items", "yt_library/core.py::enqueue_all_playlist_metadata_scan_items",
+    "yt_library/core.py::enqueue_feature_backfill", "yt_library/core.py::feature_backfill_candidate_rows",
+    "yt_library/core.py::clear_worker_queue", "yt_library/core.py::clear_automatic_worker_queue_type",
+    "yt_library/core.py::enqueue_initialization_tasks", "yt_library/core.py::enqueue_update_tasks",
+    "yt_library/core.py::rebuild_library_queue", "yt_library/core.py::remove_worker_queue_entry",
+    "yt_library/server.py::LibraryHandler._handle_metadata_start", "yt_library/server.py::LibraryHandler._handle_feature_backfill_start",
+    "yt_library/server.py::LibraryHandler._handle_playlist_scan_start",
     "yt_library/server.py::archivarix_auto_retry_due", "yt_library/server.py::_parse_utc_timestamp",
     "yt_library/plugin_storage.py", "yt_library/plugin_installation.py::Installer.configure",
     "yt_library/plugin_installation.py::Installer.view", "yt_library/plugins.py::PluginContext.resolve_path",
