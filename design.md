@@ -418,8 +418,13 @@ and the separate `window.YTLibraryBrowserPlugins.features` in `index.js`.
 Activated plugins receive the immutable Python set as `context.host_features`.
 Do not infer capabilities from the application version or a plugin name.
 
-This section is the handoff for designing and implementing another plugin. The
-authoritative implementation is `yt_library/plugins.py`; HTTP integration lives
+This section is the handoff for designing and implementing another plugin.
+`yt_library/plugins.py` owns the host contract and provider lifecycle.
+`yt_library/plugin_transport.py` owns the video, browse and My Activity
+sessions. It reports access failures only to the current worker context;
+it does not import the plugin manager or select a library. Use the host
+context factories, not a direct import of a transport implementation.
+HTTP integration lives
 in `yt_library/server.py`, queue dispatch lives in `yt_library/workers/dispatcher.py`, and
 the browser host lives in `yt_library/templates/index.js`. YT Subtitles is the
 reference implementation in the sibling `YT Subtitles` repository, especially

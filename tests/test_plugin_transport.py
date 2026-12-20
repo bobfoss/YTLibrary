@@ -5,6 +5,8 @@ from email.message import Message
 from io import BytesIO
 import json
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -55,6 +57,19 @@ def browse_page() -> str:
     }
     return "ytcfg.set({malformed});ytcfg.set(" + json.dumps(config) + ");"
 
+class SessionImportTests(unittest.TestCase):
+    def test_transport_import_does_not_bootstrap_plugin_host_and_legacy_class_is_identical(self) -> None:
+        script = """
+import sys
+from yt_library import plugin_transport
+assert 'yt_library.plugins' not in sys.modules
+assert 'yt_library.server' not in sys.modules
+from yt_library.plugins import PluginYoutubeSession
+assert PluginYoutubeSession is plugin_transport.PluginYoutubeSession
+"""
+        subprocess.run([sys.executable, "-B", "-c", script], timeout=15, check=True)
+
+
 class TransportTests(unittest.TestCase):
     def setUp(self) -> None:
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -67,7 +82,7 @@ class TransportTests(unittest.TestCase):
         self.pace = self.enterContext(patch("yt_library.request_pacing.pace_outbound_request"))
 
     def watch(self, *, video_id=VIDEO, comment_id=""):
-        return plugins._open_plugin_youtube_session(self.youtube, "", video_id, comment_id)
+        return plugin_transport.open_youtube_session(self.youtube, "", video_id, comment_id)
 
     def browse(self, origin=YT):
         return plugin_transport.PluginYoutubeBrowseSession(self.youtube, "", origin)
@@ -118,9 +133,9 @@ class TransportTests(unittest.TestCase):
             self.watch()
         with self.assertRaisesRegex(RuntimeError, "missing required"):
             self.watch()
-        with patch.object(plugins, "PLUGIN_YOUTUBE_PAGE_BYTES", 10), self.assertRaisesRegex(RuntimeError, "watch page"):
+        with patch.object(plugin_transport, "PLUGIN_YOUTUBE_PAGE_BYTES", 10), self.assertRaisesRegex(RuntimeError, "watch page"):
             self.watch()
-        with patch.object(plugins, "PLUGIN_YOUTUBE_RESPONSE_BYTES", 10), self.assertRaisesRegex(RuntimeError, "initial data"):
+        with patch.object(plugin_transport, "PLUGIN_YOUTUBE_RESPONSE_BYTES", 10), self.assertRaisesRegex(RuntimeError, "initial data"):
             self.watch()
         self.youtube = self.youtube.with_name("missing")
         with self.assertRaisesRegex(RuntimeError, "unavailable"):
@@ -137,7 +152,7 @@ class TransportTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "64 KiB"):
             session.request_json("next", {"opaque": "é" * 33000})
         self.assertEqual(self.pace.call_count, 1)
-        with patch.object(plugins, "PLUGIN_YOUTUBE_RESPONSE_BYTES", 10), self.assertRaisesRegex(RuntimeError, "response"):
+        with patch.object(plugin_transport, "PLUGIN_YOUTUBE_RESPONSE_BYTES", 10), self.assertRaisesRegex(RuntimeError, "response"):
             session.request_json("next", {})
         self.assertEqual(self.pace.call_count, 2)
 

@@ -3,15 +3,20 @@
 from __future__ import annotations
 
 import copy
+from contextlib import contextmanager
+from contextvars import ContextVar
+import http.cookiejar
 import json
 import re
 import threading
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Iterator, Mapping
+from typing import Any, Iterator, Mapping, NoReturn, Protocol
 
+from .core import YouTubeAuthenticationError, check_youtube_challenge_page
 from .my_activity import MyActivityError, _my_activity_opener, _request_headers, _save_refreshed_cookies
+from .network import socks5_proxy_handlers
 from .request_pacing import open_with_request_pacing
 
 
@@ -23,12 +28,177 @@ class PluginAuthenticationError(RuntimeError):
 
 def require_youtube_session(response: object) -> None:
     """Only an explicit sign-out is evidence of rejected YouTube credentials."""
-    from .core import YouTubeAuthenticationError, walk
+    from .core import walk
 
     if not isinstance(response, dict):
         raise RuntimeError("YouTube request failed; saved data has been retained")
     if any(node.get("loggedOut") is True for node in walk(response)):
         raise YouTubeAuthenticationError("YouTube session is signed out; refresh the cookie export")
+
+
+PLUGIN_YOUTUBE_PAGE_BYTES = 16 * 1024 * 1024
+PLUGIN_YOUTUBE_REQUEST_BYTES = 64 * 1024
+PLUGIN_YOUTUBE_RESPONSE_BYTES = 16 * 1024 * 1024
+YOUTUBE_VIDEO_ID = re.compile(r"^[A-Za-z0-9_-]{11}$")
+
+
+class _SessionWorker(Protocol):
+    def _interrupt_access_failure(self, failure: YouTubeAuthenticationError) -> NoReturn: ...
+
+
+current_youtube_worker = ContextVar[_SessionWorker | None]("youtube_worker", default=None)
+
+
+@contextmanager
+def worker_youtube_session() -> Iterator[None]:
+    try:
+        yield
+    except YouTubeAuthenticationError as exc:
+        runtime = current_youtube_worker.get()
+        if runtime is not None:
+            runtime._interrupt_access_failure(exc)
+        raise
+
+
+class PluginYoutubeSession:
+    """Authenticated, video-bound YouTube transport without exposed cookies."""
+
+    def __init__(
+        self,
+        *,
+        video_id: str,
+        initial_data: dict[str, Any],
+        opener: urllib.request.OpenerDirector,
+        cookie_jar: http.cookiejar.CookieJar,
+        api_key: str,
+        client_version: str,
+        client_context: dict[str, Any],
+        referer: str,
+    ) -> None:
+        self.video_id = video_id
+        self._initial_data = copy.deepcopy(initial_data)
+        self._opener = opener
+        self._cookie_jar = cookie_jar
+        self._api_key = api_key
+        self._client_version = client_version
+        self._client_context = copy.deepcopy(client_context)
+        self._referer = referer
+        self._request_lock = threading.Lock()
+
+    @property
+    def initial_data(self) -> dict[str, Any]:
+        return copy.deepcopy(self._initial_data)
+
+    def request_json(
+        self,
+        api_path: str,
+        payload: Mapping[str, Any],
+        *,
+        click_tracking_params: str = "",
+    ) -> dict[str, Any]:
+        """Submit one bounded request with host-owned authentication and no retries."""
+
+        if api_path not in {"get_panel", "next"}:
+            raise ValueError(f"Unsupported plugin YouTube API path: {api_path}")
+        if not isinstance(payload, Mapping):
+            raise TypeError("Plugin YouTube request payload must be an object")
+        if "context" in payload:
+            raise ValueError("Plugin YouTube request context is host-owned")
+        tracking = str(click_tracking_params or "")
+        if len(tracking.encode("utf-8")) > 16 * 1024:
+            raise ValueError("Plugin YouTube click tracking exceeds 16 KiB")
+        context = copy.deepcopy(self._client_context)
+        if tracking:
+            context["clickTracking"] = {"clickTrackingParams": tracking}
+        request_payload = {"context": context, **dict(payload)}
+        encoded = json.dumps(request_payload, ensure_ascii=False).encode("utf-8")
+        if len(encoded) > PLUGIN_YOUTUBE_REQUEST_BYTES:
+            raise ValueError("Plugin YouTube request exceeds 64 KiB")
+
+        from .core import request_youtubei_json
+
+        with worker_youtube_session(), self._request_lock:
+            response = request_youtubei_json(
+                self._opener,
+                self._cookie_jar,
+                self._api_key,
+                request_payload,
+                self._referer,
+                self._client_version,
+                api_path=api_path,
+            )
+            require_youtube_session(response)
+        response_size = len(
+            json.dumps(response, ensure_ascii=False).encode("utf-8")
+        )
+        if response_size > PLUGIN_YOUTUBE_RESPONSE_BYTES:
+            raise RuntimeError("Plugin YouTube response exceeds 16 MiB")
+        return response
+
+
+def open_youtube_session(
+    cookie_file: Path,
+    proxy_url: str,
+    video_id: str,
+    comment_id: str = "",
+) -> PluginYoutubeSession:
+    normalized_video_id = str(video_id or "").strip()
+    if not YOUTUBE_VIDEO_ID.fullmatch(normalized_video_id):
+        raise ValueError(
+            f"Expected an 11-character YouTube video ID: {normalized_video_id}"
+        )
+    if not cookie_file.exists():
+        raise RuntimeError("Configured YouTube cookie file is unavailable")
+
+    from .core import (
+        extract_json_assignment,
+        extract_ytcfg,
+        load_cookie_jar,
+        request_bytes,
+        youtube_authentication_error,
+        youtube_page_is_authenticated,
+        youtube_web_context,
+    )
+
+    jar = load_cookie_jar(cookie_file)
+    opener = urllib.request.build_opener(
+        urllib.request.HTTPCookieProcessor(jar),
+        *socks5_proxy_handlers(proxy_url),
+    )
+    referer = "https://www.youtube.com/watch?v=" + normalized_video_id
+    if comment_id:
+        if not re.fullmatch(r"[A-Za-z0-9_.-]{1,250}", comment_id):
+            raise ValueError("Invalid highlighted item ID")
+        referer += "&lc=" + urllib.parse.quote(comment_id)
+    page_body, _content_type = request_bytes(opener, referer, timeout=30)
+    if len(page_body) > PLUGIN_YOUTUBE_PAGE_BYTES:
+        raise RuntimeError("YouTube watch page exceeds 16 MiB")
+    page = page_body.decode("utf-8", "replace")
+    check_youtube_challenge_page(page)
+    if not youtube_page_is_authenticated(page):
+        raise youtube_authentication_error(page, "plugin video session")
+    config = extract_ytcfg(page)
+    api_key = str(config.get("INNERTUBE_API_KEY") or "")
+    client_version = str(config.get("INNERTUBE_CLIENT_VERSION") or "")
+    initial_data = extract_json_assignment(page, "ytInitialData")
+    if not api_key or not client_version or not initial_data:
+        raise RuntimeError("YouTube watch page is missing required session data")
+    initial_data_size = len(
+        json.dumps(initial_data, ensure_ascii=False).encode("utf-8")
+    )
+    if initial_data_size > PLUGIN_YOUTUBE_RESPONSE_BYTES:
+        raise RuntimeError("YouTube initial data exceeds 16 MiB")
+    return PluginYoutubeSession(
+        video_id=normalized_video_id,
+        initial_data=initial_data,
+        opener=opener,
+        cookie_jar=jar,
+        api_key=api_key,
+        client_version=client_version,
+        client_context=youtube_web_context(config),
+        referer=referer,
+    )
+
 
 
 class _SameOriginRedirect(urllib.request.HTTPRedirectHandler):
@@ -50,8 +220,7 @@ class PluginYoutubeBrowseSession:
     def __init__(self, cookie_file: Path, proxy_url: str, origin: str) -> None:
         if origin not in self.ORIGINS:
             raise ValueError("Unsupported YouTube browse origin")
-        from .core import YouTubeAuthenticationError, check_youtube_challenge_page, load_cookie_jar, youtube_page_is_authenticated
-        from .network import socks5_proxy_handlers
+        from .core import load_cookie_jar, youtube_page_is_authenticated
 
         self._origin = origin
         self._lock = threading.Lock()
@@ -89,7 +258,6 @@ class PluginYoutubeBrowseSession:
 
     def browse(self, *, browse_id: str = "", continuation: str = "") -> dict:
         from .core import check_youtube_challenge_response, sapisid_auth_header
-        from .plugins import _worker_youtube_session
 
         if bool(browse_id) == bool(continuation):
             raise ValueError("Supply either a browse ID or a continuation")
@@ -111,7 +279,7 @@ class PluginYoutubeBrowseSession:
                 headers["X-Goog-PageId"] = self._config["DELEGATED_SESSION_ID"]
             url = self._origin + "/youtubei/v1/browse?key=" + urllib.parse.quote(self._config.get("INNERTUBE_API_KEY", ""))
             response = json.loads(self._read(urllib.request.Request(url, data=body, headers=headers)))
-        with _worker_youtube_session():
+        with worker_youtube_session():
             if isinstance(response, dict):
                 check_youtube_challenge_response(response)
             require_youtube_session(response)

@@ -36,7 +36,7 @@ class PluginServiceTests(unittest.TestCase):
         with (
             patch("yt_library.plugin_transport.PluginYoutubeBrowseSession") as browse,
             patch("yt_library.plugin_transport.PluginMyActivitySession") as history,
-            patch("yt_library.plugins._open_plugin_youtube_session") as video,
+            patch("yt_library.plugin_transport.open_youtube_session") as video,
         ):
             manager = PluginManager({"plugins": {"subtitles": {"enabled": True}}},
                                     entry_points=[FakeEntryPoint(lambda: plugin)],

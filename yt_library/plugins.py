@@ -2,37 +2,34 @@
 
 from __future__ import annotations
 
-import copy
 from collections.abc import (
     Callable,
     Collection,
-    Iterator,
     Iterable as IterableCollection,
     Mapping,
 )
-from contextlib import contextmanager, nullcontext
-from contextvars import ContextVar, copy_context
+from contextlib import nullcontext
+from contextvars import copy_context
 from functools import partial
-import http.cookiejar
 import importlib.metadata as importlib_metadata
 import json
 import re
 import sqlite3
 import threading
-import urllib.request
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, NoReturn
 
+from . import plugin_transport
 from .database import connect
-from .core import YouTubeAuthenticationError, check_youtube_challenge_page, record_queue_rate_limit, record_youtube_access_failure
+from .core import YouTubeAuthenticationError, record_queue_rate_limit, record_youtube_access_failure
 from .broadcasts import effective_broadcast_status_sql
 from .history_projection import provider_history_event_id
-from .network import socks5_proxy_handlers, ytdlp_proxy_options
+from .network import ytdlp_proxy_options
 from .plugin_storage import hosted_plugin_settings
-from .plugin_transport import require_youtube_session
+from .plugin_transport import PluginYoutubeSession as PluginYoutubeSession, YOUTUBE_VIDEO_ID
 from .request_pacing import QueueRateLimitStop, reports_http_429, request_paced_youtube_dl, stop_on_http_429
 from .search_hits import normalize_search_hit
 from .time_utils import utc_now
@@ -93,14 +90,10 @@ PLUGIN_ADMIN_METRIC_LIMIT = 12
 PLUGIN_TASK_LIMIT = 250_000
 PLUGIN_TASK_PAYLOAD_BYTES = 64 * 1024
 PLUGIN_JSON_REQUEST_BYTES = 64 * 1024
-PLUGIN_YOUTUBE_PAGE_BYTES = 16 * 1024 * 1024
-PLUGIN_YOUTUBE_REQUEST_BYTES = 64 * 1024
-PLUGIN_YOUTUBE_RESPONSE_BYTES = 16 * 1024 * 1024
 PLUGIN_NAVIGATION_GROUP_LIMIT = 10_000
 PLUGIN_NAVIGATION_MEMBERSHIP_LIMIT = 250_000
 PLUGIN_PLAYLIST_GROUP_KEY_PREFIX = "plugin:"
 PLUGIN_CHANNEL_GROUP_KEY_PREFIX = "plugin-channel:"
-YOUTUBE_VIDEO_ID = re.compile(r"^[A-Za-z0-9_-]{11}$")
 PLUGIN_YTDLP_HOST_OPTIONS = frozenset(
     {
         "cookiefile",
@@ -133,160 +126,6 @@ class PartialVideoSearchError(RuntimeError):
     def __init__(self, message: str, video_ids: frozenset[str]) -> None:
         super().__init__(message)
         self.video_ids = video_ids
-
-
-class PluginYoutubeSession:
-    """Authenticated, video-bound YouTube transport without exposed cookies."""
-
-    def __init__(
-        self,
-        *,
-        video_id: str,
-        initial_data: dict[str, Any],
-        opener: urllib.request.OpenerDirector,
-        cookie_jar: http.cookiejar.CookieJar,
-        api_key: str,
-        client_version: str,
-        client_context: dict[str, Any],
-        referer: str,
-    ) -> None:
-        self.video_id = video_id
-        self._initial_data = copy.deepcopy(initial_data)
-        self._opener = opener
-        self._cookie_jar = cookie_jar
-        self._api_key = api_key
-        self._client_version = client_version
-        self._client_context = copy.deepcopy(client_context)
-        self._referer = referer
-        self._request_lock = threading.Lock()
-
-    @property
-    def initial_data(self) -> dict[str, Any]:
-        return copy.deepcopy(self._initial_data)
-
-    def request_json(
-        self,
-        api_path: str,
-        payload: Mapping[str, Any],
-        *,
-        click_tracking_params: str = "",
-    ) -> dict[str, Any]:
-        """Submit one bounded request with host-owned authentication and no retries."""
-
-        if api_path not in {"get_panel", "next"}:
-            raise ValueError(f"Unsupported plugin YouTube API path: {api_path}")
-        if not isinstance(payload, Mapping):
-            raise TypeError("Plugin YouTube request payload must be an object")
-        if "context" in payload:
-            raise ValueError("Plugin YouTube request context is host-owned")
-        tracking = str(click_tracking_params or "")
-        if len(tracking.encode("utf-8")) > 16 * 1024:
-            raise ValueError("Plugin YouTube click tracking exceeds 16 KiB")
-        context = copy.deepcopy(self._client_context)
-        if tracking:
-            context["clickTracking"] = {"clickTrackingParams": tracking}
-        request_payload = {"context": context, **dict(payload)}
-        encoded = json.dumps(request_payload, ensure_ascii=False).encode("utf-8")
-        if len(encoded) > PLUGIN_YOUTUBE_REQUEST_BYTES:
-            raise ValueError("Plugin YouTube request exceeds 64 KiB")
-
-        from .core import request_youtubei_json
-
-        with _worker_youtube_session(), self._request_lock:
-            response = request_youtubei_json(
-                self._opener,
-                self._cookie_jar,
-                self._api_key,
-                request_payload,
-                self._referer,
-                self._client_version,
-                api_path=api_path,
-            )
-            require_youtube_session(response)
-        response_size = len(
-            json.dumps(response, ensure_ascii=False).encode("utf-8")
-        )
-        if response_size > PLUGIN_YOUTUBE_RESPONSE_BYTES:
-            raise RuntimeError("Plugin YouTube response exceeds 16 MiB")
-        return response
-
-
-def _open_plugin_youtube_session(
-    cookie_file: Path,
-    proxy_url: str,
-    video_id: str,
-    comment_id: str = "",
-) -> PluginYoutubeSession:
-    normalized_video_id = str(video_id or "").strip()
-    if not YOUTUBE_VIDEO_ID.fullmatch(normalized_video_id):
-        raise ValueError(
-            f"Expected an 11-character YouTube video ID: {normalized_video_id}"
-        )
-    if not cookie_file.exists():
-        raise RuntimeError("Configured YouTube cookie file is unavailable")
-
-    from .core import (
-        extract_json_assignment,
-        extract_ytcfg,
-        load_cookie_jar,
-        request_bytes,
-        youtube_authentication_error,
-        youtube_page_is_authenticated,
-        youtube_web_context,
-    )
-
-    jar = load_cookie_jar(cookie_file)
-    opener = urllib.request.build_opener(
-        urllib.request.HTTPCookieProcessor(jar),
-        *socks5_proxy_handlers(proxy_url),
-    )
-    referer = "https://www.youtube.com/watch?v=" + normalized_video_id
-    if comment_id:
-        if not re.fullmatch(r"[A-Za-z0-9_.-]{1,250}", comment_id):
-            raise ValueError("Invalid highlighted item ID")
-        referer += "&lc=" + urllib.parse.quote(comment_id)
-    page_body, _content_type = request_bytes(opener, referer, timeout=30)
-    if len(page_body) > PLUGIN_YOUTUBE_PAGE_BYTES:
-        raise RuntimeError("YouTube watch page exceeds 16 MiB")
-    page = page_body.decode("utf-8", "replace")
-    check_youtube_challenge_page(page)
-    if not youtube_page_is_authenticated(page):
-        raise youtube_authentication_error(page, "plugin video session")
-    config = extract_ytcfg(page)
-    api_key = str(config.get("INNERTUBE_API_KEY") or "")
-    client_version = str(config.get("INNERTUBE_CLIENT_VERSION") or "")
-    initial_data = extract_json_assignment(page, "ytInitialData")
-    if not api_key or not client_version or not initial_data:
-        raise RuntimeError("YouTube watch page is missing required session data")
-    initial_data_size = len(
-        json.dumps(initial_data, ensure_ascii=False).encode("utf-8")
-    )
-    if initial_data_size > PLUGIN_YOUTUBE_RESPONSE_BYTES:
-        raise RuntimeError("YouTube initial data exceeds 16 MiB")
-    return PluginYoutubeSession(
-        video_id=normalized_video_id,
-        initial_data=initial_data,
-        opener=opener,
-        cookie_jar=jar,
-        api_key=api_key,
-        client_version=client_version,
-        client_context=youtube_web_context(config),
-        referer=referer,
-    )
-
-
-_youtube_worker = ContextVar["PluginWorkerRuntime | None"]("youtube_worker", default=None)
-
-
-@contextmanager
-def _worker_youtube_session() -> Iterator[None]:
-    try:
-        yield
-    except YouTubeAuthenticationError as exc:
-        runtime = _youtube_worker.get()
-        if runtime is not None:
-            runtime._interrupt_access_failure(exc)
-        raise
 
 
 @dataclass(frozen=True)
@@ -362,7 +201,7 @@ class PluginContext:
 
         if not callable(self._youtube_session_factory):
             raise RuntimeError("YouTube video sessions are unavailable")
-        with _worker_youtube_session():
+        with plugin_transport.worker_youtube_session():
             if comment_id:
                 return self._youtube_session_factory(video_id, comment_id=comment_id)
             return self._youtube_session_factory(video_id)
@@ -376,7 +215,7 @@ class PluginContext:
         """Open a host-authenticated, read-only browse client at an allowed origin."""
         if not callable(self._youtube_browse_session_factory):
             raise RuntimeError("YouTube browse sessions are unavailable")
-        with _worker_youtube_session():
+        with plugin_transport.worker_youtube_session():
             return self._youtube_browse_session_factory(origin)
 
     def youtube_account_identity(self) -> dict[str, str]:
@@ -629,7 +468,7 @@ class PluginWorkerRuntime:
         finally:
             conn.close()
 
-        if normalized_level in {"warn", "warning", "error"} and _youtube_worker.get() is self:
+        if normalized_level in {"warn", "warning", "error"} and plugin_transport.current_youtube_worker.get() is self:
             self._check_reported_rate_limit(normalized_message)
 
     def _check_reported_rate_limit(self, message: str) -> None:
@@ -1491,22 +1330,21 @@ class PluginManager:
     ) -> None:
         self._config = config
         self._db_path = Path(db_path) if db_path is not None else None
-        from .plugin_transport import PluginMyActivitySession, PluginYoutubeBrowseSession
 
         self._youtube_browse_session_factory = (
-            partial(PluginYoutubeBrowseSession, Path(youtube_cookie_file), str(proxy_url or ""))
+            partial(plugin_transport.PluginYoutubeBrowseSession, Path(youtube_cookie_file), str(proxy_url or ""))
             if youtube_cookie_file is not None else None
         )
 
         self._my_activity_session_factory = (
-            partial(PluginMyActivitySession, Path(my_activity_cookie_file), str(proxy_url or ""))
+            partial(plugin_transport.PluginMyActivitySession, Path(my_activity_cookie_file), str(proxy_url or ""))
             if my_activity_cookie_file is not None else None
         )
         self._youtube_session_factory = youtube_session_factory
         self._youtube_account_identity = youtube_account_identity
         if self._youtube_session_factory is None and youtube_cookie_file is not None:
             self._youtube_session_factory = partial(
-                _open_plugin_youtube_session,
+                plugin_transport.open_youtube_session,
                 Path(youtube_cookie_file),
                 str(proxy_url or ""),
             )
@@ -2043,7 +1881,7 @@ class PluginManager:
             raise RuntimeError(f"Plugin worker is unavailable: {plugin_id}/{worker_id}")
         if self.process_definition(plugin_id, worker_id) is None:
             raise LookupError(f"Unknown plugin worker process: {plugin_id}/{worker_id}")
-        token = _youtube_worker.set(runtime)
+        token = plugin_transport.current_youtube_worker.set(runtime)
         try:
             runtime._manager = self
             with stop_on_http_429():
@@ -2069,7 +1907,7 @@ class PluginManager:
                 f"{type(exc).__name__}: {exc}"
             ) from exc
         finally:
-            _youtube_worker.reset(token)
+            plugin_transport.current_youtube_worker.reset(token)
 
     def handle_api(
         self,
