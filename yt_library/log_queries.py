@@ -1,6 +1,9 @@
 """Worker log rows, snapshots and per-source change cursors."""
 
+import json
+import re
 import sqlite3
+from typing import Any
 
 
 WORKER_LOG_TABLES = {
@@ -129,3 +132,137 @@ def worker_logs_after(
         ).fetchall()
         for name in WORKER_LOG_TABLES
     }
+
+
+_LOG_RANK = {"info": 0, "warn": 1, "error": 2, "debug": 3}
+_METADATA_PREFIXES = ("queue", "placeholder", "clip")
+_FIXED_SOURCES = {
+    "playlistScanLogs": "playlist",
+    "liveHistoryLogs": "history",
+    "placeholderRecoveryLogs": "placeholder",
+}
+
+
+def _source_and_level(name: str, level: str, plugin_id: str = "") -> tuple[str, str]:
+    if name == "metadataLogs":
+        prefix, separator, detail = level.partition(" ")
+        if separator and prefix.lower() in _METADATA_PREFIXES:
+            return prefix.lower(), detail
+        return "metadata", level
+    if name == "pluginWorkerLogs":
+        return f"plugin:{plugin_id}", level
+    return _FIXED_SOURCES[name], level
+
+
+def _worker_log_severity(level: str) -> str:
+    tokens = str(level or "").strip().lower().split()
+    if "error" in tokens:
+        return "error"
+    if "warn" in tokens or "warning" in tokens:
+        return "warn"
+    if "debug" in tokens:
+        return "debug"
+    return "info"
+
+
+def _matching_levels(
+    conn: sqlite3.Connection,
+    name: str,
+    source: str,
+    max_rank: int,
+) -> tuple[int, list[str], list[str]]:
+    """Classify each distinct stored level once for both the count and the page."""
+    clauses: list[str] = []
+    params: list[str] = []
+    if source:
+        if name == "pluginWorkerLogs":
+            if not source.startswith("plugin:"):
+                return 0, [], []
+            clauses.append("l.plugin_id = ?")
+            params.append(source.removeprefix("plugin:"))
+        elif name in _FIXED_SOURCES and source != _FIXED_SOURCES[name]:
+            return 0, [], []
+    table = WORKER_LOG_TABLES[name]
+    where = " WHERE " + clauses[0] if clauses else ""
+    counts = conn.execute(
+        f"SELECT level, COUNT(*) AS n FROM {table} l{where} GROUP BY level", params,
+    )
+    total = 0
+    levels = []
+    for row in counts:
+        level = row["level"]
+        if name == "metadataLogs" and source and _source_and_level(name, level)[0] != source:
+            continue
+        if _LOG_RANK[_worker_log_severity(level)] <= max_rank:
+            levels.append(level)
+            total += row["n"]
+    # Let SQLite walk the newest rows in order and stop at the page limit.
+    # Unary + keeps this predicate from choosing a level index plus a full sort.
+    clauses.append("+l.level IN (SELECT value FROM json_each(?))")
+    params.append(json.dumps(levels))
+    return total, clauses, params
+
+
+def _normalized_worker_log(name: str, row: sqlite3.Row) -> dict[str, Any]:
+    plugin_id = row["plugin_id"] if name == "pluginWorkerLogs" else ""
+    source, level = _source_and_level(name, row["level"], plugin_id)
+    identifier = row["display_id"] or ""
+    subject = row["subject_title"] or ""
+    if not subject and name == "liveHistoryLogs":
+        subject = row["video_id"] or ""
+    return {
+        "stream": name,
+        "id": int(row["id"]),
+        "created_at": row["created_at"],
+        "source": source,
+        "level": level,
+        "identifier": identifier,
+        "subject_id": subject,
+        "message": row["message"],
+    }
+
+
+def worker_log_page(
+    conn: sqlite3.Connection,
+    *,
+    limit: int = 100,
+    offset: int = 0,
+    source: str = "",
+    severity: str = "",
+) -> tuple[list[dict[str, Any]], int]:
+    row_limit = max(1, min(200, int(limit)))
+    row_offset = max(0, int(offset))
+    source_filter = str(source or "").strip().lower()
+    severity_filter = str(severity or "").strip().lower()
+    if source_filter not in {"", "metadata", *_METADATA_PREFIXES, *_FIXED_SOURCES.values()} and not re.fullmatch(
+        r"plugin:[a-z][a-z0-9_-]*", source_filter
+    ):
+        raise ValueError(f"Unknown log source: {source}")
+    if severity_filter and severity_filter not in _LOG_RANK:
+        raise ValueError(f"Unknown log severity: {severity}")
+    max_rank = _LOG_RANK[severity_filter or "debug"]
+
+    candidates: list[dict[str, Any]] = []
+    total = 0
+    candidate_limit = row_offset + row_limit
+    for name in WORKER_LOG_TABLES:
+        count, clauses, params = _matching_levels(conn, name, source_filter, max_rank)
+        if not count:
+            continue
+        total += count
+        rows = conn.execute(
+            worker_log_select(name)
+            + f" WHERE {' AND '.join(clauses)} ORDER BY l.created_at DESC, l.id DESC LIMIT ?",
+            [*params, candidate_limit],
+        )
+        candidates.extend(_normalized_worker_log(name, row) for row in rows)
+
+    candidates.sort(
+        key=lambda row: (
+            str(row["created_at"] or ""),
+            str(row["stream"]),
+            int(row["id"]),
+        ),
+        reverse=True,
+    )
+    return candidates[row_offset : row_offset + row_limit], total

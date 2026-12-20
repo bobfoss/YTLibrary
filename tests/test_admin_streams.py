@@ -294,7 +294,7 @@ class AdminStreamTests(unittest.TestCase):
                 changes = []
 
                 def trace(sql: str) -> None:
-                    if marker in sql and not changes:
+                    if marker in sql and "GROUP BY" not in sql and not changes:
                         with self.db:
                             self.db.execute(f"DELETE FROM {table}")
                         changes.append(True)

@@ -114,8 +114,8 @@ from .core import (
     remove_worker_queue_entry,
     takeout_import_message,
     utc_now,
-    worker_log_page,
 )
+from .log_queries import worker_log_page
 from .queue_queries import worker_queue_count, worker_queue_rows
 from .network import ProxyUnavailableError, validated_socks5_proxy_url
 from .request_pacing import configure_request_pacing

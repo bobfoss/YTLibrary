@@ -9,8 +9,8 @@ import tempfile
 
 
 # Ratchet independently as characterization grows. These are floors, not targets.
-STATEMENT_FLOOR = 90.2
-BRANCH_FLOOR = 83.3
+STATEMENT_FLOOR = 90.3
+BRANCH_FLOOR = 83.5
 PROTECTED = {
     "yt_library/playlist_dates.py",
     "yt_library/links.py",

@@ -82,6 +82,10 @@ Network writes must happen outside read transactions.
 Race a writer between a page count and its rows, and between different
 sources in a log poll. Simulate event pruning while a client is behind.
 Check that shutdown releases one library's streams while a second stays usable.
+[Worker log tests](test_worker_logs.py) compare totals and concatenated pages
+for each verbosity threshold, source and mixed level. Include both placeholder
+origins, multiple plugins, missing subjects and more levels than a small SQLite
+variable limit. Check the page query plan with a large synthetic log.
 
 [Admin queue plans](test_admin_queue.py) exercise a competing SQLite writer
 at selection time and after an empty check. Verify pending work survives,
@@ -315,7 +319,7 @@ move. Paths are repository-relative with forward slashes.
 - **Goal:** at least 95% of executable statements **and** branches across
   production Python, aiming for 100% of reachable behavior. No broad
   architectural rewrite before the safety net is ready.
-- **Current floor:** 90.2% statements and 83.3% branches independently.
+- **Current floor:** 90.3% statements and 83.5% branches independently.
   Raise these as durable gains land. Do not lower them or drop untested files
   for a green result. [The checker](check_coverage.py) inventories root Python,
   the application and Python scripts recursively, including unimported files.

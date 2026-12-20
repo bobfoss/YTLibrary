@@ -328,6 +328,7 @@ checks when evaluating that boundary; see [remaining work](TODO.md).
 | P28 | Reconciliation could overwrite newly saved progress and a waiting timezone refresh could apply an older setting. | Reserve the library writer before [reading occurrences](tests/test_activity_storage.py) or resolving the [current timezone for Admin](tests/test_takeout_requests.py). Verify competing writes, independent sibling commits, retry, rollback and both request orderings. |
 | P29 | A partial video or channel write could restore obsolete fields after a concurrent update. Two discoverers could both plan follow-ups for one new ID. | [Write tests](tests/test_entity_storage.py) preserve the latest reaction and channel status. [Discovery tests](tests/test_plugin_services.py) exercise the input bound, a reused mapping, independent connections, retry and atomic queue insertion. |
 | P30 | Queue changes could be paired with a later count or miss pruned events; retiring a runtime left independent stream loops active. | [Admin HTTP tests](tests/test_admin_streams.py) interleave writers during queue and log pages, hold cursors per connection, verify complete gap resets and end only the selected library’s streams. |
+| P31 | Log counts classified tokens in Python but a separate SQL predicate hid matching rows. | [Log filter tests](tests/test_worker_logs.py) compare all pages against the same selection. Preserve mixed-token precedence, classify distinct levels, bind the accepted levels and use the creation-order index for pages. |
 
 ## Workflow inventory
 
