@@ -14,22 +14,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-try:
-    from .service_runtime import (
-        prepare_run,
-        queue_intent,
-        update_manifest,
-        utc_now,
-        write_queue_intent,
-    )
-except ImportError:
-    from service_runtime import (
-        prepare_run,
-        queue_intent,
-        update_manifest,
-        utc_now,
-        write_queue_intent,
-    )
+if __package__:
+    from . import service_runtime as runtime
+else:
+    import service_runtime as runtime
 
 
 DEFAULT_SERVICE_NAME = "YTLibraryManager"
@@ -108,28 +96,6 @@ class HostConfiguration:
         return (str(self.venv_python), str(self.manager_script))
 
 
-def _config_value(config: dict[str, Any], key: str, default: Any) -> Any:
-    value = config.get(key, default)
-    return default if value is None or value == "" else value
-
-
-def service_base_url(repo_root: Path) -> str:
-    config_path = repo_root / "yt_library.config.json"
-    try:
-        config = json.loads(config_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError, TypeError):
-        config = {}
-    if not isinstance(config, dict):
-        config = {}
-    host = str(_config_value(config, "host", "127.0.0.1"))
-    port = int(_config_value(config, "port", 8765))
-    if host in {"0.0.0.0", "::"}:
-        host = "127.0.0.1"
-    if ":" in host and not host.startswith("["):
-        host = f"[{host}]"
-    return f"http://{host}:{port}"
-
-
 def _request_json(
     url: str,
     *,
@@ -170,7 +136,7 @@ class WindowsServiceHost:
                 previous.unlink(missing_ok=True)
                 path.replace(previous)
             with path.open("a", encoding="utf-8") as handle:
-                handle.write(f"{utc_now()} [{level}] {message}\n")
+                handle.write(f"{runtime.utc_now()} [{level}] {message}\n")
 
     def _report_status(
         self,
@@ -251,20 +217,21 @@ class WindowsServiceHost:
         self,
         process: subprocess.Popen[bytes],
         *,
+        target: runtime.ServiceTarget,
         desired_queue_running: bool,
     ) -> bool:
         deadline = time.monotonic() + 120.0
-        base_url = service_base_url(self.config.repo_root)
+        base_url = target.base_url
         while time.monotonic() < deadline and not self.stop_event.is_set():
             if process.poll() is not None:
                 return False
             status = _request_json(f"{base_url}/api/admin/runtime/status")
             if status is not None:
                 service = status.get("service") if isinstance(status.get("service"), dict) else {}
-                update_manifest(
+                runtime.update_manifest(
                     self.config.log_directory,
                     servicePid=max(0, int(service.get("pid") or 0)),
-                    healthyAt=utc_now(),
+                    healthyAt=runtime.utc_now(),
                 )
                 if desired_queue_running and not bool(status.get("workerQueueRunning")):
                     response = _request_json(
@@ -286,13 +253,13 @@ class WindowsServiceHost:
             self.stop_event.wait(0.5)
         return False
 
-    def _remember_runtime_state(self) -> None:
-        base_url = service_base_url(self.config.repo_root)
+    def _remember_runtime_state(self, target: runtime.ServiceTarget) -> None:
+        base_url = target.base_url
         status = _request_json(f"{base_url}/api/admin/runtime/status", timeout=1.0)
         if status is None or bool(status.get("workerQueueStopping")):
             return
         running = bool(status.get("workerQueueRunning"))
-        current = queue_intent(self.config.log_directory)
+        current = runtime.queue_intent(self.config.log_directory)
         proxy_block = (
             status.get("proxyBlock")
             if isinstance(status.get("proxyBlock"), dict)
@@ -305,7 +272,7 @@ class WindowsServiceHost:
         ):
             return
         if bool(current.get("queueShouldRun")) != running:
-            write_queue_intent(
+            runtime.write_queue_intent(
                 self.config.log_directory,
                 running,
                 source="windows-service-monitor",
@@ -315,10 +282,11 @@ class WindowsServiceHost:
         self,
         process: subprocess.Popen[bytes],
         *,
+        target: runtime.ServiceTarget,
         preserve_queue_intent: bool,
     ) -> None:
-        base_url = service_base_url(self.config.repo_root)
-        current = queue_intent(self.config.log_directory)
+        base_url = target.base_url
+        current = runtime.queue_intent(self.config.log_directory)
         should_resume = bool(current.get("queueShouldRun"))
         status = _request_json(f"{base_url}/api/admin/runtime/status", timeout=2.0)
         if status is not None:
@@ -329,7 +297,7 @@ class WindowsServiceHost:
                     method="POST",
                     timeout=15.0,
                 )
-        write_queue_intent(
+        runtime.write_queue_intent(
             self.config.log_directory,
             should_resume if preserve_queue_intent else False,
             source=self.stop_reason or "windows-service-stop",
@@ -356,11 +324,12 @@ class WindowsServiceHost:
         if not self.config.manager_script.is_file():
             raise FileNotFoundError(f"YT Library manager was not found: {self.config.manager_script}")
 
+        target = runtime.ServiceTarget.load(self.config.repo_root / "yt_library.config.json")
         started_at = time.monotonic()
         desired_queue_running = bool(
-            queue_intent(self.config.log_directory).get("queueShouldRun")
+            runtime.queue_intent(self.config.log_directory).get("queueShouldRun")
         )
-        manifest = prepare_run(
+        manifest = runtime.prepare_run(
             self.config.log_directory,
             mode="windows-service",
             host_pid=os.getpid(),
@@ -383,7 +352,7 @@ class WindowsServiceHost:
                 stdout=stdout,
                 stderr=stderr,
             )
-            update_manifest(
+            runtime.update_manifest(
                 self.config.log_directory,
                 launcherPid=process.pid,
                 hostPid=os.getpid(),
@@ -395,26 +364,28 @@ class WindowsServiceHost:
             self._report_status(SERVICE_RUNNING)
             healthy = self._wait_for_health(
                 process,
+                target=target,
                 desired_queue_running=desired_queue_running,
             )
             if not healthy and process.poll() is None and not self.stop_event.is_set():
                 self._host_log("ERROR", f"Child launcher PID {process.pid} did not become healthy")
-                self._stop_child(process, preserve_queue_intent=True)
+                self._stop_child(process, target=target, preserve_queue_intent=True)
 
             while process.poll() is None and not self.stop_event.wait(0.5):
-                self._remember_runtime_state()
+                self._remember_runtime_state(target)
 
             if self.stop_event.is_set():
                 self._stop_child(
                     process,
+                    target=target,
                     preserve_queue_intent=self.stop_reason == "system-shutdown",
                 )
             exit_code = process.poll()
             if exit_code is None:
                 exit_code = process.wait(timeout=5)
-        update_manifest(
+        runtime.update_manifest(
             self.config.log_directory,
-            stoppedAt=utc_now(),
+            stoppedAt=runtime.utc_now(),
             exitCode=int(exit_code),
             stopReason=self.stop_reason or (
                 "application-restart"

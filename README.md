@@ -93,6 +93,10 @@ utility:
 .\scripts\service.ps1 stop
 ```
 
+Keep the project venv in place for all controller commands, including status.
+The controller reads the configured endpoint and library paths using the same
+Python helpers as the application, without starting it.
+
 The restart action preserves the worker queue's running state, launches the
 project venv without a visible console window, redirects service output under
 `.codex\service-logs`, verifies the replacement process, and records control

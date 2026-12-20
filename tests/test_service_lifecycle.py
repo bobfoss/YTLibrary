@@ -7,6 +7,7 @@ from io import BytesIO, StringIO
 import json
 from pathlib import Path
 import runpy
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -24,12 +25,24 @@ class RuntimeStateTests(unittest.TestCase):
     def command(self, *args) -> dict:
         out = StringIO()
         with (
+            patch.object(sys, "path", list(sys.path)),
             patch.object(sys, "argv", ["helper", "--log-directory", str(self.root), *args]),
             redirect_stdout(out), self.assertRaises(SystemExit) as exit_code,
         ):
             runpy.run_path(runtime.__file__, run_name="__main__")
         self.assertEqual(exit_code.exception.code, 0)
         return json.loads(out.getvalue())
+
+    def test_target_command_only_exposes_the_local_controller_contract(self) -> None:
+        config = self.root / "yt_library.config.json"
+        database = self.root / "α & beta" / "library #1.db"
+        config.write_text(json.dumps({"database": str(database), "host": "[::]", "port": 19000,
+                                     "youtube_cookies": "do-not-print"}), encoding="utf-8")
+        self.assertEqual(self.command("target", "--config", str(config)), {
+            "DatabasePath": str(database), "BaseUrl": "http://127.0.0.1:19000", "Port": 19000,
+            "LibraryId": runtime.ServiceTarget.load(config).library_id,
+        })
+        self.assertEqual(list(self.root.iterdir()), [config])
 
     def test_controller_commands_record_intent_separately_from_manifests(self) -> None:
         intent = self.command("queue-intent", "running", "--source", "controller")
@@ -48,6 +61,21 @@ class RuntimeStateTests(unittest.TestCase):
         self.assertNotEqual(self.command("prepare")["runId"], updated["runId"])
         self.assertEqual(runtime.queue_intent(self.root), intent)
         self.assertFalse(self.command("queue-intent", "stopped")["queueShouldRun"])
+
+    def test_count_never_creates_or_migrates_a_missing_queue(self) -> None:
+        database = self.root / "queue #1.db"
+        count = ("queue-count", "--database", str(database))
+        self.assertEqual(self.command(*count), {"count": 0})
+        self.assertFalse(database.exists())
+        db = sqlite3.connect(database)
+        try:
+            self.assertEqual(self.command(*count), {"count": 0})
+            db.execute("CREATE TABLE worker_queue(id INTEGER)")
+            with db:
+                db.execute("INSERT INTO worker_queue VALUES (10), (20)")
+            self.assertEqual(self.command(*count), {"count": 2})
+        finally:
+            db.close()
 
     def test_archive_orphaned_streams_handles_corrupt_and_colliding_runs(self) -> None:
         log = self.root / "service.stdout.log"
@@ -91,6 +119,7 @@ class SupervisorTests(unittest.TestCase):
         self.config = service.HostConfiguration(self.root, "Fixture")
         self.logs = self.config.log_directory
         self.host = service.WindowsServiceHost(self.config)
+        self.target = runtime.ServiceTarget.load(self.root / "yt_library.config.json")
         self.request = self.enterContext(patch.object(service, "_request_json"))
         self.launch = self.enterContext(patch.object(service.subprocess, "Popen"))
         self.finish = self.enterContext(patch.object(service.subprocess, "run"))
@@ -153,22 +182,22 @@ class SupervisorTests(unittest.TestCase):
         self.process.poll.return_value = None
         self.request.side_effect = [None, dict(self.status, workerQueueRunning=True)]
         with patch.object(self.host.stop_event, "wait") as wait:
-            self.assertTrue(self.host._wait_for_health(self.process, desired_queue_running=True))
+            self.assertTrue(self.host._wait_for_health(self.process, target=self.target, desired_queue_running=True))
         wait.assert_called_once_with(0.5)
         self.assertTrue(all(c.args[0].endswith("/status") for c in self.request.call_args_list))
         self.assertEqual(runtime.update_manifest(self.logs)["servicePid"], 4321)
         self.request.side_effect = [self.status, {"dispatcher": {"blocked": True, "message": "fixture hold"}}]
-        self.assertTrue(self.host._wait_for_health(self.process, desired_queue_running=True))
+        self.assertTrue(self.host._wait_for_health(self.process, target=self.target, desired_queue_running=True))
         self.assertEqual(self.request.call_args.kwargs["method"], "POST")
         self.assertIn("fixture hold", (self.logs / "service-host.log").read_text(encoding="utf-8"))
         self.request.side_effect = [self.status, None]
-        self.assertTrue(self.host._wait_for_health(self.process, desired_queue_running=True))
+        self.assertTrue(self.host._wait_for_health(self.process, target=self.target, desired_queue_running=True))
 
     def test_health_wait_stops_on_child_exit_or_shutdown(self) -> None:
         self.process.poll.return_value = 3
-        self.assertFalse(self.host._wait_for_health(self.process, desired_queue_running=False))
+        self.assertFalse(self.host._wait_for_health(self.process, target=self.target, desired_queue_running=False))
         self.host.stop_event.set()
-        self.assertFalse(self.host._wait_for_health(self.process, desired_queue_running=False))
+        self.assertFalse(self.host._wait_for_health(self.process, target=self.target, desired_queue_running=False))
         self.request.assert_not_called()
 
     def test_monitor_records_changes_not_polling_or_queue_drain(self) -> None:
@@ -177,24 +206,24 @@ class SupervisorTests(unittest.TestCase):
             dict(self.status, workerQueueRunning=True), dict(self.status, proxyBlock={"blocked": True}), self.status,
         ]
         for _ in range(2):
-            self.host._remember_runtime_state()
+            self.host._remember_runtime_state(self.target)
         self.assertFalse(runtime.queue_intent(self.logs))
-        self.host._remember_runtime_state()
+        self.host._remember_runtime_state(self.target)
         saved = runtime.queue_intent(self.logs)
         self.assertTrue(saved["queueShouldRun"])
         for _ in range(2):
-            self.host._remember_runtime_state()
+            self.host._remember_runtime_state(self.target)
             self.assertEqual(runtime.queue_intent(self.logs), saved)
-        self.host._remember_runtime_state()
+        self.host._remember_runtime_state(self.target)
         self.assertFalse(runtime.queue_intent(self.logs)["queueShouldRun"])
 
     def test_shutdown_retains_queue_intent_but_explicit_stop_clears_it(self) -> None:
         self.process.poll.return_value = 0
         self.request.side_effect = [dict(self.status, workerQueueRunning=True), {}, self.status]
-        self.host._stop_child(self.process, preserve_queue_intent=True)
+        self.host._stop_child(self.process, target=self.target, preserve_queue_intent=True)
         self.assertTrue(runtime.queue_intent(self.logs)["queueShouldRun"])
         self.assertTrue(self.request.call_args.args[0].endswith("/queue/stop"))
-        self.host._stop_child(self.process, preserve_queue_intent=False)
+        self.host._stop_child(self.process, target=self.target, preserve_queue_intent=False)
         self.assertFalse(runtime.queue_intent(self.logs)["queueShouldRun"])
         self.finish.assert_not_called()
 
@@ -202,7 +231,7 @@ class SupervisorTests(unittest.TestCase):
         self.request.return_value = None
         self.process.poll.return_value = None
         self.process.wait.side_effect = subprocess.TimeoutExpired("fixture", 10)
-        self.host._stop_child(self.process, preserve_queue_intent=True)
+        self.host._stop_child(self.process, target=self.target, preserve_queue_intent=True)
         self.assertIn(str(self.process.pid), self.finish.call_args.args[0])
         self.assertIn("did not exit", (self.logs / "service-host.log").read_text(encoding="utf-8"))
 
@@ -236,6 +265,24 @@ class SupervisorTests(unittest.TestCase):
         self.assertEqual((manifest["launcherPid"], manifest["servicePid"]), (1234, 4321))
         self.finish.assert_not_called()
 
+    def test_child_keeps_its_listener_until_replaced(self) -> None:
+        self.install_fixture()
+        config = self.root / "yt_library.config.json"
+        config.write_text('{"port":18765}', encoding="utf-8")
+
+        def respond(url, **_options):
+            config.write_text('{"port":18766,"database":"replacement.db"}', encoding="utf-8")
+            return self.status
+
+        self.request.side_effect = respond
+        with patch.object(self.host.stop_event, "wait", return_value=False):
+            for port in (18765, 18766):
+                self.process.poll.side_effect = [None, None, 75, 75]
+                self.request.reset_mock()
+                self.host._run_child_once()
+                self.assertEqual([c.args[0] for c in self.request.call_args_list],
+                                 [f"http://127.0.0.1:{port}/api/admin/runtime/status"] * 2)
+
     def test_unhealthy_child_is_replaced_and_early_stop_preserves_shutdown_intent(self) -> None:
         self.install_fixture()
         self.process.poll.side_effect = [None, 3, 3]
@@ -244,7 +291,7 @@ class SupervisorTests(unittest.TestCase):
             patch.object(self.host, "_stop_child") as stop,
         ):
             self.assertEqual(self.host._run_child_once()[0], 3)
-            stop.assert_called_once_with(self.process, preserve_queue_intent=True)
+            stop.assert_called_once_with(self.process, target=self.target, preserve_queue_intent=True)
             self.assertEqual(runtime.update_manifest(self.logs)["stopReason"], "unexpected-child-exit")
             self.host.stop_reason = "service-stop"
             self.host.stop_event.set()
@@ -252,7 +299,7 @@ class SupervisorTests(unittest.TestCase):
             self.process.poll.return_value = None
             self.process.wait.return_value = 0
             self.assertEqual(self.host._run_child_once()[0], 0)
-            stop.assert_called_with(self.process, preserve_queue_intent=False)
+            stop.assert_called_with(self.process, target=self.target, preserve_queue_intent=False)
             self.process.wait.assert_called_once_with(timeout=5)
 
     def test_supervisor_backoff_resets_on_request_and_stable_runs(self) -> None:
@@ -324,9 +371,13 @@ class HostTransportTests(unittest.TestCase):
         self.assertEqual(send.call_args.args[0].method, "POST")
         self.assertEqual(send.call_args.kwargs["timeout"], 1)
 
-    def test_bad_config_falls_back_to_localhost(self) -> None:
+    def test_bad_config_cannot_redirect_a_supervisor_to_an_unrelated_default_listener(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            for text in ("not json", "[]", '{"host":null,"port":""}'):
-                (root / "yt_library.config.json").write_text(text, encoding="utf-8")
-                self.assertEqual(service.service_base_url(root), "http://127.0.0.1:8765")
+            path = root / "yt_library.config.json"
+            for text in ("not json", "[]", '{"port":"wrong"}'):
+                path.write_text(text, encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    runtime.ServiceTarget.load(path)
+            path.write_text('{"host":null,"port":""}', encoding="utf-8")
+            self.assertEqual(runtime.ServiceTarget.load(path).base_url, "http://127.0.0.1:8765")

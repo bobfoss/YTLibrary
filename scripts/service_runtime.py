@@ -1,12 +1,20 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import closing
 import json
 import shutil
+import sqlite3
+import sys
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from yt_library.application.service_target import ServiceTarget
 
 
 CURRENT_RUN_FILES = (
@@ -205,6 +213,12 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--log-directory", type=Path, required=True)
     subparsers = parser.add_subparsers(dest="action", required=True)
 
+    target = subparsers.add_parser("target")
+    target.add_argument("--config", type=Path, required=True)
+
+    count = subparsers.add_parser("queue-count")
+    count.add_argument("--database", type=Path, required=True)
+
     prepare = subparsers.add_parser("prepare")
     prepare.add_argument("--mode", default="direct")
     prepare.add_argument("--host-pid", type=int, default=0)
@@ -227,7 +241,20 @@ def _parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     log_directory = args.log_directory.resolve()
-    if args.action == "prepare":
+    if args.action == "target":
+        target = ServiceTarget.load(args.config)
+        result = {
+            "BaseUrl": target.base_url, "Port": target.port,
+            "DatabasePath": str(target.database), "LibraryId": target.library_id,
+        }
+    elif args.action == "queue-count":
+        try:
+            uri = args.database.resolve().as_uri() + "?mode=ro"
+            with closing(sqlite3.connect(uri, uri=True, timeout=5)) as conn:
+                result = {"count": conn.execute("SELECT COUNT(*) FROM worker_queue").fetchone()[0]}
+        except sqlite3.Error:
+            result = {"count": 0}
+    elif args.action == "prepare":
         result = prepare_run(
             log_directory,
             mode=args.mode,
@@ -255,7 +282,7 @@ def main(argv: list[str] | None = None) -> int:
             args.value == "running",
             source=args.source,
         )
-    print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
+    print(json.dumps(result, separators=(",", ":")))
     return 0
 
 

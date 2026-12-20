@@ -92,6 +92,14 @@ mode restarts while retaining its lock, queue intent, recovery record, process
 ownership checks, readiness verification, and caller-visible result. This layer
 does not replace or bypass the controller's operational contract.
 
+The controller, supervisor and CLI share [service target resolution](yt_library/application/service_target.py).
+Resolve the controller target after taking the operation lock. The supervisor
+keeps that target for one child's lifetime, including drain and shutdown;
+only the next launch rereads the config. Reading a target does not initialize
+the app or open its database. Reject malformed configuration instead of
+contacting the default listener. Unrelated invalid preferences must not
+prevent identifying the listener to stop it.
+
 Primary surfaces:
 
 - `/` normalizes to `/search`.

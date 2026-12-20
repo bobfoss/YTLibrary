@@ -278,65 +278,19 @@ function Clear-RecoveryState {
 }
 
 function Get-ServiceConfiguration {
-    $config = [pscustomobject]@{}
-    if (Test-Path -LiteralPath $configPath) {
-        $config = Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json
+    if (-not (Test-Path -LiteralPath $venvPython -PathType Leaf)) {
+        throw "Project venv Python was not found: $venvPython"
     }
-
-    $bindHost = [string](Get-ObjectValue $config "host" "127.0.0.1")
-    $port = [int](Get-ObjectValue $config "port" 8765)
-    $databaseSetting = [string](Get-ObjectValue $config "database" "yt_library.sqlite3")
-    $databasePath = if ([System.IO.Path]::IsPathRooted($databaseSetting)) {
-        [System.IO.Path]::GetFullPath($databaseSetting)
-    }
-    else {
-        [System.IO.Path]::GetFullPath((Join-Path $repoRoot $databaseSetting))
-    }
-    $probeHost = if ($bindHost -in @("0.0.0.0", "::")) { "127.0.0.1" } else { $bindHost }
-    $uriHost = if ($probeHost.Contains(":")) { "[$probeHost]" } else { $probeHost }
-
-    return [pscustomobject]@{
-        BindHost = $bindHost
-        Port = $port
-        BaseUrl = "http://${uriHost}:$port"
-        DatabasePath = $databasePath
-    }
+    return Invoke-ServiceRuntime -Arguments @("target", "--config", $configPath) | ConvertFrom-Json
 }
-
-$serviceConfig = Get-ServiceConfiguration
 
 function Get-WindowsServiceRecord {
     return Get-CimInstance -ClassName Win32_Service -Filter "Name='$windowsServiceName'" -ErrorAction SilentlyContinue
 }
 
 function Get-PersistentQueueCount {
-    if (
-        -not (Test-Path -LiteralPath $venvPython -PathType Leaf) -or
-        -not (Test-Path -LiteralPath $serviceConfig.DatabasePath -PathType Leaf)
-    ) {
-        return 0
-    }
-
-    $query = @'
-import sqlite3
-import sys
-
-connection = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True, timeout=5)
-try:
-    print(connection.execute("SELECT COUNT(*) FROM worker_queue").fetchone()[0])
-finally:
-    connection.close()
-'@
-    try {
-        $value = & $venvPython -c $query $serviceConfig.DatabasePath 2>$null
-        if ($LASTEXITCODE -eq 0 -and $null -ne $value) {
-            return [int]$value
-        }
-    }
-    catch {
-        Write-Verbose "Persistent queue count unavailable: $($_.Exception.Message)"
-    }
-    return 0
+    $result = Invoke-ServiceRuntime -Arguments @("queue-count", "--database", $serviceConfig.DatabasePath) | ConvertFrom-Json
+    return [int]$result.count
 }
 
 function Get-ServiceStatus {
@@ -1017,6 +971,7 @@ try {
         }
     }
 
+    $serviceConfig = Get-ServiceConfiguration
     $initialStatus = Get-ServiceStatus
     $initialListenerProcessId = Get-ListenerProcessId
     $initialWindowsService = Get-WindowsServiceRecord
@@ -1076,6 +1031,7 @@ try {
             else { 0 }
             Write-Result ([pscustomobject]@{
                 Action = "status"
+                LibraryId = $serviceConfig.LibraryId
                 State = $state
                 Url = $serviceConfig.BaseUrl
                 ServicePid = $initialListenerProcessId

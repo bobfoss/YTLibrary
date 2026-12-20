@@ -14,6 +14,7 @@ from typing import Any
 
 from . import __version__
 from .application.paths import BOUND_QUEUE_START, LIBRARY_ID_HEADER, LibraryPaths
+from .application.service_target import ServiceTarget
 from .config import (
     config_int,
     configured_proxy,
@@ -108,16 +109,10 @@ def _queue_service(args: argparse.Namespace) -> _QueueService | None:
     try:
         if Path(args.db).resolve() != paths.database.resolve():
             return None  # An explicit alternate database is a local-only command.
-        library_id = paths.routing_id()
+        target = ServiceTarget.from_config(args.config_data, paths)
     except (OSError, RuntimeError) as exc:
         raise SystemExit("Cannot resolve the selected library. Check --config and --db. Queued tasks were retained.") from exc
-    config = args.config_data
-    host = str(config.get("host") or "127.0.0.1").strip()
-    if host in {"", "0.0.0.0", "::", "[::]"}:
-        host = "127.0.0.1"
-    if ":" in host and not host.startswith("["):
-        host = f"[{host}]"
-    service = _QueueService(f"{host}:{config_int(config, 'port')}", library_id)
+    service = _QueueService(target.address, target.library_id)
     try:
         # On Windows a closed loopback port can take just over two seconds to refuse a connection.
         service.request("/api/admin/service/status", timeout=5.0)

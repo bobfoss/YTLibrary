@@ -623,13 +623,21 @@ def normalize_config(config: dict[str, Any]) -> dict[str, Any]:
     return config
 
 
+def read_config_values(path: Path) -> dict[str, Any] | None:
+    """Read the JSON object without activating preferences or provisioning a library."""
+    if not path.exists():
+        return None
+    loaded = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(loaded, dict):
+        raise ValueError(f"Config file must contain a JSON object: {path}")
+    return loaded
+
+
 def load_config(config_path: Path | str | None = None) -> dict[str, Any]:
     path = Path(config_path) if config_path else DEFAULT_CONFIG_PATH
     config = dict(DEFAULT_CONFIG)
-    if path.exists():
-        loaded = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(loaded, dict):
-            raise ValueError(f"Config file must contain a JSON object: {path}")
+    loaded = read_config_values(path)
+    if loaded is not None:
         config.update(
             {
                 key: value
