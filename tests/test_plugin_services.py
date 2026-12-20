@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from contextlib import closing
+import sqlite3
 import tempfile
 import threading
 import unittest
@@ -172,8 +173,14 @@ class PluginServiceTests(unittest.TestCase):
             subject_id="item", stop_event=threading.Event(),
         )
         row = {"video_id": "abcdefghijk", "title": "x" * 2001}
+
+        def too_many():
+            for _ in range(1001):
+                yield row
+            self.fail("Discovery consumed input beyond the size check")
+
         with self.assertRaisesRegex(ValueError, "At most 1000"):
-            runtime.discover_videos(row for _ in range(1001))
+            runtime.discover_videos(too_many())
         with self.assertRaisesRegex(ValueError, "valid YouTube IDs"):
             runtime.discover_videos([row, {"video_id": "bad"}])
         with patch.object(core, "enqueue_metadata_item", side_effect=RuntimeError("queue unavailable")):
@@ -184,6 +191,77 @@ class PluginServiceTests(unittest.TestCase):
         self.assertEqual(runtime.discover_videos(row for _ in range(1000)), 1)
         self.assertEqual(conn.execute("SELECT title FROM videos").fetchone()[0], "x" * 2000)
         self.assertEqual(conn.execute("SELECT COUNT(*) FROM worker_queue").fetchone()[0], 1)
+
+    def test_discovery_captures_each_id_and_title_before_locking_the_library(self) -> None:
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "library.sqlite3"
+        observer = self.enterContext(closing(migrated_connection(path)))
+        observer.execute("PRAGMA busy_timeout=0")
+        runtime = PluginWorkerRuntime(
+            path, run_id="run", queue_id=1, plugin_id="sample", worker_id="fetch",
+            subject_id="item", stop_event=threading.Event(),
+        )
+        with patch("yt_library.plugins.connect", side_effect=AssertionError("Unexpected database open")):
+            self.assertEqual(runtime.discover_videos([]), 0)
+            with self.assertRaisesRegex(ValueError, "valid YouTube IDs"):
+                runtime.discover_videos(["not a mapping"])
+
+        class Title:
+            def __str__(self) -> str:
+                with observer:
+                    observer.execute("BEGIN IMMEDIATE")
+                return "First"
+
+        def reused_record():
+            item = {"video_id": "abcdefghijk", "title": Title()}
+            yield item
+            item.update(video_id="12345678901", title="Second")
+            yield item
+            yield {"video_id": "abcdefghijk", "title": "Duplicate"}
+
+        self.assertEqual(runtime.discover_videos(reused_record()), 2)
+        self.assertEqual(dict(observer.execute("SELECT video_id,title FROM videos")), {
+            "abcdefghijk": "First", "12345678901": "Second",
+        })
+        self.assertEqual(observer.execute("SELECT COUNT(*) FROM worker_queue").fetchone()[0], 2)
+
+    def test_concurrent_discovery_queues_only_the_first_insert(self) -> None:
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "library.sqlite3"
+        observer = self.enterContext(closing(migrated_connection(path)))
+
+        def worker(plugin_id: str) -> PluginWorkerRuntime:
+            return PluginWorkerRuntime(
+                path, run_id="run", queue_id=1, plugin_id=plugin_id, worker_id="fetch",
+                subject_id="item", stop_event=threading.Event(),
+            )
+
+        first, second = worker("first"), worker("second")
+        candidate = {"video_id": "abcdefghijk", "title": "First"}
+        duplicate = dict(candidate, title="Second")
+        attempts = []
+
+        def compete(sql: str) -> None:
+            if attempts or not sql.strip().startswith("SELECT"):
+                return
+            try:
+                attempts.append(second.discover_videos([duplicate]))
+            except sqlite3.OperationalError as exc:
+                attempts.append(exc.sqlite_errorname)
+
+        def connect(database: Path) -> sqlite3.Connection:
+            db = core.connect(database)
+            db.execute("PRAGMA busy_timeout=0")
+            if not connections:
+                db.set_trace_callback(compete)
+            connections.append(db)
+            return db
+
+        connections = []
+        with patch("yt_library.plugins.connect", side_effect=connect):
+            self.assertEqual(first.discover_videos([candidate]), 1)
+        self.assertEqual(attempts, ["SQLITE_BUSY"])
+        self.assertEqual(second.discover_videos([duplicate]), 0)
+        self.assertEqual(observer.execute("SELECT title FROM videos").fetchone()[0], "First")
+        self.assertEqual(observer.execute("SELECT COUNT(*) FROM worker_queue").fetchone()[0], 1)
 
     def test_highlighted_session_factory_and_same_plugin_followup(self):
         with tempfile.TemporaryDirectory() as temp:

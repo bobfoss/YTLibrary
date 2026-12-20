@@ -7,6 +7,7 @@ import sqlite3
 from ..library.videos import VideoObservation, merge_video
 from ..links import reject_clip_id_as_video, youtube_channel_id_from_url
 from ..time_utils import utc_now
+from . import begin_write
 
 
 def merge_channel_value(existing: str, incoming: str) -> str:
@@ -46,6 +47,7 @@ def upsert_channel(
     channel_id = channel_id_for_write(channel_id, url)
     if not channel_id:
         return ""
+    begin_write(conn)
     now = updated_at or utc_now()
     existing = conn.execute("SELECT * FROM channels WHERE channel_id = ?", (channel_id,)).fetchone()
     if existing:
@@ -168,6 +170,7 @@ def upsert_video(
     if not video_id:
         return ""
     reject_clip_id_as_video(video_id)
+    begin_write(conn)
     now = updated_at or utc_now()
     channel_id = upsert_channel(
         conn,

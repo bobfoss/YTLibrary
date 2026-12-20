@@ -2,6 +2,7 @@
 
 from contextlib import closing
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -49,3 +50,55 @@ assert core.reject_clip_id_as_video is links.reject_clip_id_as_video
         self.assertIsNone(amber.execute("SELECT * FROM videos").fetchone())
         self.assertEqual(tuple(cobalt.execute(channel_query).fetchone()), ("Other", "", ""))
         self.assertEqual(cobalt.execute("SELECT title FROM videos").fetchone()[0], "Cobalt")
+
+    def test_non_authoritative_writers_protect_reactions_and_channel_status_until_commit(self) -> None:
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "events.sqlite3"
+        owner = self.enterContext(closing(migrated_connection(path)))
+        competing = self.enterContext(closing(core.connect(path)))
+        competing.execute("PRAGMA busy_timeout=0")
+        channel = "UC" + "x" * 22
+        video = "abcdefghijk"
+        with owner:
+            entities.upsert_channel(owner, channel, status="terminated", status_reason="Closed", replace_status=True)
+            entities.upsert_video(owner, video, reaction="LIKE", source="youtube")
+        for subject, write, key, observation in (
+            ("video", entities.upsert_video, video, {"reaction": "INDIFFERENT", "source": "metadata"}),
+            ("channel", entities.upsert_channel, channel, {"replace_status": True}),
+        ):
+            with self.subTest(subject=subject):
+                attempts = []
+
+                def observe(statement: str) -> None:
+                    if attempts or not statement.strip().startswith("SELECT"):
+                        return
+                    try:
+                        with competing:
+                            write(competing, key, **observation)
+                    except sqlite3.OperationalError as exc:
+                        attempts.append(exc.sqlite_errorcode)
+                    else:
+                        attempts.append("committed")
+
+                owner.set_trace_callback(observe)
+                try:
+                    with owner:
+                        write(owner, key, title="Discovered")
+                finally:
+                    owner.set_trace_callback(None)
+                self.assertEqual(attempts, [sqlite3.SQLITE_BUSY])
+                with competing:
+                    write(competing, key, **observation)
+                with owner:
+                    write(owner, key, title="Again")
+        self.assertEqual(tuple(owner.execute("SELECT title, reaction FROM videos").fetchone()),
+                         ("Discovered", "INDIFFERENT"))
+        self.assertEqual(tuple(owner.execute("SELECT title, status, status_reason FROM channels").fetchone()), ("Again", "", ""))
+
+    def test_invalid_subjects_do_not_start_a_write(self) -> None:
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "library.sqlite3"
+        conn = self.enterContext(closing(migrated_connection(path)))
+        self.assertEqual(entities.upsert_channel(conn, "  "), "")
+        self.assertEqual(entities.upsert_video(conn, ""), "")
+        with self.assertRaisesRegex(ValueError, "clip IDs"):
+            entities.upsert_video(conn, "Ugk0123456789012345")
+        self.assertFalse(conn.in_transaction)

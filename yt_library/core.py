@@ -50,7 +50,6 @@ from .database import (
     SCHEMA as SCHEMA,
     SCHEMA_VERSION as SCHEMA_VERSION,
     VIDEO_VISIBILITY_CAPTURE_START as VIDEO_VISIBILITY_CAPTURE_START,
-    begin_write,
     connect,
     delete_playlist_and_orphaned_unwatched_videos,
     migrate_database as migrate_database,
@@ -156,6 +155,7 @@ from .sources.takeout import (
     takeout_key_from_path as takeout_key_from_path,
     takeout_watch_datetime,
 )
+from .storage import begin_write
 from .storage.entities import (
     channel_id_for_write,
     earliest_timestamp as earliest_timestamp,

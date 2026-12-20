@@ -8,7 +8,7 @@ from collections.abc import (
     Iterable as IterableCollection,
     Mapping,
 )
-from contextlib import nullcontext
+from contextlib import closing, nullcontext
 from contextvars import copy_context
 from functools import partial
 import importlib.metadata as importlib_metadata
@@ -32,6 +32,7 @@ from .plugin_storage import hosted_plugin_settings
 from .plugin_transport import PluginYoutubeSession as PluginYoutubeSession, YOUTUBE_VIDEO_ID
 from .request_pacing import QueueRateLimitStop, reports_http_429, request_paced_youtube_dl, stop_on_http_429
 from .search_hits import normalize_search_hit
+from .storage import begin_write
 from .storage.entities import upsert_video
 from .time_utils import utc_now
 from .worker_runs import WorkerRunRecorder
@@ -366,6 +367,20 @@ class PluginPlanningContext:
         }
 
 
+def _discovered_video_titles(videos: Iterable[Mapping[str, Any]]) -> dict[str, str]:
+    """Finish bounded plugin iteration and take the first title per ID before writing."""
+    titles: dict[str, str] = {}
+    for index, row in enumerate(videos):
+        if index >= 1000:
+            raise ValueError("At most 1000 videos may be discovered per call")
+        video_id = str(row.get("video_id") or "") if isinstance(row, Mapping) else ""
+        if not YOUTUBE_VIDEO_ID.fullmatch(video_id):
+            raise ValueError("Discovered videos require valid YouTube IDs")
+        if video_id not in titles:
+            titles[video_id] = str(row.get("title") or "")[:2000]
+    return titles
+
+
 class PluginWorkerRuntime:
     """Host-owned logging and cancellation surface for one plugin task."""
 
@@ -412,30 +427,22 @@ class PluginWorkerRuntime:
         """Add explicit discovered identities and queue metadata only for new videos."""
         from .core import enqueue_metadata_item
 
-        rows = list(videos)
-        if len(rows) > 1000:
-            raise ValueError("At most 1000 videos may be discovered per call")
-        for row in rows:
-            if not isinstance(row, Mapping) or not YOUTUBE_VIDEO_ID.fullmatch(str(row.get("video_id") or "")):
-                raise ValueError("Discovered videos require valid YouTube IDs")
-        conn = connect(self._db_path)
+        titles = _discovered_video_titles(videos)
+        if not titles:
+            return 0
         added = 0
-        try:
-            with conn:
-                for row in rows:
-                    video_id = str(row["video_id"])
-                    if conn.execute("SELECT 1 FROM videos WHERE video_id=?", (video_id,)).fetchone():
-                        continue
-                    title = str(row.get("title") or "")[:2000]
-                    upsert_video(conn, video_id, title=title, source="provided")
-                    enqueue_metadata_item(
-                        conn, video_id=video_id, current_title=title,
-                        metadata_source="provided", source_key=f"plugin:{self.plugin_id}",
-                        manual=False,
-                    )
-                    added += 1
-        finally:
-            conn.close()
+        with closing(connect(self._db_path)) as conn, conn:
+            begin_write(conn)
+            for video_id, title in titles.items():
+                if conn.execute("SELECT 1 FROM videos WHERE video_id=?", (video_id,)).fetchone():
+                    continue
+                upsert_video(conn, video_id, title=title, source="provided")
+                enqueue_metadata_item(
+                    conn, video_id=video_id, current_title=title,
+                    metadata_source="provided", source_key=f"plugin:{self.plugin_id}",
+                    manual=False,
+                )
+                added += 1
         return added
 
     def stop_requested(self) -> bool:

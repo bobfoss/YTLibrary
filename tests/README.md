@@ -139,7 +139,9 @@ Preserve worker-only metadata scheduling and CLI-only saved HTML support.
 response shapes, stable identities, repeated tokens and no-progress pages.
 [Entity storage](test_entity_storage.py) checks independent connections,
 caller rollback and fresh imports. Cover [plugin discovery](test_plugin_services.py)
-including row limits and queue failure. Compare the [broadcast rules](test_broadcasts.py)
+including row limits, a reused input object, competing writers and queue failure.
+Vary the order of partial and authoritative observations on separate connections.
+Compare the [broadcast rules](test_broadcasts.py)
 in Python and SQLite; keep the read-only archive display projection separate.
 
 [Activity storage](test_activity_storage.py) distinguishes preexisting source

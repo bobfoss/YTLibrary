@@ -122,7 +122,6 @@ from .core import (
     worker_queue_rows,
     worker_queue_rows_by_id,
 )
-from .database import begin_write
 from .network import ProxyUnavailableError, validated_socks5_proxy_url
 from .request_pacing import configure_request_pacing
 from .history_projection import prepare_history, prepare_video_playback
@@ -149,6 +148,7 @@ from .queries import (
     video_summaries_data,
 )
 from .sources.takeout import TakeoutSourceError
+from .storage import begin_write
 from .templates import load_template
 from .time_utils import valid_timezone_name
 from .worker_runs import WorkerRunRecorder

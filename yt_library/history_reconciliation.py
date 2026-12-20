@@ -6,8 +6,8 @@ from collections import Counter
 from collections.abc import Iterator
 import sqlite3
 
-from .database import begin_write
 from .history import history_match_type_for_identity, history_source_type_for_identity
+from .storage import begin_write
 from .time_utils import DEFAULT_DISPLAY_TIMEZONE, local_date_for_utc_instant, normalize_utc_timestamp, utc_now
 
 

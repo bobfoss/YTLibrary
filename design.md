@@ -1954,8 +1954,10 @@ Additive host features for acquisition plugins:
   follow-up work belonging to the same plugin through normal planning.
 - `video_discovery_v1` exposes `runtime.discover_videos([{video_id, title}])`.
   It adds observed identities only when missing and queues metadata; existing
-  canonical rows and watch occurrences are unchanged. Requests are limited to
-  1,000 explicitly validated video IDs.
+  canonical rows and watch occurrences are unchanged. Limit each request to
+  1,000 entries including duplicates. Snapshot the first title per validated
+  ID during iteration. Do not run plugin code under the writer reservation.
+  Check for existing videos and insert metadata jobs in the same transaction.
 
 Processes opt into hooks by listing their IDs in `hooks`. The current host
 events are:
@@ -2207,6 +2209,10 @@ choose a library there. For example, `merge_video` returns only the columns
 owned by the source merge. The writer in `storage/entities.py` resolves references and
 applies those values on the caller's connection without committing. The
 caller owns the transaction, including related rows and any queue outcome.
+For read-modify-write operations use `storage.begin_write` before reading
+the values to merge. A title-only update must not undo a concurrent change
+to reaction, channel status or other independent evidence. Reserve only the
+target library and keep acquisition outside that transaction.
 
 Both playlist writers share header normalization and persistence. A header
 check can confirm a zero count, but cannot clear a missing-library marker
@@ -2494,7 +2500,7 @@ due-work plan and does not start the dispatcher automatically. Plugins receive `
 does not define a generic rebuild hook.
 
 Queue plans that select candidates and report before/after counts use
-`database.begin_write` before those reads. Join the caller's transaction when one
+`storage.begin_write` before those reads. Join the caller's transaction when one
 already exists. Commit the jobs and queue events before starting dispatch.
 Admin actions use `LibraryHandler._transaction` for one database operation
 and `_enqueue_and_start` for work that starts immediately. Send success and

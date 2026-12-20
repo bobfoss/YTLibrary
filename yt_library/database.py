@@ -9,6 +9,7 @@ from pathlib import Path
 from .annotations import delete_unused_tags
 from .history import history_match_type_for_identity, history_source_type_for_identity
 from .schema import load_schema
+from .storage import begin_write as begin_write
 from .time_utils import utc_now
 
 
@@ -41,12 +42,6 @@ def connect(db_path: Path) -> sqlite3.Connection:
     conn.execute("PRAGMA synchronous = NORMAL")
     conn.execute("PRAGMA foreign_keys = ON")
     return conn
-
-
-def begin_write(conn: sqlite3.Connection) -> None:
-    """Reserve the writer before reading a plan, or join the caller's transaction."""
-    if not conn.in_transaction:
-        conn.execute("BEGIN IMMEDIATE")
 
 
 def delete_playlist_and_orphaned_unwatched_videos(
