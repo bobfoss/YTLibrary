@@ -5367,7 +5367,6 @@ def save_youtube_data_api_snapshot(
             video_id = str(item.video_id or "").strip()
             if not video_id:
                 continue
-            added_at = normalize_utc_timestamp(str(item.published_at or ""))
             upsert_video(
                 conn,
                 video_id,
@@ -5407,12 +5406,11 @@ def save_youtube_data_api_snapshot(
             conn.execute(
                 """
                 INSERT INTO playlist_items(
-                  playlist_id, position, video_id, membership_state,
-                  source_quality, added_at, added_at_source, updated_at
+                  playlist_id, position, video_id, membership_state, source_quality, updated_at
                 )
-                VALUES (?, ?, ?, 'current', 'youtube_api', ?, 'youtube_api', ?)
+                VALUES (?, ?, ?, 'current', 'youtube_api', ?)
                 """,
-                (playlist_id, position, video_id, added_at or None, now),
+                (playlist_id, position, video_id, now),
             )
             playlist_items_inserted += 1
         apply_added_dates(conn, playlist_id, [

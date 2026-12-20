@@ -2400,8 +2400,9 @@ null. Reorders preserve it; a confirmed removal/re-add starts a new membership.
 playlist update dates. `added_at_source` is `youtube_api`, `music_web`, `takeout`,
 or `unknown`. Migration preserves existing dates without guessing provenance.
 
-Date enrichment is narrower than membership reconciliation. Scans, account
-snapshots and scanned-playlist Takeout imports use `apply_added_dates` to
+Date enrichment is narrower than membership reconciliation. Account snapshots
+insert new memberships undated, with unknown date source. These rows, existing
+members, scans and scanned-playlist Takeout imports use `apply_added_dates` to
 index only the selected playlist for the current batch. A supplied occurrence
 must be unique in the batch. If present in the playlist it must identify one
 row and agree with any supplied video ID. Only a missing or unrecognized
