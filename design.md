@@ -669,7 +669,9 @@ On service startup, YTL follows this lifecycle:
 3. For an enabled plugin, require exactly one installed entry point with the
    configured name.
 4. Load its zero-argument factory, create the plugin object, and validate its
-   ID, Python API version, browser assets, and worker definitions.
+   ID, Python API version, browser assets, and worker definitions. The host
+   retains declared capabilities, required features, browser asset paths and
+   static worker definitions for that activation. Iterables may be one-shot.
 5. Prepare the settings copy, creating a missing implicit config as `{}`
    before `start(context)`. Neither step rewrites the YTL config. Contain
    preparation or startup failures as plugin state `error`.
@@ -1816,7 +1818,9 @@ Google reuses them across distinct watch occurrences.
 ### Host-owned worker queue
 
 A plugin may declare worker processes through a `worker_processes` iterable or
-zero-argument method. If any processes are declared, `plan_worker` and
+zero-argument method. Use a method for settings-dependent definitions. It
+must work before `start()` for validation and return a fresh iterable on each
+call, including after configuration is loaded. If any processes are declared, `plan_worker` and
 `run_worker` are required. The plugin does not create its own queue tables or
 untracked host threads.
 

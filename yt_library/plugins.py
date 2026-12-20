@@ -9,6 +9,7 @@ from collections.abc import (
     Mapping,
 )
 from contextlib import closing
+from copy import deepcopy
 from contextvars import copy_context
 from functools import partial
 import importlib.metadata as importlib_metadata
@@ -594,6 +595,15 @@ class _PluginRecord:
     instance: Any | None = None
     state: str = "configured"
     message: str = ""
+    required_host_features: frozenset[str] = frozenset()
+    capabilities: frozenset[str] = frozenset()
+    browser_assets: tuple[dict[str, str], ...] = ()
+    static_processes: tuple[dict[str, Any], ...] | None = ()
+
+    def worker_processes(self) -> list[dict[str, Any]]:
+        if self.static_processes is None:
+            return _worker_processes(self.instance, self.instance.worker_processes)
+        return [deepcopy(process) for process in self.static_processes]
 
 
 def _installed_entry_points() -> list[Any]:
@@ -1159,8 +1169,7 @@ def _plugin_admin_actions(
     return actions
 
 
-def _worker_processes(instance: Any) -> list[dict[str, Any]]:
-    raw_processes = getattr(instance, "worker_processes", ())
+def _worker_processes(instance: Any, raw_processes: Any) -> list[dict[str, Any]]:
     if callable(raw_processes):
         raw_processes = raw_processes()
     if isinstance(raw_processes, (str, bytes, Mapping)) or not isinstance(
@@ -1407,9 +1416,9 @@ class PluginManager:
                     f"Plugin API {api_version} is incompatible with host API {PLUGIN_API_VERSION}"
                 )
                 return
-            required_host_features = _required_host_features(instance)
+            record.required_host_features = _required_host_features(instance)
             missing_host_features = sorted(
-                required_host_features.difference(PLUGIN_HOST_FEATURES)
+                record.required_host_features.difference(PLUGIN_HOST_FEATURES)
             )
             if missing_host_features:
                 record.state = "incompatible"
@@ -1418,24 +1427,22 @@ class PluginManager:
                     + ", ".join(missing_host_features)
                 )
                 return
-            capabilities = {
-                str(value) for value in getattr(instance, "capabilities", ())
-            }
-            if "playlist_groups" in capabilities and not callable(
+            record.capabilities = frozenset(str(value) for value in getattr(instance, "capabilities", ()))
+            if "playlist_groups" in record.capabilities and not callable(
                 getattr(instance, "project_playlist_groups", None)
             ):
                 raise TypeError(
                     "Plugin playlist_groups capability requires "
                     "project_playlist_groups"
                 )
-            if "channel_groups" in capabilities and not callable(
+            if "channel_groups" in record.capabilities and not callable(
                 getattr(instance, "project_channel_groups", None)
             ):
                 raise TypeError(
                     "Plugin channel_groups capability requires "
                     "project_channel_groups"
                 )
-            _browser_assets(instance)
+            record.browser_assets = tuple(_browser_assets(instance))
             _browser_collection(record.plugin_id, instance)
             page = _browser_page(record.plugin_id, instance)
             if page and page["path"] != f"/{record.plugin_id}":
@@ -1443,7 +1450,9 @@ class PluginManager:
                     raise ValueError("Plugin page path conflicts with another plugin ID")
                 if self.has_browser_collection(page["path"]):
                     raise ValueError("Plugin page path is already in use")
-            _worker_processes(instance)
+            declarations = getattr(instance, "worker_processes", ())
+            processes = _worker_processes(instance, declarations)
+            record.static_processes = None if callable(declarations) else tuple(processes)
             context = PluginContext(
                 root=Path(__file__).resolve().parent.parent,
                 config_path=Path(
@@ -1484,33 +1493,33 @@ class PluginManager:
         if instance is None:
             return payload
         try:
-            return self._loaded_status(instance, payload.copy())
+            return self._loaded_status(record, payload.copy())
         except Exception as exc:
             payload["state"] = "error"
             payload["message"] = f"Status failed: {_plugin_diagnostic(exc)}"
             return payload
 
-    def _loaded_status(self, instance: Any, payload: dict[str, Any]) -> dict[str, Any]:
-        plugin_id = payload["id"]
+    def _loaded_status(self, record: _PluginRecord, payload: dict[str, Any]) -> dict[str, Any]:
+        plugin_id = record.plugin_id
+        instance = record.instance
         payload.update(
             {
                 "name": str(getattr(instance, "plugin_name", plugin_id)),
                 "version": str(getattr(instance, "plugin_version", "")),
                 "apiVersion": int(getattr(instance, "plugin_api_version", 0)),
-                "capabilities": sorted(str(value) for value in getattr(instance, "capabilities", ())),
-                "requiredHostFeatures": sorted(_required_host_features(instance)),
+                "capabilities": sorted(record.capabilities),
+                "requiredHostFeatures": sorted(record.required_host_features),
             }
         )
-        browser_assets = _browser_assets(instance)
-        if browser_assets:
-            payload["browserAssets"] = browser_assets
+        if record.browser_assets:
+            payload["browserAssets"] = record.browser_assets
         collection = _browser_collection(plugin_id, instance)
         if collection:
             payload["browserCollection"] = collection
         page = _browser_page(plugin_id, instance)
         if page:
             payload["browserPage"] = page
-        worker_processes = _worker_processes(instance)
+        worker_processes = record.worker_processes()
         if worker_processes:
             payload["workerProcesses"] = self._worker_process_statuses(
                 plugin_id,
@@ -1665,7 +1674,7 @@ class PluginManager:
         return next(
             (
                 process
-                for process in _worker_processes(record.instance)
+                for process in record.worker_processes()
                 if process["id"] == worker_id
             ),
             None,
@@ -1676,7 +1685,7 @@ class PluginManager:
         for plugin_id, record in self._records.items():
             if record.instance is None:
                 continue
-            for process in _worker_processes(record.instance):
+            for process in record.worker_processes():
                 definitions[(plugin_id, process["id"])] = process
         return definitions
 
@@ -1984,8 +1993,7 @@ class PluginManager:
             return 503, "application/json; charset=utf-8", _asset_error(
                 f"Plugin is unavailable: {plugin_id}"
             )
-        assets = {asset["path"]: asset for asset in _browser_assets(record.instance)}
-        if path not in assets:
+        if not any(asset["path"] == path for asset in record.browser_assets):
             return 404, "application/json; charset=utf-8", _asset_error(
                 f"Unknown plugin browser asset: {plugin_id}/{path}"
             )
@@ -2370,9 +2378,7 @@ class PluginManager:
         for plugin_id in sorted(self._records):
             record = self._records[plugin_id]
             instance = record.instance
-            if instance is None or capability not in {
-                str(value) for value in getattr(instance, "capabilities", ())
-            }:
+            if instance is None or capability not in record.capabilities:
                 continue
             try:
                 status = instance.status()

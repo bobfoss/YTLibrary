@@ -9,8 +9,8 @@ import tempfile
 
 
 # Ratchet independently as characterization grows. These are floors, not targets.
-STATEMENT_FLOOR = 95.1
-BRANCH_FLOOR = 91.3
+STATEMENT_FLOOR = 95.6
+BRANCH_FLOOR = 92.3
 PROTECTED = {
     "yt_library/playlist_dates.py",
     "yt_library/playlist_membership.py",
@@ -62,6 +62,7 @@ PROTECTED = {
     "yt_library/plugins.py::PluginWorkerRuntime.log", "yt_library/plugins.py::PluginWorkerRuntime._interrupt_access_failure",
     "yt_library/plugin_transport.py", "yt_library/core.py::request_bytes",
     "yt_library/network.py::read_response_bytes",
+    "yt_library/plugins.py::_PluginRecord.worker_processes",
     "yt_library/plugins.py::_asset_error", "yt_library/plugins.py::_plugin_diagnostic",
     "yt_library/plugins.py::plugin_json_bytes", "yt_library/plugins.py::PluginManager._record_status",
     "yt_library/plugins.py::PluginManager._loaded_status", "yt_library/plugins.py::PluginManager.handle_api",
@@ -134,6 +135,12 @@ PROTECTED = {
     "yt_library/server.py::LibraryHandler.do_PUT", "yt_library/server.py::LibraryHandler.do_DELETE",
     "yt_library/server.py::LibraryHandler._handle_package_post", "yt_library/server.py::LibraryHandler.translate_path",
     "yt_library/server.py::LibraryHandler._handle_admin_get",
+    "yt_library/plugins.py::_browser_assets", "yt_library/plugins.py::_browser_collection",
+    "yt_library/plugins.py::_required_host_features", "yt_library/plugins.py::_installed_entry_points",
+    "yt_library/plugins.py::_plugin_admin_inputs", "yt_library/plugins.py::_plugin_admin_actions",
+    "yt_library/plugins.py::_plugin_admin_metrics", "yt_library/plugins.py::_plugin_admin_settings",
+    "yt_library/plugins.py::_worker_processes", "yt_library/plugins.py::PluginManager.process_definition",
+    "yt_library/plugins.py::PluginManager.process_definitions",
     "yt_library/plugins.py::_normalized_navigation_group_projection", "yt_library/plugins.py::_navigation_memberships_for_known_identifiers",
     "yt_library/plugins.py::PluginManager._project_navigation_groups", "yt_library/plugins.py::PluginManager.project_playlist_groups",
     "yt_library/plugins.py::PluginManager.project_channel_groups", "yt_library/plugins.py::PluginManager.playlist_ids_for_group",

@@ -2,7 +2,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock
 
-from yt_library.plugins import PluginManager, _browser_collection, _browser_page
+from yt_library.plugins import PluginManager, _PluginRecord, _browser_collection, _browser_page
 from tests.test_plugins import FakePlugin, FakeEntryPoint
 from yt_library.server import LibraryHandler
 
@@ -11,8 +11,8 @@ class BrowserCollectionTests(unittest.TestCase):
     def setUp(self) -> None:
         self.manager = PluginManager({"plugins": {}}, entry_points=[])
         self.plugin = SimpleNamespace(browser_collection={"label": "Example records"}, status=lambda: {})
-        self.record = SimpleNamespace(plugin_id="example", configured={"enabled": True},
-                                      instance=self.plugin, state="loaded", message="")
+        self.record = _PluginRecord(plugin_id="example", configured={"enabled": True},
+                                    instance=self.plugin, state="loaded")
         self.manager._records["example"] = self.record
 
     def test_collection_metadata_and_routes_require_enabled_loaded_plugin(self) -> None:
@@ -125,7 +125,7 @@ class BrowserCollectionTests(unittest.TestCase):
         self.plugin.browser_page = {"label": "Example", "path": "/reports"}
         plugin = FakePlugin()
         plugin.browser_page = {"label": "Second", "path": "/reports"}
-        record = SimpleNamespace(plugin_id="subtitles", configured={"enabled": True}, state="pending", instance=None)
+        record = _PluginRecord(plugin_id="subtitles", configured={"enabled": True}, state="pending")
         self.manager._load_plugin(record, FakeEntryPoint(lambda: plugin))
         self.assertEqual(record.state, "error")
         self.assertIn("already in use", record.message)
