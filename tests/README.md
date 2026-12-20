@@ -88,6 +88,9 @@ can see, not just the final run status. Include mixed batches and retries.
 Run [Takeout playlist tests](test_takeout_playlists.py) through both CLI
 commands. Compare unscanned seeds, dates after a scan, stale or unmatched
 rows, ambiguous occurrences, tombstones, rollback and connection lifetime.
+Check [history and subscription exports](test_takeout_sources.py) with JSON
+and HTML inputs. [Public links](test_links.py) must round-trip across source
+and query consumers without loading the application for a read-only import.
 
 [Hosted storage (R7)](test_plugin_storage.py) activates a fake plugin with its
 own SQLite database. Use identical keys with different values across libraries,

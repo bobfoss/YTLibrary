@@ -6,13 +6,11 @@ from __future__ import annotations
 import argparse
 import base64
 import binascii
-import csv
 import hashlib
 import html
 import http.cookiejar
 import http.server
 import importlib.metadata
-import io
 import json
 import re
 import shutil
@@ -56,7 +54,30 @@ from .database import (
     migrate_database as migrate_database,
     worker_queue_order_sql,
 )
-from .history import history_match_type_for_identity, history_source_type_for_identity
+from .history import (
+    history_match_type_for_identity,
+    history_match_type_label as history_match_type_label,
+    history_source_type_for_identity,
+    history_source_type_label as history_source_type_label,
+    history_time_quality_label as history_time_quality_label,
+    history_time_quality_note as history_time_quality_note,
+)
+from .links import (
+    absolute_url,
+    archivarix_media_url as archivarix_media_url,
+    extract_video_id,
+    first_channel_alias as first_channel_alias,
+    is_canonical_youtube_channel_id,
+    preferred_youtube_channel_reference as preferred_youtube_channel_reference,
+    preferred_youtube_channel_url as preferred_youtube_channel_url,
+    wayback_video_url as wayback_video_url,
+    youtube_channel_id_from_url,
+    youtube_channel_ref_from_url,
+    youtube_channel_url,
+    youtube_path_url,
+    youtube_playlist_url as youtube_playlist_url,
+    youtube_video_url as youtube_video_url,
+)
 from .broadcasts import broadcast_recheck_due, effective_broadcast_status_sql
 from .library.channels import (
     ChannelPageObservation,
@@ -65,7 +86,9 @@ from .library.channels import (
     normalize_channel_notification_level,
 )
 from .library.playlists import (
-    PLAYLIST_MATCH_TYPE_NOTES,
+    PLAYLIST_MATCH_TYPE_NOTES as PLAYLIST_MATCH_TYPE_NOTES,
+    playlist_match_type_label as playlist_match_type_label,
+    playlist_match_type_note as playlist_match_type_note,
     PlaylistHeader,
     membership_is_complete,
     merge_youtube_playlist_updated_date as merge_youtube_playlist_updated_date,
@@ -102,7 +125,19 @@ from .request_pacing import (
 )
 from .time_utils import normalize_utc_timestamp, utc_days_ago, utc_now
 from .sources import takeout
-from .sources.takeout import normalized_playlist_title as normalized_playlist_title, read_zip_member_text
+from .sources.takeout import (
+    find_takeout_zip as find_takeout_zip,
+    find_takeout_zips as find_takeout_zips,
+    load_takeout_history_source as load_takeout_history_source,
+    load_takeout_history_sources,
+    load_takeout_subscriptions,
+    normalized_playlist_title as normalized_playlist_title,
+    parse_takeout_watch_history_text,
+    read_zip_member_text,
+    strip_html_fragment as strip_html_fragment,
+    takeout_key_from_path as takeout_key_from_path,
+    takeout_watch_datetime,
+)
 from .playlist_dates import apply_added_dates
 from .worker_runs import WorkerRunRecorder
 from .playlist_membership import AmbiguousMembershipError, reconcile_memberships
@@ -130,38 +165,6 @@ RECENT_HISTORY_OVERLAP_DAYS = 2
 DEFAULT_DISPLAY_TIMEZONE = "UTC"
 
 
-PLAYLIST_MATCH_TYPE_LABELS = {
-    "ambiguous_hidden_candidate": "Takeout candidate",
-    "ambiguous_hidden_slot": "hidden slot",
-    "inferred_hidden_slot": "restored from Takeout",
-}
-
-HISTORY_SOURCE_TYPE_LABELS = {
-    "takeout_my_activity_youtube": "Takeout + My Activity + YouTube",
-    "takeout_my_activity": "Takeout + My Activity",
-    "takeout_youtube": "Takeout + YouTube",
-    "my_activity_youtube": "My Activity + YouTube",
-    "my_activity": "My Activity",
-    "takeout": "Takeout",
-    "youtube": "YouTube",
-}
-HISTORY_MATCH_TYPE_LABELS = {
-    "video_id_time_date": "matched by video/time and video/date",
-    "video_id_time": "matched by video/time",
-    "video_id_date": "matched by video/date",
-    "my_activity_only": "My Activity only",
-    "takeout_only": "Takeout only",
-    "youtube_only": "YouTube only",
-}
-HISTORY_TIME_QUALITY_LABELS = {
-    "exact": "exact time",
-    "date_only": "date only",
-    "unknown": "time unknown",
-}
-HISTORY_TIME_QUALITY_NOTES = {
-    "unknown": "YouTube history entry had no watch date; observed_at is fetch time",
-}
-
 LIKED_VIDEOS_PLAYLIST_ID = "LL"
 @dataclass(frozen=True)
 class GroupNode:
@@ -186,30 +189,6 @@ def normalize_playlist_visibility(value: str) -> str:
 def split_playlist_owner_visibility(value: str) -> tuple[str, str]:
     visibility = normalize_playlist_visibility(value)
     return ("", visibility) if visibility else ((value or "").strip(), "")
-
-
-def playlist_match_type_note(match_type: str) -> str:
-    return PLAYLIST_MATCH_TYPE_NOTES.get(match_type or "", "")
-
-
-def playlist_match_type_label(match_type: str) -> str:
-    return PLAYLIST_MATCH_TYPE_LABELS.get(match_type or "", "")
-
-
-def history_source_type_label(source_type: str) -> str:
-    return HISTORY_SOURCE_TYPE_LABELS.get(source_type or "", source_type or "")
-
-
-def history_match_type_label(match_type: str) -> str:
-    return HISTORY_MATCH_TYPE_LABELS.get(match_type or "", match_type or "")
-
-
-def history_time_quality_label(time_quality: str) -> str:
-    return HISTORY_TIME_QUALITY_LABELS.get(time_quality or "", time_quality or "")
-
-
-def history_time_quality_note(time_quality: str) -> str:
-    return HISTORY_TIME_QUALITY_NOTES.get(time_quality or "", "")
 
 
 def playlist_entry_is_unavailable(title: str, availability: str = "") -> bool:
@@ -339,111 +318,6 @@ def playlist_scan_requires_exact_count(
         owner_channel_id = (known_owner_channel_id or "").strip()
         visibility = (known_visibility or "").strip()
     return not (owner_channel_id and not visibility)
-
-
-def youtube_channel_id_from_url(value: str) -> str:
-    value = (value or "").strip()
-    if not value:
-        return ""
-    found = re.search(r"(?:youtube\.com|youtu\.be)/(?:channel/)?(UC[A-Za-z0-9_-]{20,})", value)
-    if found:
-        return found.group(1)
-    found = re.search(r"(?:^|[/?&=])(UC[A-Za-z0-9_-]{20,})(?:$|[/?&#])", value)
-    return found.group(1) if found else ""
-
-
-def is_canonical_youtube_channel_id(value: str) -> bool:
-    return bool(
-        re.fullmatch(r"(?:UC|HC)[A-Za-z0-9_-]{20,}", (value or "").strip())
-    )
-
-
-def youtube_channel_url(channel_id: str) -> str:
-    channel_id = (channel_id or "").strip()
-    if not channel_id:
-        return ""
-    if channel_id.startswith(("http://", "https://")):
-        return channel_id
-    if channel_id.startswith("@"):
-        return f"https://www.youtube.com/{channel_id}"
-    if channel_id.startswith(("c/", "user/")):
-        return f"https://www.youtube.com/{channel_id}"
-    return f"https://www.youtube.com/channel/{channel_id}"
-
-
-def first_channel_alias(aliases: str) -> str:
-    alias = next(
-        (value.strip() for value in (aliases or "").split(",") if value.strip()),
-        "",
-    )
-    lower_alias = alias.casefold()
-    for prefix in (
-        "https://www.youtube.com/",
-        "http://www.youtube.com/",
-        "https://youtube.com/",
-        "http://youtube.com/",
-        "www.youtube.com/",
-        "youtube.com/",
-    ):
-        if lower_alias.startswith(prefix):
-            alias = alias[len(prefix) :]
-            break
-    return alias
-
-
-def preferred_youtube_channel_reference(channel_id: str, aliases: str = "") -> str:
-    return first_channel_alias(aliases) or (channel_id or "").strip()
-
-
-def preferred_youtube_channel_url(channel_id: str, aliases: str = "") -> str:
-    return youtube_channel_url(preferred_youtube_channel_reference(channel_id, aliases))
-
-
-def youtube_video_url(video_id: str, playlist_id: str = "") -> str:
-    video_id = (video_id or "").strip()
-    if not video_id:
-        return ""
-    url = f"https://www.youtube.com/watch?v={urllib.parse.quote(video_id)}"
-    if playlist_id:
-        url += f"&list={urllib.parse.quote(playlist_id)}"
-    return url
-
-
-def youtube_playlist_url(playlist_id: str) -> str:
-    playlist_id = (playlist_id or "").strip()
-    return f"https://www.youtube.com/playlist?list={urllib.parse.quote(playlist_id)}" if playlist_id else ""
-
-
-def archivarix_media_url(video_id: str) -> str:
-    return (
-        f"https://web.archive.org/web/2oe_/http://wayback-fakeurl.archive.org/yt/{video_id}"
-        if video_id
-        else ""
-    )
-
-
-def wayback_video_url(video_id: str, capture_at: str | None) -> str:
-    if not video_id or not capture_at:
-        return ""
-    stamp = re.sub(r"[^0-9]", "", capture_at)[:14]
-    return f"https://web.archive.org/web/{stamp}/{youtube_video_url(video_id)}" if len(stamp) == 14 else ""
-
-
-def youtube_channel_ref_from_url(value: str) -> str:
-    value = html.unescape((value or "").strip())
-    channel_id = youtube_channel_id_from_url(value)
-    if channel_id:
-        return channel_id
-    parsed = urllib.parse.urlparse(value)
-    path = parsed.path if parsed.scheme or parsed.netloc else value
-    parts = [part for part in path.strip("/").split("/") if part]
-    if not parts:
-        return ""
-    if parts[0].startswith("@"):
-        return parts[0]
-    if parts[0] in {"c", "user"} and len(parts) > 1:
-        return f"{parts[0]}/{parts[1]}"
-    return ""
 
 
 def merge_channel_value(existing: str, incoming: str) -> str:
@@ -1390,13 +1264,6 @@ def pick_thumbnail(thumbnails: list[dict[str, Any]]) -> str:
         return ""
     best = max(candidates, key=lambda item: int(item.get("width") or 0))
     return html.unescape(best["url"])
-
-
-def absolute_url(value: str) -> str:
-    value = (value or "").strip()
-    if value.startswith("//"):
-        return f"https:{value}"
-    return value
 
 
 def content_text(value: Any) -> str:
@@ -2690,20 +2557,6 @@ def history_date_from_label(label: str, today: date | None = None) -> str:
     return ""
 
 
-TZ_OFFSETS = {
-    "UTC": "+00:00",
-    "GMT": "+00:00",
-    "PST": "-08:00",
-    "PDT": "-07:00",
-    "MST": "-07:00",
-    "MDT": "-06:00",
-    "CST": "-06:00",
-    "CDT": "-05:00",
-    "EST": "-05:00",
-    "EDT": "-04:00",
-}
-
-
 def local_date_for_utc_instant(value: str, timezone_name: str) -> str:
     if not value:
         return ""
@@ -2757,28 +2610,6 @@ def history_upload_date_conflicts(
             (video_id, published_date),
         )
     ]
-
-
-def takeout_watch_datetime(watched_at: str) -> str:
-    cleaned = re.sub(r"\s+", " ", watched_at).strip()
-    iso_match = re.match(r"^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}:\d{2})(?:\.\d+)?(Z|[+-]\d{2}:\d{2})$", cleaned)
-    if iso_match:
-        offset = "+00:00" if iso_match.group(3) == "Z" else iso_match.group(3)
-        return normalize_utc_timestamp(f"{iso_match.group(1)}T{iso_match.group(2)}{offset}")
-    match = re.match(r"^(.*)\s+([A-Z]{2,5})$", cleaned)
-    if not match:
-        return ""
-    datetime_text, tz_name = match.groups()
-    offset = TZ_OFFSETS.get(tz_name)
-    if not offset:
-        return ""
-    for fmt in ("%b %d, %Y, %I:%M:%S %p", "%B %d, %Y, %I:%M:%S %p"):
-        try:
-            parsed = datetime.strptime(datetime_text, fmt)
-            return normalize_utc_timestamp(parsed.strftime("%Y-%m-%dT%H:%M:%S") + offset)
-        except ValueError:
-            continue
-    return ""
 
 
 def bounded_int(value: Any, minimum: int = 0, maximum: int = 100) -> int:
@@ -3079,18 +2910,6 @@ def extract_channel_thumbnail_url(initial_data: dict[str, Any]) -> str:
                 url = pick_thumbnail(thumbnail.get("thumbnails", []))
                 if url:
                     return url
-    return ""
-
-
-def youtube_path_url(value: str) -> str:
-    if not value:
-        return ""
-    if value.startswith("http://") or value.startswith("https://"):
-        if value.startswith("http://www.youtube.com/") or value.startswith("http://youtube.com/"):
-            return "https://" + value[len("http://") :]
-        return value
-    if value.startswith("/"):
-        return f"https://www.youtube.com{value}"
     return ""
 
 
@@ -10420,132 +10239,6 @@ def import_takeout_playlists_zip(conn: sqlite3.Connection, zip_path: Path) -> di
         )
 
 
-def strip_html_fragment(value: str) -> str:
-    value = re.sub(r"<[^>]+>", "", value)
-    value = html.unescape(value)
-    return re.sub(r"\s+", " ", value.replace("\xa0", " ")).strip()
-
-
-def extract_video_id(value: str) -> str:
-    parsed = urllib.parse.urlparse(html.unescape(value))
-    if parsed.netloc.endswith("youtube.com") and parsed.path == "/watch":
-        return (urllib.parse.parse_qs(parsed.query).get("v") or [""])[0]
-    if parsed.netloc.endswith("youtube.com") and parsed.path.startswith(("/shorts/", "/embed/")):
-        return parsed.path.strip("/").split("/", 1)[1].split("/", 1)[0]
-    if parsed.netloc == "youtu.be":
-        return parsed.path.strip("/")
-    return ""
-
-
-def parse_takeout_watch_history_text(text: str) -> list[dict[str, str]]:
-    stripped = text.lstrip()
-    if stripped.startswith("["):
-        rows: list[dict[str, str]] = []
-        try:
-            records = json.loads(text)
-        except json.JSONDecodeError:
-            records = []
-        for record in records if isinstance(records, list) else []:
-            if not isinstance(record, dict):
-                continue
-            url = str(record.get("titleUrl") or "")
-            video_id = extract_video_id(url)
-            if not video_id:
-                continue
-            title = str(record.get("title") or "").strip()
-            title = re.sub(r"^Watched\s+", "", title, flags=re.I).strip()
-            subtitles = record.get("subtitles") if isinstance(record.get("subtitles"), list) else []
-            channel = ""
-            channel_url = ""
-            if subtitles and isinstance(subtitles[0], dict):
-                channel = str(subtitles[0].get("name") or "")
-                channel_url = str(subtitles[0].get("url") or "")
-            rows.append(
-                {
-                    "url": url,
-                    "video_id": video_id,
-                    "title": video_title_or_blank(title, video_id),
-                    "channel_id": youtube_channel_id_from_url(channel_url),
-                    "channel_url": channel_url,
-                    "channel": channel,
-                    "watched_at": str(record.get("time") or ""),
-                }
-            )
-        return rows
-
-    action = r"(Watched|Viewed)"
-    sep = r"(?:\s|&nbsp;|\xa0)*"
-    anchor = r'<a href="([^"]+)">(.*?)</a>'
-    pattern = re.compile(
-        action + sep + anchor + r"<br>(?:" + anchor + r"<br>)?([^<]+)<br>",
-        re.IGNORECASE | re.DOTALL,
-    )
-    rows: list[dict[str, str]] = []
-    for match in pattern.finditer(text):
-        url = html.unescape(match.group(2))
-        video_id = extract_video_id(url)
-        if not video_id:
-            continue
-        rows.append(
-            {
-                "url": url,
-                "video_id": video_id,
-                "title": strip_html_fragment(match.group(3)),
-                "channel_id": youtube_channel_id_from_url(html.unescape(match.group(4) or "")),
-                "channel_url": html.unescape(match.group(4) or ""),
-                "channel": strip_html_fragment(match.group(5) or ""),
-                "watched_at": strip_html_fragment(match.group(6)),
-            }
-        )
-    return rows
-
-
-def takeout_key_from_path(path: Path) -> str:
-    found = re.search(r"takeout-([0-9]{8}T[0-9]{6}Z)", path.name, re.I)
-    if found:
-        return found.group(1)
-    return ""
-
-
-def find_takeout_zips(path: Path) -> list[Path]:
-    if path.is_file() and path.suffix.lower() == ".zip":
-        return [path]
-    if path.is_dir():
-        return sorted(path.glob("takeout-*.zip"), key=lambda item: takeout_key_from_path(item) or item.name)
-    return []
-
-
-def find_takeout_zip(path: Path) -> Path | None:
-    zips = find_takeout_zips(path)
-    return zips[-1] if zips else None
-
-
-def load_takeout_subscriptions(takeout_path: Path) -> list[dict[str, str]]:
-    rows: list[dict[str, str]] = []
-    for zip_path in find_takeout_zips(takeout_path):
-        with zipfile.ZipFile(zip_path) as zf:
-            text = read_zip_member_text(zf, "subscriptions/subscriptions.csv")
-        if not text:
-            continue
-        for row in csv.DictReader(io.StringIO(text)):
-            channel_id = (row.get("Channel Id") or row.get("Channel ID") or "").strip()
-            channel_url = (row.get("Channel Url") or row.get("Channel URL") or "").strip()
-            if not channel_id:
-                channel_id = youtube_channel_id_from_url(channel_url)
-            if not channel_id:
-                continue
-            rows.append(
-                {
-                    "channel_id": channel_id,
-                    "channel_url": channel_url,
-                    "title": (row.get("Channel Title") or "").strip(),
-                }
-            )
-        if rows:
-            break
-    return rows
-
-
 def sync_takeout_subscriptions(conn: sqlite3.Connection, takeout_path: Path) -> None:
     existing = conn.execute("SELECT COUNT(*) FROM channels WHERE subscribed = 1").fetchone()[0]
     if existing:
@@ -10565,46 +10258,6 @@ def sync_takeout_subscriptions(conn: sqlite3.Connection, takeout_path: Path) -> 
         )
         if channel_id:
             conn.execute("UPDATE channels SET subscribed = 1 WHERE channel_id = ?", (channel_id,))
-
-
-def load_takeout_history_source(takeout_path: Path, requested_key: str = "") -> tuple[str, str]:
-    zip_path = find_takeout_zip(takeout_path)
-    if zip_path:
-        history_key = requested_key or takeout_key_from_path(zip_path)
-        with zipfile.ZipFile(zip_path) as zf:
-            watch_text = read_zip_member_text(zf, "history/watch-history.json")
-            if not watch_text:
-                watch_text = read_zip_member_text(zf, "history/watch-history.html")
-        if not watch_text:
-            raise SystemExit(f"Takeout watch history file not found in {zip_path}")
-        if not history_key:
-            raise SystemExit(f"Could not derive Takeout history key from {zip_path.name}")
-        return history_key, watch_text
-
-    history_dir = takeout_path / "history"
-    watch_file = history_dir / "watch-history.html"
-    if not watch_file.exists():
-        raise SystemExit(f"Takeout watch history file not found in {history_dir}")
-    history_key = requested_key or takeout_key_from_path(takeout_path) or takeout_path.name
-    watch_text = watch_file.read_text(encoding="utf-8", errors="replace") if watch_file.exists() else ""
-    return history_key, watch_text
-
-
-def load_takeout_history_sources(takeout_path: Path, requested_key: str = "") -> list[tuple[Path | None, str, str]]:
-    if requested_key:
-        source_zip = find_takeout_zip(takeout_path)
-        source_path = source_zip or takeout_path
-        history_key, watch_text = load_takeout_history_source(source_path, requested_key)
-        return [(source_zip, history_key, watch_text)]
-    zips = find_takeout_zips(takeout_path)
-    if zips:
-        sources = []
-        for zip_path in zips:
-            history_key, watch_text = load_takeout_history_source(zip_path, "")
-            sources.append((zip_path, history_key, watch_text))
-        return sources
-    history_key, watch_text = load_takeout_history_source(takeout_path, "")
-    return [(None, history_key, watch_text)]
 
 
 def existing_takeout_history_event_keys(conn: sqlite3.Connection) -> set[tuple[str, str]]:

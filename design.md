@@ -63,7 +63,8 @@ The compatibility CLI shim is `yt_library_manager.py`. Use these owners in
 | Thumbnail publication, stored routes and file resolution | `thumbnails.py` |
 | Fresh SQLite schema and in-place upgrades | `schema.sql`, `schema.py`, `database.py` |
 | Acquisition, SQLite write adapters and queue planning | `core.py`, `my_activity.py`, `youtube_data_api.py` |
-| Takeout playlist readers, CSV matching and timestamp normalization | `sources/takeout.py`, `time_utils.py` |
+| Takeout archive selection, playlist, subscription and watch-history readers | `sources/takeout.py` |
+| External media links, channel references and UTC helpers | `links.py`, `time_utils.py` |
 | Source priority, observation authority and canonical classification | `library/videos.py`, `library/channels.py`, `library/playlists.py`, `library/recovery.py`, `broadcasts.py` |
 | Membership identity and date enrichment | `playlist_membership.py`, `playlist_dates.py` |
 | History identities, merged occurrences and playback summaries | `history.py`, `history_projection.py` |
@@ -71,6 +72,11 @@ The compatibility CLI shim is `yt_library_manager.py`. Use these owners in
 | Dispatch, run persistence, network policy and pacing | `workers/`, `worker_runs.py`, `network.py`, `request_pacing.py` |
 | Optional integrations and package management | `plugins.py`, `plugin_storage.py`, `plugin_transport.py`, `plugin_history.py`, `plugin_packages.py`, `plugin_installation.py` |
 | Browser, Admin and shared rendering | `templates/`; see [shared presentation](#shared-presentation) |
+
+Read models import labels, canonical classifiers and link helpers from their
+owners. Keep `queries.py` independent of the acquisition, database bootstrap
+and worker modules. Takeout readers may reuse those pure helpers, but never
+decide where to persist evidence.
 
 On Windows, service lifecycle has two layers. `scripts/service.ps1` is the
 authoritative controller for queue intent, serialized start/stop/restart,

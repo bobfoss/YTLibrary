@@ -8,11 +8,24 @@ import re
 from typing import Any
 
 
+PLAYLIST_MATCH_TYPE_LABELS = {
+    "ambiguous_hidden_candidate": "Takeout candidate",
+    "ambiguous_hidden_slot": "hidden slot",
+    "inferred_hidden_slot": "restored from Takeout",
+}
 PLAYLIST_MATCH_TYPE_NOTES = {
     "ambiguous_hidden_candidate": "missing from current playable scan; hidden slot mapping is ambiguous",
     "ambiguous_hidden_slot": "current hidden slot has no exposed video ID",
     "inferred_hidden_slot": "matched hidden current slot to missing Takeout video by ordered equal counts",
 }
+
+
+def playlist_match_type_note(match_type: str) -> str:
+    return PLAYLIST_MATCH_TYPE_NOTES.get(match_type or "", "")
+
+
+def playlist_match_type_label(match_type: str) -> str:
+    return PLAYLIST_MATCH_TYPE_LABELS.get(match_type or "", "")
 
 
 def merge_youtube_playlist_updated_date(

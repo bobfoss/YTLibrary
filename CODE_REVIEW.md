@@ -427,6 +427,11 @@ bootstrap, the file-serving boundary and playlist date acquisition and matching.
 | `plugin_transport.py` / `plugin_installation.py` | 63.04 / 43.48 and 68.18 / 53.12 | Fake HTTP/session expiry, preparation and post-apply verification |
 | `scripts/service_runtime.py` | 65.56 / 47.83 | Simulate restarts, hold preservation and interrupted run state; controller QA separately |
 
+The [Takeout reader](yt_library/sources/takeout.py) and [link helpers](yt_library/links.py)
+are independent of persistence. Queries use the history and playlist owners
+for evidence labels and the video owner for availability. A clean-process test
+checks that importing queries does not load core or the application.
+
 ## Proposed physical layout
 
 This is a destination for demonstrated boundaries, **not** an instruction to

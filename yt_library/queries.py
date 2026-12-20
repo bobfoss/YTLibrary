@@ -29,18 +29,21 @@ from .history_projection import (
     WATCH_SUMMARY_SQL, apply_history_metadata, history_video_metadata, listen_summaries, prepare_history,
     prepare_search_history,
 )
-from .core import (
-    archivarix_media_url,
+from .history import (
     history_match_type_label,
     history_source_type_label,
     history_time_quality_label,
     history_time_quality_note,
-    playlist_match_type_label,
-    playlist_match_type_note,
-    preferred_youtube_channel_reference,
-    preferred_youtube_channel_url,
+)
+from .library.playlists import playlist_match_type_label, playlist_match_type_note
+from .library.videos import (
     video_availability_category as _video_availability_category,
     video_availability_category_sql as _video_availability_category_sql,
+)
+from .links import (
+    archivarix_media_url,
+    preferred_youtube_channel_reference,
+    preferred_youtube_channel_url,
     wayback_video_url,
     youtube_channel_ref_from_url,
     youtube_playlist_url,
