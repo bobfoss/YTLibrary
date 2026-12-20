@@ -108,6 +108,7 @@ PROTECTED = {
     "yt_library/queries.py::_select_omni_candidates", "yt_library/queries.py::_filter_omni_candidates",
     "yt_library/queries.py::_group_omni_page", "yt_library/queries.py::_hydrate_omni_page",
     "yt_library/queries.py::search_omni", "yt_library/queries.py::clip_detail_data",
+    "yt_library/queries.py::_clip_items", "yt_library/queries.py::_hydrate_clips",
     "yt_library/queries.py::_group_predicates", "yt_library/queries.py::_search_match_tables",
     "yt_library/queries.py::_clip_candidates", "yt_library/queries.py::_playlist_candidates",
     "yt_library/queries.py::_channel_candidates", "yt_library/queries.py::_hidden_slot_candidates",

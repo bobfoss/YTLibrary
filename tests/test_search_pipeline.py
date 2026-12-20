@@ -11,6 +11,7 @@ from urllib.parse import urlencode
 from tests.library_fixture import CHANNEL, CLIP, PLAYLIST, VIDEO, create_library
 from tests.offline_service import OfflineService
 from yt_library import core, queries, server
+from yt_library.annotations import save_entity_annotation
 from yt_library.history_projection import normalize_events
 from yt_library.plugins import DisabledSearchPluginError, PartialVideoSearchError
 from yt_library.search_request import SearchEvidence, SearchRequest, VideoFilters
@@ -237,6 +238,37 @@ class SearchPipelineTests(unittest.TestCase):
             field = "video_partial_min_percent" if search is queries.omni_search_data else "partial_min_percent"
             self.assertEqual(search(self.conn, query="", **{field: "bad"}), search(self.conn, query=""))
         self.assertIsNone(queries.clip_detail_data(self.conn, CLIP[:8]))
+
+    def test_clip_detail_is_exact_even_when_search_pages_hide_it(self) -> None:
+        with self.conn:
+            self.conn.executemany(
+                "INSERT INTO clips(clip_id,title,source_video_id) VALUES(?,?,?)",
+                [(CLIP + str(i), f"0 Other {i}", VIDEO) for i in range(20)],
+            )
+            save_entity_annotation(self.conn, "clip", CLIP, "Check 0:02", ["Saved"])
+        path = f"search?kinds=clip&search_fields=ids&q={CLIP}"
+        first = self.api(path + "&limit=10")
+        self.assertEqual(first["total"], 21)
+        self.assertNotIn(CLIP, [r["item"]["clip_id"] for r in first["results"]])
+        target = self.api(path + "&limit=10&offset=20")["results"][0]
+        detail = self.api("clips/" + CLIP)
+        self.assertEqual(detail, {**target["item"], "pluginFacets": target["pluginFacets"]})
+        self.assertEqual((detail["note"], detail["tags"], detail["source_watch_count"]), ("Check 0:02", ["Saved"], 2))
+        self.assertEqual(detail["source_video_id"], VIDEO)
+        self.assertEqual(detail["searchHits"][0]["field"], "ids")
+        for missing in (VIDEO, CLIP.lower(), CLIP[:7], "missing"):
+            self.api("clips/" + missing, 404)
+
+    def test_clip_without_a_source_keeps_detail_and_annotations_without_an_inferred_watch(self) -> None:
+        key = "Ugkx_partial"
+        with self.conn:
+            self.conn.execute("INSERT INTO clips(clip_id, title) VALUES(?, 'No source')", (key,))
+            save_entity_annotation(self.conn, "clip", key, "Orphan", [])
+        detail = self.api("clips/" + key)
+        self.assertEqual((detail["note"], detail["tags"], detail["source_video_id"]), ("Orphan", [], None))
+        self.assertNotIn("source_watch_count", detail)
+        self.assertEqual(detail["pluginFacets"], {})
+        self.api("clips/UgkxXpartial", 404)
 
     def test_channel_result_keeps_the_matching_source_if_hydration_omits_it(self) -> None:
         self.manager.hydrate_search_results = Mock(return_value={"hit": {"title": "Match"}})

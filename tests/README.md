@@ -259,6 +259,8 @@ keyword-call responses, including omitted versus empty selections. Exercise
 grouped matches, changing filters, stable facets, tied sort keys, repeated
 positions, exclusive tracks, missing and failing providers and out-of-range
 pages. A matching page alone does not verify the full eligible population.
+Resolve Clip detail by exact key and compare with its hydrated Search row
+even when partial ID matches push it beyond the first page.
 Use [the large-page baseline](../CODE_REVIEW.md#r9-give-search-one-typed-request-and-an-explicit-result-pipeline)
 when evaluating SQL changes.
 

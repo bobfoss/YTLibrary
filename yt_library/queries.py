@@ -3069,6 +3069,59 @@ def _search_match_tables(
     return annotation_matches, annotation_match_sql, video_search_match_sql, clip_search_match_sql
 
 
+def _clip_items(
+    conn: sqlite3.Connection, where_sql: str, params: dict[str, Any], *, evidence_sql: str = "",
+) -> Iterable[dict[str, Any]]:
+    """Share the Clip and its source projection without paging an exact lookup."""
+    for row in conn.execute(
+        f"""
+        SELECT c.*,
+               COALESCE(owner.title, c.owner_title) AS resolved_owner_title,
+               COALESCE(owner.aliases, '') AS owner_aliases,
+               COALESCE(owner.thumbnail_path, c.owner_thumbnail_path) AS resolved_owner_thumbnail_path,
+               COALESCE(source.title, '') AS source_video_title,
+               COALESCE(source.thumbnail_path, '') AS source_thumbnail_path,
+               COALESCE(source.reaction, '') AS reaction,
+               COALESCE(source.uploader_category, '') AS uploader_category,
+               COALESCE(source.availability, 'unknown') AS source_availability,
+               source.is_playable AS source_is_playable,
+               COALESCE(source.channel_id, '') AS source_channel_id,
+               COALESCE(source_channel.title, '') AS source_channel_title,
+               COALESCE(source_channel.aliases, '') AS source_channel_aliases,
+               COALESCE(source_channel.thumbnail_path, '') AS source_channel_thumbnail_path
+               {evidence_sql}
+        FROM clips c
+        LEFT JOIN channels owner ON owner.channel_id = c.owner_channel_id
+        LEFT JOIN videos source ON source.video_id = c.source_video_id
+        LEFT JOIN channels source_channel ON source_channel.channel_id = source.channel_id
+        WHERE {where_sql}
+        """,
+        params,
+    ):
+        item = dict(row)
+        item["video_id"] = item.get("source_video_id") or ""
+        item["clipped_at_text"] = clip_age_label(item["clipped_at_text"])
+        item["url"] = f"https://www.youtube.com/clip/{urllib.parse.quote(item['clip_id'])}"
+        item["owner_channel_reference"] = preferred_youtube_channel_reference(
+            item.get("owner_channel_id") or "",
+            item.get("owner_aliases") or "",
+        )
+        item["owner_channel_url"] = preferred_youtube_channel_url(
+            item.get("owner_channel_id") or "",
+            item.get("owner_aliases") or "",
+        )
+        source_channel_id = str(item.get("source_channel_id") or "")
+        item["source_channel_reference"] = preferred_youtube_channel_reference(
+            source_channel_id,
+            item.get("source_channel_aliases") or "",
+        )
+        item["source_channel_url"] = preferred_youtube_channel_url(
+            source_channel_id,
+            item.get("source_channel_aliases") or "",
+        )
+        yield item
+
+
 def _clip_candidates(
     conn: sqlite3.Connection, request: SearchRequest, params: dict[str, Any], clips: ProviderMatches,
     *, has_annotations: bool, annotation_sql: str, clip_search_match_sql: str | None,
@@ -3094,57 +3147,16 @@ def _clip_candidates(
     else:
         clip_matches.append("1 = 1")
     clip_title_hit = "1" if not query else clip_title_match
-    for row in conn.execute(
-        f"""
-        SELECT c.*,
-               COALESCE(owner.title, c.owner_title) AS resolved_owner_title,
-               COALESCE(owner.aliases, '') AS owner_aliases,
-               COALESCE(owner.thumbnail_path, c.owner_thumbnail_path) AS resolved_owner_thumbnail_path,
-               COALESCE(source.title, '') AS source_video_title,
-               COALESCE(source.thumbnail_path, '') AS source_thumbnail_path,
-               COALESCE(source.reaction, '') AS reaction,
-               COALESCE(source.uploader_category, '') AS uploader_category,
-               COALESCE(source.availability, 'unknown') AS source_availability,
-               source.is_playable AS source_is_playable,
-               COALESCE(source.channel_id, '') AS source_channel_id,
-               COALESCE(source_channel.title, '') AS source_channel_title,
-               COALESCE(source_channel.aliases, '') AS source_channel_aliases,
-               COALESCE(source_channel.thumbnail_path, '') AS source_channel_thumbnail_path,
-               CASE WHEN {clip_title_hit} THEN 1 ELSE 0 END AS title_hit,
-               CASE WHEN {clip_search_match_sql or '0'} THEN 1 ELSE 0 END AS plugin_search_hit,
-               CASE WHEN {annotation_sql} THEN 1 ELSE 0 END AS annotation_search_hit
-        FROM clips c
-        LEFT JOIN channels owner ON owner.channel_id = c.owner_channel_id
-        LEFT JOIN videos source ON source.video_id = c.source_video_id
-        LEFT JOIN channels source_channel ON source_channel.channel_id = source.channel_id
-        WHERE ({' OR '.join(f'({match})' for match in clip_matches)})
-        """,
-        params,
-    ):
-        item = dict(row)
+    where_sql = " OR ".join(f"({match})" for match in clip_matches)
+    evidence_sql = f""",
+        CASE WHEN {clip_title_hit} THEN 1 ELSE 0 END AS title_hit,
+        CASE WHEN {clip_search_match_sql or '0'} THEN 1 ELSE 0 END AS plugin_search_hit,
+        CASE WHEN {annotation_sql} THEN 1 ELSE 0 END AS annotation_search_hit
+    """
+    for item in _clip_items(conn, where_sql, params, evidence_sql=evidence_sql):
         title_hit = bool(item.pop("title_hit"))
         plugin_search_hit = bool(item.pop("plugin_search_hit"))
         annotation_search_hit = bool(item.pop("annotation_search_hit"))
-        item["video_id"] = item.get("source_video_id") or ""
-        item["clipped_at_text"] = clip_age_label(item["clipped_at_text"])
-        item["url"] = f"https://www.youtube.com/clip/{urllib.parse.quote(item['clip_id'])}"
-        item["owner_channel_reference"] = preferred_youtube_channel_reference(
-            item.get("owner_channel_id") or "",
-            item.get("owner_aliases") or "",
-        )
-        item["owner_channel_url"] = preferred_youtube_channel_url(
-            item.get("owner_channel_id") or "",
-            item.get("owner_aliases") or "",
-        )
-        source_channel_id = str(item.get("source_channel_id") or "")
-        item["source_channel_reference"] = preferred_youtube_channel_reference(
-            source_channel_id,
-            item.get("source_channel_aliases") or "",
-        )
-        item["source_channel_url"] = preferred_youtube_channel_url(
-            source_channel_id,
-            item.get("source_channel_aliases") or "",
-        )
         result = _omni_result(
             "clip",
             1 if title_hit else 2 if annotation_search_hit else 4,
@@ -3763,6 +3775,26 @@ def _group_omni_page(
     return page, counts, total, offset
 
 
+def _hydrate_clips(
+    conn: sqlite3.Connection, clips: list[dict[str, Any]], history_table: str,
+) -> None:
+    source_ids = {clip["source_video_id"] for clip in clips if clip.get("source_video_id")}
+    if source_ids:
+        source_watches = {
+            row["video_id"]: row for row in conn.execute(f"""
+                SELECT video_id, COUNT(*) AS source_watch_count,
+                       MAX(COALESCE(watched_at, watch_date)) AS source_last_watched_at
+                FROM {history_table}
+                WHERE video_id IN (SELECT value FROM json_each(?))
+                GROUP BY video_id
+            """, (json.dumps(sorted(source_ids)),))
+        }
+        for clip in clips:
+            if summary := source_watches.get(clip.get("source_video_id")):
+                clip.update(dict(summary))
+    attach_annotations(conn, "clip", clips)
+
+
 def _hydrate_omni_page(
     conn: sqlite3.Connection, request: SearchRequest, evidence: SearchEvidence,
     playables: _PlayableMatches, page: list[dict[str, Any]], watch_zone: ZoneInfo,
@@ -3778,22 +3810,8 @@ def _hydrate_omni_page(
         conn,
         [result["item"] for result in page if result["kind"] == "channel"],
     )
-    clips = [row["item"] for row in page if row["kind"] == "clip"]
-    source_ids = {clip["source_video_id"] for clip in clips if clip.get("source_video_id")}
-    if source_ids:
-        source_watches = {
-            row["video_id"]: row for row in conn.execute(f"""
-                SELECT video_id, COUNT(*) AS source_watch_count,
-                       MAX(COALESCE(watched_at, watch_date)) AS source_last_watched_at
-                FROM {history_table}
-                WHERE video_id IN (SELECT value FROM json_each(?))
-                GROUP BY video_id
-            """, (json.dumps(sorted(source_ids)),))
-        }
-        for clip in clips:
-            if summary := source_watches.get(clip.get("source_video_id")):
-                clip.update(dict(summary))
-    for entity_kind in ("clip", "playlist", "channel"):
+    _hydrate_clips(conn, [row["item"] for row in page if row["kind"] == "clip"], history_table)
+    for entity_kind in ("playlist", "channel"):
         attach_annotations(
             conn,
             entity_kind,
@@ -3916,16 +3934,13 @@ def search_omni(
 
 
 def clip_detail_data(conn: sqlite3.Connection, clip_id: str) -> dict[str, Any] | None:
-    request = SearchRequest(
-        query=clip_id, fields={"ids"}, scope=SearchScope(kinds={"clip"}), page=SearchPage(limit=10),
-    )
-    payload = search_omni(conn, request, SearchEvidence())
-    for result in payload["results"]:
-        if result["kind"] == "clip" and result["item"].get("clip_id") == clip_id:
-            item = result["item"]
-            item["pluginFacets"] = result.get("pluginFacets", {})
-            return item
-    return None
+    item = next(_clip_items(conn, "c.clip_id = :clip_id", {"clip_id": clip_id}), None)
+    if item is None:
+        return None
+    _hydrate_clips(conn, [item], "main.history_events")
+    attach_search_hits(conn, "clip", [item], clip_id, {"ids"})
+    item["pluginFacets"] = {}
+    return item
 
 
 HISTORY_SEARCH_FIELDS = {"channel_names", "titles", "descriptions", "ids"}
