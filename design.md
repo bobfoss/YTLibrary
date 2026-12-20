@@ -1892,6 +1892,11 @@ The database models the best-known current state of YouTube. Imports and scans r
   tables attach tags without duplicating them. `entity_note_fts` indexes note
   text for full-text search; tags remain relational so suggestions and future
   tag operations do not depend on parsing display text.
+- When deleting a playlist, keep a video if it has its own nonblank note
+  **or** at least one tag. Either suffices, independently of a watch, like,
+  dislike, source clip or other playlist membership. Delete the playlist's
+  own note and tag links, and remove its tag names only if no entity still
+  uses them. A missing playlist awaiting verification is not a deletion.
 - `worker_queue` stores prioritized account, Clip, metadata, playlist, History,
   recovery, and plugin tasks. Queue events and worker-specific run/log tables
   provide operational history.

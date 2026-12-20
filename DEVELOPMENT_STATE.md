@@ -64,8 +64,10 @@ layout is not the current implementation map.
   Global and channel History use the same occurrence workflow, with repeat
   watches, heatmap, date jumps and independent layout preferences.
 - Notes and tags belong to the entity. Note text uses FTS5; reusable tags use
-  normalized names and entity links. Keep the editor plain, protect unsaved
-  changes, and link timestamps only when rendering playable notes on cards.
+  normalized names and entity links. Deleting a playlist drops its own
+  annotations but keeps videos with a note or tag. Keep the editor plain,
+  protect unsaved changes, and link timestamps only when rendering playable
+  notes on cards.
 - Initial headings and browser titles use native section or plugin labels.
   The shared pager adds page numbers to the title, not the heading. Keep the
   prior page visible while loading and reject old responses, including after

@@ -10,27 +10,6 @@ from yt_library import annotations, cli, core
 from yt_library.config import config_path, load_config
 
 
-def removal(conn: sqlite3.Connection, ownership: str) -> None:
-    with conn:
-        conn.execute("UPDATE playlists SET ownership = ?", (ownership,))
-    annotations.save_entity_annotation(conn, "playlist", PLAYLIST, "playlist note", ["Playlist"])
-    annotations.save_entity_annotation(conn, "video", "example0002", "video note", [])
-    annotations.save_entity_annotation(conn, "video", "example0003", "", ["Video"])
-    with conn:
-        core.reconcile_missing_library_playlists(conn, {"different-playlist"})
-        if ownership == "others":
-            core.save_playlist_scan(
-                conn, PLAYLIST, [{"video_id": VIDEO}], "ok", "", {"owner_channel_id": "UCother"},
-            )
-    print("R1", ownership, "retained:", {
-        label: annotations.annotation_for_entity(conn, kind, key) is not None
-        for label, kind, key in (
-            ("playlist", "playlist", PLAYLIST), ("note-only", "video", "example0002"),
-            ("tag-only", "video", "example0003"), ("watched control", "video", VIDEO),
-        )
-    })
-
-
 def completion(conn: sqlite3.Connection) -> None:
     with conn:
         conn.execute(
@@ -55,15 +34,10 @@ def transaction(conn: sqlite3.Connection) -> None:
 
 def main() -> None:
     with tempfile.TemporaryDirectory() as directory:
-        for name in ("mine", "others", "completion", "transaction"):
-            config = load_config(create_library(Path(directory) / name))
+        for probe in (completion, transaction):
+            config = load_config(create_library(Path(directory) / probe.__name__))
             with closing(core.connect(config_path(config, "database"))) as conn:
-                if name == "completion":
-                    completion(conn)
-                elif name == "transaction":
-                    transaction(conn)
-                else:
-                    removal(conn, name)
+                probe(conn)
 
 
 if __name__ == "__main__":

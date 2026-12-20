@@ -18,6 +18,7 @@ PROTECTED = {
     "yt_library/server.py::UpdateScheduler", "yt_library/server.py::enqueue_library_update",
     "yt_library/server.py::retry_archivarix_queue", "yt_library/server.py::LibraryHandler._handle_annotation_put",
     "yt_library/core.py::save_video_recovery", "yt_library/core.py::upsert_video",
+    "yt_library/database.py::delete_playlist_and_orphaned_unwatched_videos",
 }
 
 

@@ -313,22 +313,17 @@ class SchemaTests(unittest.TestCase):
     def test_v20_migration_tombstones_owned_removed_and_retains_foreign_unavailable(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             db_path = Path(temp_dir) / "library.sqlite3"
-            legacy_schema = core.SCHEMA.replace(
+            # v19 predates annotations. The v20 cleanup must work during the upgrade.
+            legacy_schema = (
+                core.SCHEMA[:core.SCHEMA.index("CREATE TABLE IF NOT EXISTS tags (")]
+                + core.SCHEMA[core.SCHEMA.index("CREATE TABLE IF NOT EXISTS playlist_scans ("):]
+            ).replace("  note TEXT NOT NULL DEFAULT '',\n", "").replace(
                 "  ownership TEXT NOT NULL DEFAULT 'unknown'\n"
                 "    CHECK (ownership IN ('mine', 'others', 'unknown')),\n"
                 "  in_library INTEGER NOT NULL DEFAULT 0 CHECK (in_library IN (0, 1)),\n"
                 "  library_missing_at TEXT,\n",
                 "  is_library_playlist INTEGER NOT NULL DEFAULT 0 "
                 "CHECK (is_library_playlist IN (0, 1)),\n",
-            ).replace(
-                "CREATE TABLE IF NOT EXISTS playlist_tombstones (\n"
-                "  playlist_id TEXT PRIMARY KEY,\n"
-                "  observed_removed_at TEXT NOT NULL,\n"
-                "  reason TEXT NOT NULL DEFAULT 'authenticated_missing'\n"
-                "    CHECK (reason IN ('authenticated_missing', 'missing_from_library', 'explicit_user')),\n"
-                "  last_confirmed_at TEXT NOT NULL\n"
-                ");\n\n",
-                "",
             ).replace(
                 (
                     "  reaction TEXT NOT NULL DEFAULT ''\n"
@@ -371,6 +366,8 @@ class SchemaTests(unittest.TestCase):
                     ) VALUES ('PLowned', 1, 'ownedvideo1', 'takeout')
                     """
                 )
+                raw.execute("INSERT INTO videos(video_id) VALUES ('unwatched01')")
+                raw.execute("INSERT INTO playlist_items(playlist_id, position, video_id) VALUES ('PLowned', 2, 'unwatched01')")
                 raw.commit()
             finally:
                 raw.close()
@@ -397,6 +394,8 @@ class SchemaTests(unittest.TestCase):
                 retained_reaction = conn.execute(
                     "SELECT reaction FROM videos WHERE video_id = 'ownedvideo1'"
                 ).fetchone()[0]
+                self.assertIsNone(conn.execute("SELECT 1 FROM videos WHERE video_id = 'unwatched01'").fetchone())
+                self.assertEqual(conn.execute("PRAGMA foreign_key_check").fetchall(), [])
             finally:
                 conn.close()
 

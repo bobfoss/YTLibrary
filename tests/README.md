@@ -34,8 +34,9 @@ no installed providers, SQL and response bodies. They do not test real
 browser rendering, service lifecycle or simultaneous live dispatchers.
 [Review probes](review_probes.py) are **diagnostics**, not passing assertions
 about incorrect behavior. Run `.\.venv\Scripts\python.exe -m tests.review_probes`
-to reproduce R1–R3 in temporary databases. Convert each probe into a normal
-regression with the agreed expected result when addressing it.
+to reproduce R2 and R3 in temporary databases. R1 is covered by the
+[playlist retention regressions](test_playlist_retention.py). Convert each
+remaining probe into a regression with the agreed result when addressing it.
 
 ## Coverage contract
 

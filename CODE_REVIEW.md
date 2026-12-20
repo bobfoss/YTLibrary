@@ -1,10 +1,10 @@
 # YT Library code review
 
 **Snapshot:** core `6dfe460` (schema 40), checks at `25c77f5` and the seven sibling revisions
-below. Worktree: `codex/library-isolation-refactor`. Findings are proposals;
-the only changes in this milestone are offline fixtures, tests, measurement
-and documentation. Production code, plugin repos and the running installation
-are unchanged. [TODO](TODO.md) remains for accepted work.
+below. Worktree: `codex/library-isolation-refactor`. The original review added
+only fixtures, tests, measurement and documentation. Follow-up resolutions
+are marked below; the other findings remain proposals. [TODO](TODO.md)
+remains for accepted work.
 
 **Recommendation:** protect user-authored data first. Establish a repeatable test
 boundary before moving code. No profile registry, profile column, new
@@ -22,7 +22,7 @@ are separate from the coverage run. They create their own temporary databases.
 
 | ID | Classification and present severity | Confidence | Effort / payoff | Dependency |
 |---|---|---|---|---|
-| R1 | Data integrity: automatic pruning loses annotations, high | Reproduced | M / high | Retention choice |
+| R1 | **Resolved:** retain annotated videos on playlist deletion | Regression tested | M / high | None |
 | R2 | Defect: CLI playlist completion cannot read its result, medium | Reproduced | S / high | None |
 | R3 | Transaction composition risk: annotation save commits the caller, medium | Reproduced | S / high | Audit standalone callers |
 | R4 | Reliability: scheduled hold causes and retry semantics, medium | Code path confirmed | S / high | Agree on status contract |
@@ -44,29 +44,18 @@ a successful later fetch can reach the same delete helper directly at
 `core.py:7931–7945`. Keep that ownership distinction. Unknown ownership and
 a merely incomplete scan are **not** permission to delete.
 
-`database.py:45–97` deletes the playlist and prunes videos without a like,
-dislike, watch, other membership or source clip. It does not consider
-a note or tag. Notes live on the parent, tag links cascade, and the note
-index is cleaned up (`schema.sql:88–92,172–187,214–217`). The probe lost
-the playlist, a note-only video and a tag-only video for **both** ownership
-paths; the watched control survived. This demonstrates a risk, not that a
-specific user's data was lost. Existing deletion tests
-(`tests/test_schema.py:2576,2680,2877`) protect other retention reasons.
+**Resolved.** The original probe lost a note-only and a tag-only video for
+both ownership paths. The watched control survived. The shared deletion
+helper in `database.py` now retains a video for either a nonblank note or
+any tag, independently of reactions, watches, other memberships and clips.
+The playlist's own annotations are discarded, not archived. Only tag names
+left unused by its deletion are removed. This does not recover prior losses.
 
-**Proposed policy:** treat a nonblank note or any attached tag as an
-independent reason to keep the video. Continue pruning a truly disposable
-row. Separately decide whether an annotated removed playlist should remain
-as a detached record or have its annotations archived with its tombstone.
-Do not silently restore it to active lists, invent membership or change the
-definition of availability. Check explicit deletion separately from automatic
-pruning. There is no automatic repair for previously deleted data.
-
-**Proof before fixing:** exercise all three entry points, note-only/tag-only,
-an unannotated control, shared membership, clips, reactions, history, tags
-shared across entity types, note search, queue cleanup, repeated removal
-and rediscovery. Check the v20 caller at `database.py:216` against older
-schemas before referencing newer columns or tables. This is a policy change,
-not part of moving files.
+[Retention regressions](tests/test_playlist_retention.py) cover both ownership
+paths, authenticated removal and explicit deletion, including search, tag
+sharing, queue cleanup, rollback, repeat removal and rediscovery. The
+[v20 migration test](tests/test_schema.py) exercises the same cleanup when
+upgrading a database without annotation tables or note columns.
 
 ### R2. Read actual playlist scan results from the CLI
 
@@ -351,27 +340,28 @@ cross-library search, UI and any access control model.
 
 Python 3.12, coverage.py 7.18, the same 38 production Python files in each
 measurement. Test discovery includes a Node wrapper, not 184 more Python
-tests. Runtime, schema and templates unchanged. No new coverage exclusions.
+tests. No new coverage exclusions.
 
-| Measure | Starting point | This milestone | Next gate |
-|---|---:|---:|---|
-| Unittest cases | 733 | 780 | Full suite; no new skips |
-| Statements | 12,169/16,077 (75.69%) | 12,518/16,077 (77.86%) | ≥95% on each affected unit and ultimately overall |
-| Branches | 4,234/6,290 (67.31%) | 4,374/6,290 (69.54%) | ≥95% separately; critical transitions exercised |
-| Browser behavior | Node wrapper | 184/184 Node tests | Full-assets and browser QA before UI moves |
+| Measure | Starting point | Initial review | After R1 | Next gate |
+|---|---:|---:|---:|---|
+| Unittest cases | 733 | 780 | 789 | Full suite; no new skips |
+| Statements | 12,169/16,077 (75.69%) | 12,518/16,077 (77.86%) | 12,528/16,087 (77.88%) | ≥95% on each affected unit and ultimately overall |
+| Branches | 4,234/6,290 (67.31%) | 4,374/6,290 (69.54%) | 4,378/6,294 (69.56%) | ≥95% separately; critical transitions exercised |
+| Browser behavior | Node wrapper | 184/184 Node tests | 184/184 | Full-assets and browser QA before UI moves |
 
 The aggregate goal is **not** achieved. With a fixed denominator, another
-2,756 statements and 1,602 branches would be needed for 95%. No single
+2,755 statements and 1,602 branches would be needed for 95%. No single
 percentage authorizes a move. SQL executed inside a covered line still needs
-a semantic matrix: R1 is reproducible even with full line and branch coverage
+a semantic matrix: R1 was reproducible even with full line and branch coverage
 of `reconcile_missing_library_playlists`.
 
 [Run the gate](tests/README.md#coverage-contract) on both sides of a move.
-It protects 14 fully covered files or symbols and rejects missing modules.
+It protects 15 fully covered files or symbols and rejects missing modules.
 The CLI shim, config, history identity, annotations, request pacing, account
 identity, worker-run recorder, queue planning, scheduler and selected server
-and canonical write paths are protected. R1–R3 probes are intentionally
-outside the passing suite. They must become assertions when fixing each issue.
+and canonical write paths are protected. R1 now has regression assertions and
+a protected pruning helper. R2 and R3 remain diagnostic probes outside the
+passing suite until fixed.
 
 | Current area | Statement / branch | Add before moving |
 |---|---:|---|
@@ -416,7 +406,7 @@ Move code and change behavior in separate commits.
 |---|---|---|
 | 1. Architecture | Imports, entry points, construction, existing owners | Clean-process import and packaging after each move |
 | 2. Scope | Resource table, A/B configs, callbacks, stores, holds | Real independent dispatchers and browser context |
-| 3. Integrity | Schema, scan and deletion paths, migrations, R1–R3 probes | Agreed retention rules, rollback injection and older schemas |
+| 3. Integrity | Schema, scan and deletion paths, migrations, R1 regressions, R2–R3 probes | Rollback injection and older schemas at each changed boundary |
 | 4. Acquisition | Metadata, channel, playlist, recovery, history, date boundaries | Recorded offline response permutations for each extraction |
 | 5. Concurrency | Scheduler, queue plans, worker starts, stop vs drain | R4/R5 interleaving and interruption matrix |
 | 6. Reads | Search, occurrence projection, counts, detail, synthetic timing | R9 differential and performance checks |
@@ -430,8 +420,8 @@ Move code and change behavior in separate commits.
 1. **Review and safety net (this milestone).** Keep the original worktree
    untouched. See [fixtures and verification](tests/README.md). This is the
    first pass, not a release or approval for a broad refactor.
-2. **Correctness track, separately approved.** Decide R1 retention; turn
-   each probe into a regression. R2 can proceed independently. Handle R3,
+2. **Correctness track, separately approved.** R1 is complete. Turn each
+   remaining probe into a regression. R2 can proceed independently. Handle R3,
    R4 and any agreed R11 behavior separately from file moves.
 3. **First architectural slice.** Complete R6 paths and R5 preflight tests.
    Extract construction and immutable paths with the current single-library

@@ -6,6 +6,7 @@ import sqlite3
 import threading
 from pathlib import Path
 
+from .annotations import delete_unused_tags
 from .history import history_match_type_for_identity, history_source_type_for_identity
 from .schema import load_schema
 from .time_utils import utc_now
@@ -54,7 +55,13 @@ def delete_playlist_and_orphaned_unwatched_videos(
         )
         if row["video_id"]
     ]
+    tag_ids = [
+        row["tag_id"]
+        for row in conn.execute("SELECT tag_id FROM playlist_tags WHERE playlist_id = ?", (playlist_id,))
+    ]
     conn.execute("DELETE FROM playlists WHERE playlist_id = ?", (playlist_id,))
+    if tag_ids:
+        delete_unused_tags(conn, tag_ids)
     if not video_ids:
         return 0
 
@@ -67,6 +74,10 @@ def delete_playlist_and_orphaned_unwatched_videos(
             FROM videos v
             WHERE v.video_id IN ({placeholders})
               AND upper(COALESCE(v.reaction, '')) NOT IN ('L', 'D', 'LIKE', 'DISLIKE')
+              AND trim(v.note) = ''
+              AND NOT EXISTS (
+                SELECT 1 FROM video_tags vt WHERE vt.video_id = v.video_id
+              )
               AND NOT EXISTS (
                 SELECT 1 FROM history_events he WHERE he.video_id = v.video_id
               )

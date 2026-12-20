@@ -439,6 +439,10 @@ Recent history fetches use 200-entry batches and stop after two consecutive comp
 
 The database stores canonical video metadata once in `videos`; playlist membership and history events link to that entity. User-authored notes attach to canonical videos, clips, playlists, and channels rather than individual watch occurrences. Tags are normalized once and linked to those entities through dedicated relationship tables. Note text is indexed with SQLite FTS5, while tag names use their normalized representation for search and suggestions. Metadata revisions are intentionally discarded, except that the last useful state is retained when a video becomes unavailable. Exact timestamps use ISO 8601 UTC. The configured display timezone lives in `yt_library.config.json`; the UI can update it from Admin.
 
+If a playlist is deleted, its own note and tags go with it. A video with a
+note or tag of its own stays searchable even if that was its last playlist
+and you never watched it. Tags used elsewhere remain available.
+
 ## Optional plugins
 
 The [release catalog](plugins/catalog.json) covers these plugins:

@@ -173,16 +173,23 @@ def save_entity_annotation(
                 """,
                 (entity_id, normalized_name),
             )
-        conn.execute(
-            """
-            DELETE FROM tags
-            WHERE NOT EXISTS (SELECT 1 FROM video_tags WHERE video_tags.tag_id = tags.tag_id)
-              AND NOT EXISTS (SELECT 1 FROM clip_tags WHERE clip_tags.tag_id = tags.tag_id)
-              AND NOT EXISTS (SELECT 1 FROM playlist_tags WHERE playlist_tags.tag_id = tags.tag_id)
-              AND NOT EXISTS (SELECT 1 FROM channel_tags WHERE channel_tags.tag_id = tags.tag_id)
-            """
-        )
+        delete_unused_tags(conn)
     return {"note": clean_note, "tags": [name for name, _ in normalized_tags]}
+
+
+def delete_unused_tags(conn: sqlite3.Connection, tag_ids: Sequence[int] | None = None) -> None:
+    sql = """
+        DELETE FROM tags
+        WHERE NOT EXISTS (SELECT 1 FROM video_tags WHERE video_tags.tag_id = tags.tag_id)
+          AND NOT EXISTS (SELECT 1 FROM clip_tags WHERE clip_tags.tag_id = tags.tag_id)
+          AND NOT EXISTS (SELECT 1 FROM playlist_tags WHERE playlist_tags.tag_id = tags.tag_id)
+          AND NOT EXISTS (SELECT 1 FROM channel_tags WHERE channel_tags.tag_id = tags.tag_id)
+    """
+    if tag_ids is not None:
+        sql += " AND tag_id IN (SELECT value FROM json_each(?))"
+        conn.execute(sql, (json.dumps(tag_ids),))
+    else:
+        conn.execute(sql)
 
 
 def tag_suggestions(
