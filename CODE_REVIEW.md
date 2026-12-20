@@ -305,7 +305,7 @@ checks when evaluating that boundary; see [remaining work](TODO.md).
 | P5 | A tab can survive replacement of the listener; retained navigation also spans libraries. | Bind the document and requests to the originating library. |
 | P6 | Different database names under one configuration directory can still share sibling files. | Check conflicting storage before operating multiple libraries. |
 | P7 | Pacing, diagnostic state and service resume intent had a wider lifetime than a runtime. | [Check diagnostics per dispatcher](tests/test_library_target.py); verify pacing and controller replacement separately. |
-| P8 | Folder and ZIP playlist imports differed on current scanned membership. | [Both commands](tests/test_takeout_playlists.py) now enrich dates after a scan and commit headers and members together. Retain the explicit folder-only filename fallback. |
+| P8 | Folder and ZIP playlist imports differed on current scanned membership. | [Both commands](tests/test_takeout_playlists.py) use [shared readers](yt_library/sources/takeout.py), enrich dates after a scan and commit headers and members together. Retain the explicit folder-only filename fallback. |
 | P9 | Large worker and source functions still obscure transaction boundaries. | [Worker modules](yt_library/workers/) split with 100% line and branch checks. [Playlist jobs](tests/test_playlist_jobs.py) separate discovery, header, enumeration and persistence. Continue with source and dispatch owners. |
 | P10 | Independent unit fixtures do not exercise every combined transition. | Demonstrate two running synthetic libraries and a restart without cross-writes. |
 

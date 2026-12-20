@@ -11,7 +11,7 @@ from typing import Any, Callable
 
 from .config import config_path, configured_proxy
 from .request_pacing import QueueRateLimitStop, pace_outbound_request
-from .time_utils import utc_now
+from .time_utils import normalize_utc_timestamp, utc_now
 from .youtube_data_api import build_youtube_data_service, playlist_item_set_video_id, _response_pages
 from .network import ProxyUnavailableError, proxy_unavailable_error
 
@@ -26,7 +26,6 @@ def check_stop(should_stop: Callable[[], bool] | None) -> None:
 
 
 def valid_added_date(value: Any) -> str:
-    from .core import normalize_utc_timestamp
     try:
         text = str(value or "").strip()
         if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):

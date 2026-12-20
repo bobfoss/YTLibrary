@@ -6,6 +6,8 @@ from contextlib import closing, redirect_stdout
 from io import StringIO
 from pathlib import Path
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -64,6 +66,29 @@ class PlaylistImportTests(unittest.TestCase):
         self.assertEqual(core.import_takeout_playlists_zip(self.db, self.archive), {
             "source_found": 0, "playlists": 0, "items": 0, "unmatched": 0, "tombstoned": 0,
         })
+
+    def test_reading_a_source_does_not_load_the_application(self) -> None:
+        script = """
+import sys
+from yt_library.sources import takeout
+assert takeout.normalized_playlist_title("Music (2)") == "Music"
+assert not {"yt_library.core", "yt_library.server", "yt_library.database", "yt_library.workers"} & sys.modules.keys()
+"""
+        result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_decoding_policy_stays_with_the_source_format(self) -> None:
+        self.export("PL1,Mix,private\n", {})
+        damaged = MEMBERS.encode() + b"video,\xff\n"
+        (self.folder / "Mix-videos.csv").write_bytes(damaged)
+        with self.assertRaises(UnicodeDecodeError):
+            self.command()
+        self.assertFalse(self.db.execute("SELECT 1 FROM playlists").fetchall())
+        with zipfile.ZipFile(self.archive, "a") as archive:
+            archive.writestr(r"Takeout\playlists\Mix-videos.csv", damaged)
+        with self.db:
+            self.assertEqual(core.import_takeout_playlists_zip(self.db, self.archive)["items"], 1)
+        self.assertEqual(self.rows(self.db), [("PL1", 1, "video", None, "unknown", "takeout")])
 
     def test_csv_sources_share_matching_normalization_and_seed_membership(self) -> None:
         self.export(

@@ -12,8 +12,8 @@ from these preparations.
 
 - Bind browser work to its originating library and check for overlapping
   storage, process pacing and restart state (P5–P7).
-- Consolidate Takeout playlist imports and reduce large workflow owners behind
-  stronger behavioral tests and coverage gates (P8–P9).
+- Reduce large workflow owners behind stronger behavioral tests and coverage
+  gates (P9). Keep reader, transaction and dispatch responsibilities distinct.
 - Verify simultaneous synthetic libraries, including a restart, and document
   the remaining account identity decisions (P10, P2).
 

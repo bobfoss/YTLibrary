@@ -63,6 +63,7 @@ The compatibility CLI shim is `yt_library_manager.py`. Use these owners in
 | Thumbnail publication, stored routes and file resolution | `thumbnails.py` |
 | Fresh SQLite schema and in-place upgrades | `schema.sql`, `schema.py`, `database.py` |
 | Acquisition, SQLite write adapters and queue planning | `core.py`, `my_activity.py`, `youtube_data_api.py` |
+| Takeout playlist readers, CSV matching and timestamp normalization | `sources/takeout.py`, `time_utils.py` |
 | Source priority, observation authority and canonical classification | `library/videos.py`, `library/channels.py`, `library/playlists.py`, `library/recovery.py`, `broadcasts.py` |
 | Membership identity and date enrichment | `playlist_membership.py`, `playlist_dates.py` |
 | History identities, merged occurrences and playback summaries | `history.py`, `history_projection.py` |

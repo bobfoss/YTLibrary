@@ -100,7 +100,10 @@ from .request_pacing import (
     request_paced_youtube_dl as request_paced_youtube_dl,
     request_url_matches_hosts as request_url_matches_hosts,
 )
-from .time_utils import utc_days_ago, utc_now
+from .time_utils import normalize_utc_timestamp, utc_days_ago, utc_now
+from .sources import takeout
+from .sources.takeout import normalized_playlist_title as normalized_playlist_title, read_zip_member_text
+from .playlist_dates import apply_added_dates
 from .worker_runs import WorkerRunRecorder
 from .playlist_membership import AmbiguousMembershipError, reconcile_memberships
 
@@ -650,16 +653,6 @@ def upsert_video(
         statement = f"INSERT INTO videos(video_id, {columns}) VALUES (:video_id, {placeholders})"
     conn.execute(statement, dict(values, video_id=video_id))
     return video_id
-
-
-def normalize_utc_timestamp(value: str) -> str:
-    value = (value or "").strip()
-    if not value:
-        return ""
-    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
 def valid_timezone_name(value: str) -> bool:
@@ -6596,7 +6589,6 @@ def save_youtube_data_api_snapshot(
                 (playlist_id, position, video_id, added_at or None, now),
             )
             playlist_items_inserted += 1
-        from .playlist_dates import apply_added_dates
         apply_added_dates(conn, playlist_id, [
             {"video_id": item.video_id, "added_at": item.published_at, "added_at_source": "youtube_api",
              "set_video_id": item.set_video_id}
@@ -10313,11 +10305,6 @@ def recover_archivarix_thumbnails(args: argparse.Namespace) -> None:
     print(f"Found {total_candidates} candidates and cached {total_cached} thumbnails.")
 
 
-def normalized_playlist_title(value: str) -> str:
-    value = re.sub(r"\(\d+\)$", "", value).strip()
-    return value
-
-
 def save_takeout_playlist_header(
     conn: sqlite3.Connection,
     playlist_id: str,
@@ -10346,111 +10333,91 @@ def save_takeout_playlist_header(
 
 
 def _import_takeout_members(
-    conn: sqlite3.Connection, playlist_id: str, rows: csv.DictReader, now: str,
+    conn: sqlite3.Connection, playlist_id: str, members: list[dict[str, Any]], now: str,
 ) -> int:
     """Seed unscanned membership, otherwise only enrich unambiguous dates."""
-    imported_memberships = []
-    for position, row in enumerate(rows, 1):
-        video_id = (row.get("Video ID") or "").strip()
-        if not video_id:
-            continue
-        upsert_video(conn, video_id, source="takeout", updated_at=now)
-        try:
-            added_at = normalize_utc_timestamp(row.get("Playlist Video Creation Timestamp") or "")
-        except ValueError:
-            added_at = ""
-        imported_memberships.append({
-            "video_id": video_id, "position": position, "source_quality": "takeout",
-            "added_at": added_at or None, "added_at_source": "takeout",
-        })
+    for item in members:
+        upsert_video(conn, item["video_id"], source="takeout", updated_at=now)
     scanned = conn.execute("SELECT 1 FROM playlist_scans WHERE playlist_id=?", (playlist_id,)).fetchone()
     if scanned:
-        from .playlist_dates import apply_added_dates
-        apply_added_dates(conn, playlist_id, imported_memberships)
+        apply_added_dates(conn, playlist_id, members)
     else:
-        reconcile_memberships(conn, playlist_id, imported_memberships, now)
+        reconcile_memberships(conn, playlist_id, members, now)
     _refresh_playlist_known_change_at(conn, playlist_id)
-    return 0 if scanned else len(imported_memberships)
+    return 0 if scanned else len(members)
+
+
+def _import_playlist_export(
+    conn: sqlite3.Connection,
+    headers: list[takeout.ExportedPlaylist],
+    files: Iterator[takeout.PlaylistFile],
+    *,
+    allow_filename_ids: bool,
+) -> dict[str, int]:
+    now = utc_now()
+    by_title = {row.title.casefold(): row for row in headers if row.title}
+    imported: set[str] = set()
+    tombstoned = 0
+    for row in headers:
+        if not row.playlist_id:
+            continue
+        if save_takeout_playlist_header(
+            conn, row.playlist_id, row.title, normalize_playlist_visibility(row.visibility), now,
+        ):
+            imported.add(row.playlist_id)
+        else:
+            tombstoned += 1
+
+    items = unmatched = 0
+    for source in files:
+        row = source.match(by_title)
+        if row is None:
+            unmatched += 1
+            if not allow_filename_ids:
+                continue
+            playlist_id = f"takeout:{source.title}"
+            if not save_takeout_playlist_header(conn, playlist_id, source.title, "", now):
+                continue
+        else:
+            playlist_id = row.playlist_id
+            if playlist_id not in imported:
+                continue
+        items += _import_takeout_members(conn, playlist_id, source.members(), now)
+    return {
+        "source_found": 1, "playlists": len(imported), "items": items,
+        "unmatched": unmatched, "tombstoned": tombstoned,
+    }
 
 
 def import_takeout_playlists(args: argparse.Namespace) -> None:
-    takeout_dir = Path(args.takeout)
-    playlists_dir = takeout_dir / "playlists"
-    playlists_csv = playlists_dir / "playlists.csv"
-    if not playlists_csv.exists():
-        raise SystemExit(f"Takeout playlists.csv not found: {playlists_csv}")
+    directory = Path(args.takeout) / "playlists"
+    index = directory / "playlists.csv"
+    if not index.exists():
+        raise SystemExit(f"Takeout playlists.csv not found: {index}")
 
-    with closing(connect(Path(args.db))) as conn:
-        _import_extracted_playlists(conn, playlists_dir, playlists_csv)
-
-
-def _import_extracted_playlists(conn: sqlite3.Connection, playlists_dir: Path, playlists_csv: Path) -> None:
-    now = utc_now()
-    playlist_rows: list[dict[str, str]] = []
-    with playlists_csv.open("r", encoding="utf-8-sig", newline="") as handle:
-        playlist_rows = list(csv.DictReader(handle))
-
-    playlist_by_title: dict[str, dict[str, str]] = {}
-    for row in playlist_rows:
-        title = row.get("Playlist Title (Original)", "").strip()
-        if title:
-            playlist_by_title[title.casefold()] = row
-
-    imported_video_rows = 0
-    unmatched_files: list[str] = []
-    video_files = sorted(playlists_dir.glob("*-videos.csv"))
-    with conn:
-        for row in playlist_rows:
-            playlist_id = row.get("Playlist ID", "").strip()
-            if not playlist_id:
-                continue
-            save_takeout_playlist_header(
-                conn,
-                playlist_id,
-                row.get("Playlist Title (Original)", "").strip(),
-                normalize_playlist_visibility(row.get("Playlist Visibility", "")),
-                now,
-            )
-
-        for video_file in video_files:
-            title_from_file = normalized_playlist_title(video_file.name[: -len("-videos.csv")])
-            playlist_row = playlist_by_title.get(title_from_file.casefold())
-            if playlist_row is None:
-                playlist_row = playlist_by_title.get(title_from_file.replace("_", "/").casefold())
-            if playlist_row is None and title_from_file.endswith("_"):
-                playlist_row = playlist_by_title.get((title_from_file[:-1] + "?").casefold())
-            if playlist_row is None:
-                unmatched_files.append(video_file.name)
-                playlist_id = f"takeout:{title_from_file}"
-                playlist_title = title_from_file
-                save_takeout_playlist_header(
-                    conn,
-                    playlist_id,
-                    playlist_title,
-                    "",
-                    now,
-                )
-            else:
-                playlist_id = playlist_row.get("Playlist ID", "").strip()
-                playlist_title = playlist_row.get("Playlist Title (Original)", "").strip()
-            if not playlist_id:
-                continue
-            if playlist_is_tombstoned(conn, playlist_id):
-                continue
-            with video_file.open("r", encoding="utf-8-sig", newline="") as handle:
-                imported_video_rows += _import_takeout_members(conn, playlist_id, csv.DictReader(handle), now)
+    headers = takeout.playlist_headers(index.read_text(encoding="utf-8-sig"))
+    with closing(connect(Path(args.db))) as conn, conn:
+        stats = _import_playlist_export(
+            conn, headers, takeout.extracted_playlists(directory), allow_filename_ids=True,
+        )
         reconcile_stats = rebuild_playlist_reconciliation(conn)
-
-    print(
-        f"Imported {len(playlist_rows)} Takeout playlists and "
-        f"{imported_video_rows} current playlist items."
-    )
+    print(f"Imported {len(headers)} Takeout playlists and {stats['items']} current playlist items.")
     print(
         f"Reconciled {reconcile_stats['rows']} playlist rows across "
         f"{reconcile_stats['playlists']} playlists."
     )
-    if unmatched_files:
-        print(f"Used filename-derived IDs for {len(unmatched_files)} playlist files.")
+    if stats["unmatched"]:
+        print(f"Used filename-derived IDs for {stats['unmatched']} playlist files.")
+
+
+def import_takeout_playlists_zip(conn: sqlite3.Connection, zip_path: Path) -> dict[str, int]:
+    with zipfile.ZipFile(zip_path) as archive:
+        text = read_zip_member_text(archive, "playlists/playlists.csv")
+        if not text:
+            return {"source_found": 0, "playlists": 0, "items": 0, "unmatched": 0, "tombstoned": 0}
+        return _import_playlist_export(
+            conn, takeout.playlist_headers(text), takeout.archived_playlists(archive), allow_filename_ids=False,
+        )
 
 
 def strip_html_fragment(value: str) -> str:
@@ -10551,79 +10518,6 @@ def find_takeout_zips(path: Path) -> list[Path]:
 def find_takeout_zip(path: Path) -> Path | None:
     zips = find_takeout_zips(path)
     return zips[-1] if zips else None
-
-
-def read_zip_member_text(zf: zipfile.ZipFile, suffix: str) -> str:
-    normalized_suffix = suffix.replace("\\", "/").lower()
-    for name in zf.namelist():
-        if name.replace("\\", "/").lower().endswith(normalized_suffix):
-            return zf.read(name).decode("utf-8", "replace")
-    return ""
-
-
-def import_takeout_playlists_zip(conn: sqlite3.Connection, zip_path: Path) -> dict[str, int]:
-    now = utc_now()
-    with zipfile.ZipFile(zip_path) as zf:
-        playlists_text = read_zip_member_text(zf, "playlists/playlists.csv")
-        if not playlists_text:
-            return {
-                "source_found": 0,
-                "playlists": 0,
-                "items": 0,
-                "unmatched": 0,
-                "tombstoned": 0,
-            }
-        playlist_rows = list(csv.DictReader(io.StringIO(playlists_text.removeprefix("\ufeff"))))
-        by_title = {
-            (row.get("Playlist Title (Original)") or "").strip().casefold(): row
-            for row in playlist_rows
-            if (row.get("Playlist Title (Original)") or "").strip()
-        }
-        imported_playlist_ids: set[str] = set()
-        tombstoned = 0
-        for row in playlist_rows:
-            playlist_id = (row.get("Playlist ID") or "").strip()
-            if not playlist_id:
-                continue
-            if save_takeout_playlist_header(
-                conn,
-                playlist_id,
-                (row.get("Playlist Title (Original)") or "").strip(),
-                normalize_playlist_visibility(row.get("Playlist Visibility") or ""),
-                now,
-            ):
-                imported_playlist_ids.add(playlist_id)
-            else:
-                tombstoned += 1
-
-        item_count = 0
-        unmatched = 0
-        for member_name in zf.namelist():
-            normalized = member_name.replace("\\", "/")
-            if not normalized.lower().endswith("-videos.csv") or "/playlists/" not in "/" + normalized.lower():
-                continue
-            filename = normalized.rsplit("/", 1)[-1]
-            title = normalized_playlist_title(filename[: -len("-videos.csv")])
-            playlist_row = by_title.get(title.casefold())
-            if playlist_row is None:
-                playlist_row = by_title.get(title.replace("_", "/").casefold())
-            if playlist_row is None and title.endswith("_"):
-                playlist_row = by_title.get((title[:-1] + "?").casefold())
-            if playlist_row is None:
-                unmatched += 1
-                continue
-            playlist_id = (playlist_row.get("Playlist ID") or "").strip()
-            if not playlist_id or playlist_id not in imported_playlist_ids:
-                continue
-            text = zf.read(member_name).decode("utf-8-sig", "replace")
-            item_count += _import_takeout_members(conn, playlist_id, csv.DictReader(io.StringIO(text)), now)
-    return {
-        "source_found": 1,
-        "playlists": len(imported_playlist_ids),
-        "items": item_count,
-        "unmatched": unmatched,
-        "tombstoned": tombstoned,
-    }
 
 
 def load_takeout_subscriptions(takeout_path: Path) -> list[dict[str, str]]:
