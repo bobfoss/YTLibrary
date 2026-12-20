@@ -24,6 +24,16 @@ def playlist(playlist_id: str) -> dict:
     return {"lockupViewModel": {"contentId": playlist_id, "contentType": "LOCKUP_CONTENT_TYPE_PLAYLIST"}}
 
 
+def clip(clip_id: str, *, action: str = "") -> dict:
+    return {"gridVideoRenderer": {
+        "videoId": VIDEO,
+        "title": {"simpleText": clip_id},
+        "menu": {"text": {"simpleText": action}},
+        "viewCountText": {"simpleText": "No views"},
+        "clipConfig": {"postId": clip_id, "startTimeMs": "40", "endTimeMs": "120"},
+    }}
+
+
 def history(*video_ids: str) -> dict:
     return {"itemSectionRenderer": {
         "header": {"itemSectionHeaderRenderer": {"title": {"simpleText": "Today"}}},
@@ -344,3 +354,52 @@ class FeedTests(unittest.TestCase):
         self.api.return_value = {"contents": [history(VIDEO)]}
         self.assertEqual(core.youtube_session_status(self.cookie, verify_remote=True), core.SessionCheck("valid"))
         self.assertEqual(core.fetch_youtube_history_web(self.cookie)[0]["video_id"], VIDEO)
+
+    def test_clips_can_finish_on_the_embedded_page_without_a_browse_configuration(self) -> None:
+        self.html.return_value = '{"LOGGED_IN":true}; var ytInitialData = ' + json.dumps({
+            "contents": [clip("one", action="Delete clip"), {"gridVideoRenderer": {}}, clip(""), clip("two")],
+        }) + ";"
+        opener, rows = core.fetch_current_youtube_clips(self.cookie)
+        self.assertIs(opener, self.html.call_args.args[0])
+        self.assertEqual(self.html.call_args.args[1], "https://www.youtube.com/feed/clips")
+        self.api.assert_not_called()
+        self.assertEqual([(r["clip_id"], r["ownership"], r["view_count"]) for r in rows],
+                         [("one", "mine", 0), ("two", "unknown", 0)])
+        self.assertEqual((rows[0]["start_ms"], rows[0]["end_ms"]), (40, 120))
+
+    def test_clips_fall_back_to_browse_and_keep_first_occurrence_in_feed_order(self) -> None:
+        self.api.side_effect = [
+            {"contents": [clip("one", action="Report"), continuation("a")]},
+            {"contents": [clip("one"), clip("two"), continuation("b")]},
+            {"contents": [clip("three")]},
+        ]
+        opener, rows = core.fetch_current_youtube_clips(self.cookie)
+        self.assertEqual([(r["clip_id"], r["ownership"]) for r in rows],
+                         [("one", "others"), ("two", "unknown"), ("three", "unknown")])
+        calls = [call.args for call in self.api.call_args_list]
+        self.assertEqual(calls[0][3]["browseId"], "FEclips")
+        self.assertEqual([args[3].get("continuation") for args in calls], [None, "a", "b"])
+        for args in calls:
+            self.assertIs(args[0], opener)
+            self.assertIs(args[1], calls[0][1])
+            self.assertEqual(args[3]["context"], {"client": {"clientName": "WEB", "clientVersion": "1", "visitorData": ""}})
+            self.assertEqual((args[2], args[4], args[5]), ("fixture", "https://www.youtube.com/feed/clips", "1"))
+
+    def test_embedded_clip_page_continues_without_a_second_first_request(self) -> None:
+        self.html.return_value += "var ytInitialData = " + json.dumps({
+            "contents": [clip("one"), continuation("more")],
+        }) + ";"
+        self.api.return_value = {"contents": [clip("two")]}
+        _, rows = core.fetch_current_youtube_clips(self.cookie)
+        self.assertEqual([r["clip_id"] for r in rows], ["one", "two"])
+        self.api.assert_called_once()
+        self.assertEqual(self.api.call_args.args[3]["continuation"], "more")
+
+    def test_clip_feed_needs_a_signed_in_page_and_a_data_source(self) -> None:
+        self.html.return_value = '{"LOGGED_IN":false}'
+        with self.assertRaises(core.YouTubeAuthenticationError):
+            core.fetch_current_youtube_clips(self.cookie)
+        self.html.return_value = '{"LOGGED_IN":true}'
+        with self.assertRaisesRegex(RuntimeError, "clips"):
+            core.fetch_current_youtube_clips(self.cookie)
+        self.api.assert_not_called()
