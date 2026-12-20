@@ -254,6 +254,13 @@ to open the new library. This is a breaking change for unbound writers. It
 does not provide access control or protect against an older listener that
 ignores the binding.
 
+For requests that carry a body, verify the exact media type and bounded
+byte count before writing or calling a provider. A short transfer is a
+failure even when the received bytes alone would parse. Enforce the limit
+for that route: 2 MiB for cookie exports, 128 KiB for annotations, 64 KiB
+for plugin actions, and 4 KiB for package maintenance. Reject malformed
+settings without changing the saved configuration or live controls.
+
 For queued CLI work, require a running match at `/api/admin/service/status`,
 send `X-YT-Library-Id` to `POST /api/admin/queue/start-bound`, and check
 identity again on the start response and `/api/admin/runtime/status` polls.

@@ -9,7 +9,10 @@ Do not infer live configuration, enabled plugins or queue state from this file.
 For architectural work, start with the [review and proposed sequence](CODE_REVIEW.md)
 and [isolated checks](tests/README.md). The two synthetic libraries exercise
 existing boundaries; they are not a multi-profile feature. A proposed module
-layout is not the current implementation map.
+layout is not the current implementation map. The cleanup pass reached the
+independent Python statement and branch targets. Keep the [coverage
+gate](tests/README.md#coverage-contract) and the [migration regressions](tests/README.md#database-upgrades)
+green. The next architecture review precedes any multi-profile work.
 
 ## Current model
 

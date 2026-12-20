@@ -204,6 +204,24 @@ ADMIN_CONFIGURATION_POST_PATHS = frozenset(
 )
 
 
+def _decode_json(data: bytes | str) -> Any:
+    try:
+        value = json.loads(data.decode("utf-8") if isinstance(data, bytes) else data)
+        plugin_json_bytes(value)  # Only accept finite values and text that round-trips through UTF-8.
+    except (ValueError, RecursionError) as exc:
+        raise ValueError("Invalid JSON") from exc
+    return value
+
+
+def _admin_flag(value: str) -> bool | None:
+    match value.strip().lower():
+        case "1" | "true" | "yes" | "on":
+            return True
+        case "0" | "false" | "no" | "off":
+            return False
+    return None
+
+
 def _queue_integer(
     params: dict[str, list[str]], name: str, *, default: int = 0, maximum: int = 2**63 - 1,
 ) -> int | None:
@@ -1853,54 +1871,93 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             return
         self._handle_library_get(parsed)
 
+    def _content_type(self) -> str:
+        return self.headers.get("Content-Type", "").partition(";")[0].strip().lower()
+
+    def _local_origin(self, *, required: bool = False) -> bool:
+        value = self.headers.get("Origin", "")
+        if not value:
+            return not required
+        try:
+            origin = urllib.parse.urlsplit(value)
+        except ValueError:
+            return False
+        return origin.scheme in {"http", "https"} and origin.netloc == self.headers.get("Host")
+
+    def _request_body(self, limit: int) -> bytes:
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            length = 0
+        if not 0 < length <= limit:
+            self.close_connection = True
+            raise ValueError("Invalid request length")
+        data = self.rfile.read(length)
+        if len(data) != length:
+            self.close_connection = True
+            raise EOFError("Incomplete request body")
+        return data
+
+    def _json_request(self, label: str, limit: int) -> dict[str, Any] | None:
+        try:
+            data = self._request_body(limit)
+        except ValueError:
+            self.send_json({"error": f"{label} JSON body must be from 1 byte to {limit // 1024} KiB"}, status=413)
+            return None
+        except EOFError as exc:
+            self.send_json({"error": str(exc)}, status=400)
+            return None
+        try:
+            body = _decode_json(data)
+        except ValueError:
+            self.send_json({"error": f"{label} JSON body is invalid"}, status=400)
+            return None
+        if not isinstance(body, dict):
+            self.send_json({"error": f"{label} JSON body must be an object"}, status=400)
+            return None
+        return body
+
     def _handle_cookie_post(self, parsed: urllib.parse.ParseResult) -> None:
-        if parsed.path.startswith("/api/admin/cookies/"):
-            kind = parsed.path.rsplit("/", 1)[-1]
-            cookie_config = COOKIE_CONFIG.get(kind)
-            if cookie_config is None:
-                self.send_json({"error": "Unknown cookie service"}, status=404)
-                return
-            if self.headers.get("X-YT-Library-Admin") != "1":
-                self.send_json({"error": "Missing admin request header"}, status=403)
-                return
-            origin = self.headers.get("Origin", "")
-            if origin and urllib.parse.urlparse(origin).netloc != self.headers.get("Host", ""):
-                self.send_json({"error": "Cross-origin cookie updates are not allowed"}, status=403)
-                return
-            if not self.headers.get("Content-Type", "").lower().startswith("text/plain"):
-                self.send_json({"error": "Cookie updates require text/plain content"}, status=415)
-                return
-            try:
-                content_length = int(self.headers.get("Content-Length", "0"))
-            except ValueError:
-                content_length = 0
-            if content_length < 1 or content_length > MAX_COOKIE_FILE_BYTES:
-                self.send_json({"error": "Cookie content must be from 1 byte to 2 MiB"}, status=413)
-                return
-            content = self.rfile.read(content_length)
-            try:
-                status = replace_cookie_file(
-                    getattr(self.paths, cookie_config.config_key),
-                    content,
-                    cookie_config.expected_domains,
-                    expected_kind=kind,
-                )
-            except CookieFileError as exc:
-                self.send_json({"error": str(exc)}, status=400)
-                return
-            conn = connect(self.db_path)
-            try:
-                with conn:
-                    log_worker_queue_event(
-                        conn,
-                        "info",
-                        f"{cookie_config.label} cookies updated via Admin upload; "
-                        "authentication will be checked on the next request.",
-                    )
-            finally:
-                conn.close()
-            self.send_json({"ok": True, "kind": kind, "status": status})
+        kind = parsed.path.rsplit("/", 1)[-1]
+        cookie_config = COOKIE_CONFIG.get(kind)
+        if cookie_config is None:
+            self.send_json({"error": "Unknown cookie service"}, status=404)
             return
+        if self.headers.get("X-YT-Library-Admin") != "1":
+            self.send_json({"error": "Missing admin request header"}, status=403)
+            return
+        if not self._local_origin():
+            self.send_json({"error": "Cross-origin cookie updates are not allowed"}, status=403)
+            return
+        if self._content_type() != "text/plain":
+            self.send_json({"error": "Cookie updates require text/plain content"}, status=415)
+            return
+        try:
+            content = self._request_body(MAX_COOKIE_FILE_BYTES)
+        except ValueError:
+            self.send_json({"error": "Cookie content must be from 1 byte to 2 MiB"}, status=413)
+            return
+        except EOFError as exc:
+            self.send_json({"error": str(exc)}, status=400)
+            return
+        try:
+            status = replace_cookie_file(
+                getattr(self.paths, cookie_config.config_key),
+                content,
+                cookie_config.expected_domains,
+                expected_kind=kind,
+            )
+        except CookieFileError as exc:
+            self.send_json({"error": str(exc)}, status=400)
+            return
+        with closing(connect(self.db_path)) as conn, conn:
+            log_worker_queue_event(
+                conn,
+                "info",
+                f"{cookie_config.label} cookies updated via Admin upload; "
+                "authentication will be checked on the next request.",
+            )
+        self.send_json({"ok": True, "kind": kind, "status": status})
 
     def _handle_plugin_post(self, parsed: urllib.parse.ParseResult) -> None:
         suffix = parsed.path[len("/api/plugins/") :]
@@ -1908,37 +1965,14 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
         if not separator or not plugin_id or not plugin_path:
             self.send_json({"error": "Plugin route is required"}, status=404)
             return
-        if self.headers.get("Content-Type", "").partition(";")[0].strip().lower() != "application/json":
-            self.send_json(
-                {"error": "Plugin mutations require application/json"},
-                status=415,
-            )
+        if self._content_type() != "application/json":
+            self.send_json({"error": "Plugin mutations require application/json"}, status=415)
             return
-        origin = self.headers.get("Origin", "")
-        if origin and urllib.parse.urlparse(origin).netloc != self.headers.get("Host", ""):
-            self.send_json(
-                {"error": "Cross-origin plugin mutations are not allowed"},
-                status=403,
-            )
+        if not self._local_origin():
+            self.send_json({"error": "Cross-origin plugin mutations are not allowed"}, status=403)
             return
-        try:
-            content_length = int(self.headers.get("Content-Length", "0"))
-        except ValueError:
-            content_length = 0
-        if content_length < 1 or content_length > PLUGIN_JSON_REQUEST_BYTES:
-            self.send_json(
-                {"error": "Plugin JSON body must be from 1 byte to 64 KiB"},
-                status=413,
-            )
-            return
-        try:
-            body = json.loads(self.rfile.read(content_length).decode("utf-8"))
-            plugin_json_bytes(body)  # Reject nonfinite numbers and unpaired surrogates before mutation.
-        except (ValueError, RecursionError):
-            self.send_json({"error": "Plugin JSON body is invalid"}, status=400)
-            return
-        if not isinstance(body, dict):
-            self.send_json({"error": "Plugin JSON body must be an object"}, status=400)
+        body = self._json_request("Plugin", PLUGIN_JSON_REQUEST_BYTES)
+        if body is None:
             return
         status, payload = self.plugin_manager.handle_api(
             plugin_id,
@@ -1965,41 +1999,14 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
         if match is None:
             self.send_json({"error": "Annotation route is invalid"}, status=404)
             return
-        if not self.headers.get("Content-Type", "").lower().startswith(
-            "application/json"
-        ):
-            self.send_json(
-                {"error": "Annotation updates require application/json"},
-                status=415,
-            )
+        if self._content_type() != "application/json":
+            self.send_json({"error": "Annotation updates require application/json"}, status=415)
             return
-        origin = self.headers.get("Origin", "")
-        if origin and urllib.parse.urlparse(origin).netloc != self.headers.get("Host", ""):
-            self.send_json(
-                {"error": "Cross-origin annotation updates are not allowed"},
-                status=403,
-            )
+        if not self._local_origin():
+            self.send_json({"error": "Cross-origin annotation updates are not allowed"}, status=403)
             return
-        try:
-            content_length = int(self.headers.get("Content-Length", "0"))
-        except ValueError:
-            content_length = 0
-        if content_length < 1 or content_length > 131_072:
-            self.send_json(
-                {"error": "Annotation JSON body must be from 1 byte to 128 KiB"},
-                status=413,
-            )
-            return
-        try:
-            body = json.loads(self.rfile.read(content_length).decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError):
-            self.send_json({"error": "Annotation JSON body is invalid"}, status=400)
-            return
-        if not isinstance(body, dict):
-            self.send_json(
-                {"error": "Annotation JSON body must be an object"},
-                status=400,
-            )
+        body = self._json_request("Annotation", 128 * 1024)
+        if body is None:
             return
         note = body.get("note", "")
         tags = body.get("tags", [])
@@ -2134,9 +2141,11 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             plugin_id = (params.get("plugin_id") or [""])[0]
             raw = (params.get("preferences") or [""])[0]
             try:
-                values = json.loads(raw)
+                if len(raw) > 10000:
+                    raise ValueError("Invalid plugin page preferences")
+                values = _decode_json(raw)
                 normalized = configured_plugin_page_preferences({"plugin_page_preferences": {plugin_id: values}})
-                if len(raw) > 10000 or normalized.get(plugin_id) != values or not isinstance(values, dict):
+                if normalized.get(plugin_id) != values or not isinstance(values, dict):
                     raise ValueError("Invalid plugin page preferences")
             except (ValueError, TypeError):
                 self.send_json({"error": "Invalid plugin page preferences"}, status=400)
@@ -2260,23 +2269,20 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             self.send_json({"ok": True, "settings": self.admin_settings()})
             return
         if parsed.path == "/api/admin/advanced":
-            enabled = (params.get("enabled") or ["0"])[0].strip().lower() in {
-                "1",
-                "true",
-                "yes",
-                "on",
-            }
+            enabled = _admin_flag((params.get("enabled") or [""])[0])
+            if enabled is None:
+                self.send_json({"error": "Advanced mode must be enabled or disabled"}, status=400)
+                return
             self._update_config(
                 lambda config: config.__setitem__("admin_advanced", enabled)
             )
             self.send_json({"ok": True, "settings": self.admin_settings()})
             return
         if parsed.path == "/api/admin/archivarix-auto-retry":
-            enabled = (params.get("enabled") or [""])[0].strip().lower()
-            if enabled not in {"0", "1", "false", "true", "no", "yes", "off", "on"}:
+            retry_enabled = _admin_flag((params.get("enabled") or [""])[0])
+            if retry_enabled is None:
                 self.send_json({"error": "Auto retry must be enabled or disabled"}, status=400)
                 return
-            retry_enabled = enabled in {"1", "true", "yes", "on"}
             self._update_config(
                 lambda config: config.__setitem__("archivarix_auto_retry", retry_enabled)
             )
@@ -2287,7 +2293,11 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             changes: dict[str, Any] = {}
             for key in ("use_proxy", "youtube_data_api_enabled", "hide_empty_filters"):
                 if key in params:
-                    changes[key] = params[key][0].strip().lower() in {"1", "true", "yes", "on"}
+                    flag = _admin_flag(params[key][0])
+                    if flag is None:
+                        self.send_json({"error": f"{key} must be enabled or disabled"}, status=400)
+                        return
+                    changes[key] = flag
             if "week_start" in params:
                 week_start = params["week_start"][0].strip().lower()
                 if week_start not in WEEK_STARTS:
@@ -2861,10 +2871,9 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
 
     def _handle_package_post(self) -> None:
         installer = self.plugin_installer
-        origin = urllib.parse.urlsplit(self.headers.get("Origin", ""))
         if (not installer or self.headers.get("X-YT-Library-Admin") != "1"
                 or not secrets.compare_digest(self.headers.get("X-YT-Library-Token", ""), installer.token)
-                or origin.scheme not in {"http", "https"} or origin.netloc != self.headers.get("Host")
+                or not self._local_origin(required=True)
                 or self.headers.get("Sec-Fetch-Site", "same-origin") not in {"same-origin", "none"}):
             self.close_connection = True
             self.send_json({"error": "Same-origin Admin token required"}, status=403)
@@ -2872,10 +2881,13 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
         try:
             if not installer.supported():
                 raise PackageError("Manage packages from the standard configured service in this checkout's .venv")
-            length = int(self.headers.get("Content-Length", "0"))
-            if not 0 < length <= 4096 or self.headers.get("Content-Type", "").split(";")[0] != "application/json":
+            if self._content_type() != "application/json":
                 raise ValueError("Expected a bounded JSON request")
-            payload = json.loads(self.rfile.read(length))
+            try:
+                data = self._request_body(4096)
+            except (ValueError, EOFError) as exc:
+                raise ValueError("Expected a complete bounded JSON request") from exc
+            payload = _decode_json(data)
             if not isinstance(payload, dict):
                 raise ValueError("Expected an object")
             if payload == {"action": "refresh"}:

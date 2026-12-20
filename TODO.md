@@ -7,8 +7,11 @@ This is the backlog for unfinished work and deferred decisions. See
 ## Library isolation follow-up
 
 On the isolated refactor branch, follow the [post-refactor review](CODE_REVIEW.md#post-refactor-review).
-Keep account enrollment, profile selection and migration policy separate
-from these preparations.
+The existing application's cleanup and coverage pass has met the
+[coverage goals](tests/README.md#coverage-contract). Start with a high-level
+architecture review before making multi-profile implementation decisions.
+Keep account enrollment, profile selection and rollout policy out of this
+cleanup. Do not treat coverage as evidence that profiles are implemented.
 
 - Keep one process pacing budget (P7); choose how simultaneous settings are reconciled before
   allowing different profiles to change it.
