@@ -15,6 +15,7 @@ const scopes = {
     'suspendAdminPage', 'resumeAdminPage',
   ],
   '/index.js': ['loadData', 'fetchViewData', 'scheduleAdjacentPagePrefetch',
+    'clipViewsLabel',
     'cachedChannelTabCount', 'storeChannelTabCount'],
 };
 const instrument = createInstrumenter();

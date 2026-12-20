@@ -10,6 +10,7 @@ from tests.library_fixture import CLIP, VIDEO, create_library
 from yt_library import core, queries
 from yt_library.application.paths import LibraryPaths
 from yt_library.config import load_config
+from yt_library.search_request import SearchEvidence, SearchRequest, SearchScope
 
 
 def page(data: dict, player: dict) -> str:
@@ -183,3 +184,81 @@ class ClipObservationTests(unittest.TestCase):
                     player = {"videoDetails": {"videoId": VIDEO}}
                     core.save_clip_metadata(self.db, core.parse_clip_page(clip_data(), player, CLIP), fetched=True)
                 self.assertEqual(self.detail()["availability"], "active")
+
+    def test_relative_dates_cover_calendar_and_duration_labels(self) -> None:
+        observed = "2024-03-31T01:00:00Z"
+        for label, expected in (
+            ("Clipped Just now", "2024-03-31"),
+            ("Today", "2024-03-31"),
+            ("Yesterday", "2024-03-30"),
+            ("Clipped about an hour ago", "2024-03-31"),
+            ("2 hours ago", "2024-03-30"),
+            ("a week ago", "2024-03-24"),
+            ("Clipped 1 month ago", "2024-02-29"),
+            ("Clipped   one year ago", "2023-03-31"),
+            ("Unknown", ""), ("", ""),
+        ):
+            with self.subTest(label=label):
+                self.assertEqual(queries._clip_relative_sort_date(label, observed), expected)
+        self.assertEqual(queries._clip_relative_sort_date("Today", "broken"), "")
+        self.assertEqual(queries._clip_relative_sort_date("Today", ""), "")
+
+    def sorted_clips(self, sort: str) -> list[str]:
+        request = SearchRequest(scope=SearchScope(kinds={"clip"}), sort=sort)
+        results = queries.search_omni(self.db, request, SearchEvidence())["results"]
+        return [r["item"]["clip_id"] for r in results]
+
+    def test_same_or_missing_age_keeps_first_observation_and_exact_date_wins(self) -> None:
+        first, later = "2026-05-10T10:00:00Z", "2026-07-10T10:00:00Z"
+        record = {"clip_id": CLIP, "clipped_at_text": "Clipped 1 month ago"}
+        with self.db:
+            core.save_clip_metadata(self.db, record, observed_at=first)
+            core.save_clip_metadata(self.db, {"clip_id": "middle", "clipped_at": first}, observed_at=first)
+            core.save_clip_metadata(self.db, record, observed_at=later, fetched=True)
+            core.save_clip_metadata(self.db, {"clip_id": CLIP}, observed_at=later, fetched=True)
+        item = self.detail()
+        self.assertEqual((item["clipped_at_text"], item["clipped_at_observed_at"]), ("Clipped 1 month ago", first))
+        self.assertEqual(self.sorted_clips("newest"), ["middle", CLIP])
+        with self.db:
+            core.save_clip_metadata(self.db, {**record, "clipped_at": later}, observed_at=later)
+        self.assertEqual(self.sorted_clips("newest"), [CLIP, "middle"])
+
+    def test_discovery_and_detail_keep_the_age_with_its_own_observation(self) -> None:
+        first, later = "2026-05-10T10:00:00Z", "2026-07-10T10:00:00Z"
+        player = {"videoDetails": {"videoId": VIDEO}}
+
+        def discover(label: str, at: str) -> None:
+            grid = {"videoId": VIDEO, "clipConfig": {"postId": CLIP}, "publishedTimeText": label}
+            with patch.object(core, "utc_now", return_value=at):
+                core.save_discovered_clips(self.db, [core.parse_clip_grid_renderer(grid)])
+
+        def detail(label: str, at: str) -> None:
+            data = core.parse_clip_page(clip_data(createdText=label), player, CLIP)
+            core.save_clip_metadata(self.db, data, observed_at=at, fetched=True)
+
+        for one, two in ((discover, detail), (detail, discover)):
+            with self.subTest(first=one.__name__):
+                with self.db:
+                    core.save_clip_metadata(self.db, {"clip_id": "other", "clipped_at": "2026-03-01T00:00:00Z"})
+                    one("1 month ago", first)
+                    two("3 months ago", later)
+                self.assertEqual(self.sorted_clips("newest"), [CLIP, "other"])
+                self.assertEqual(self.sorted_clips("oldest"), ["other", CLIP])
+                self.assertEqual(self.detail()["clipped_at_observed_at"], later)
+                with self.db:
+                    one("Clipped 3 months ago", "2026-08-01T00:00:00Z")
+                self.assertEqual(self.detail()["clipped_at_observed_at"], later)
+
+    def test_legacy_relative_label_is_displayed_once_and_same_age_does_not_move(self) -> None:
+        first = "2026-06-01T00:00:00Z"
+        for label in ("Yesterday", "clipped Yesterday", "  Clipped   Yesterday "):
+            with self.subTest(label=label), self.db:
+                self.db.execute("UPDATE clips SET clipped_at_text=?, clipped_at_observed_at=?", (label, first))
+                item = self.detail()
+                self.assertEqual(item["clipped_at_text"], "Clipped Yesterday")
+                self.assertEqual(self.db.execute("SELECT clipped_at_text FROM clips").fetchone()[0], label)
+        with self.db:
+            self.db.execute("UPDATE clips SET clipped_at_text='Yesterday', clipped_at_observed_at=?", (first,))
+            core.save_clip_metadata(self.db, {"clip_id": CLIP, "clipped_at_text": "Clipped yesterday"},
+                                    observed_at="2026-06-04T00:00:00Z")
+            self.assertEqual(self.detail()["clipped_at_observed_at"], first)

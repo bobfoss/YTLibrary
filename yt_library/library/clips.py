@@ -1,6 +1,12 @@
 """Clip-page evidence describes a Clip, not its underlying video."""
 
+import re
 from typing import Literal
+
+
+def clip_age_label(value: str) -> str:
+    label = re.sub(r"^clipped\s+", "", " ".join(value.split()), flags=re.IGNORECASE)
+    return f"Clipped {label}" if label else ""
 
 
 def clip_page_availability(

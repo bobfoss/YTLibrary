@@ -92,7 +92,7 @@ from .library.channels import (
     merge_channel_metadata,
     normalize_channel_notification_level,
 )
-from .library.clips import clip_page_availability
+from .library.clips import clip_age_label, clip_page_availability
 from .library.playlists import (
     PLAYLIST_MATCH_TYPE_NOTES as PLAYLIST_MATCH_TYPE_NOTES,
     playlist_match_type_label as playlist_match_type_label,
@@ -4005,9 +4005,7 @@ def _clip_created_metadata(attribution: dict[str, Any]) -> tuple[str, str]:
             clipped_at_text = " · ".join(parts)
         elif not clipped_at_text and not view_count_text:
             clipped_at_text = created_text
-    if clipped_at_text and not clipped_at_text.casefold().startswith("clipped "):
-        clipped_at_text = f"Clipped {clipped_at_text}"
-    return view_count_text, clipped_at_text
+    return view_count_text, clip_age_label(clipped_at_text)
 
 
 def _first_youtube_renderer(value: Any, renderer_name: str) -> dict[str, Any]:
@@ -4040,7 +4038,7 @@ def parse_clip_grid_renderer(renderer: dict[str, Any]) -> dict[str, Any] | None:
         renderer.get("shortBylineText") or renderer.get("longBylineText") or {}
     )
     view_count_text = text_from_runs(renderer.get("viewCountText") or {}).strip()
-    clipped_at_text = text_from_runs(renderer.get("publishedTimeText") or {}).strip()
+    clipped_at_text = clip_age_label(text_from_runs(renderer.get("publishedTimeText")))
     thumbnail = renderer.get("thumbnail")
     thumbnails = thumbnail.get("thumbnails", []) if isinstance(thumbnail, dict) else []
     return {
@@ -4301,6 +4299,7 @@ def save_clip_metadata(
             source="youtube",
             updated_at=now,
         )
+    clipped_at_text = clip_age_label(str(record.get("clipped_at_text") or ""))
     owner = _library_owner_identity(conn) if record.get("ownership") == "mine" else {}
     owner_channel_id = str(record.get("owner_channel_id") or owner.get("owner_channel_id") or "").strip()
     owner_title = str(record.get("owner_title") or owner.get("title") or "").strip()
@@ -4340,10 +4339,14 @@ def save_clip_metadata(
           view_count_text=COALESCE(NULLIF(excluded.view_count_text, ''), clips.view_count_text),
           clipped_at=COALESCE(excluded.clipped_at, clips.clipped_at),
           clipped_at_text=COALESCE(NULLIF(excluded.clipped_at_text, ''), clips.clipped_at_text),
-          clipped_at_observed_at=COALESCE(
-            clips.clipped_at_observed_at,
-            excluded.clipped_at_observed_at
-          ),
+          clipped_at_observed_at=CASE
+            WHEN excluded.clipped_at_text = '' THEN clips.clipped_at_observed_at
+            WHEN clips.clipped_at_observed_at IS NULL THEN excluded.clipped_at_observed_at
+            WHEN excluded.clipped_at_text = clips.clipped_at_text COLLATE NOCASE
+              OR excluded.clipped_at_text = 'Clipped ' || clips.clipped_at_text COLLATE NOCASE
+              THEN clips.clipped_at_observed_at
+            ELSE excluded.clipped_at_observed_at
+          END,
           youtube_feed_ordinal=COALESCE(
             excluded.youtube_feed_ordinal,
             clips.youtube_feed_ordinal
@@ -4370,8 +4373,8 @@ def save_clip_metadata(
             record.get("view_count"),
             str(record.get("view_count_text") or "").strip(),
             str(record.get("clipped_at") or "").strip() or None,
-            str(record.get("clipped_at_text") or "").strip(),
-            now if record.get("clipped_at_text") else None,
+            clipped_at_text,
+            now if clipped_at_text else None,
             record.get("youtube_feed_ordinal"),
             str(record.get("thumbnail_url") or "").strip(),
             str(record.get("availability") or "unknown").strip(),

@@ -7559,6 +7559,7 @@ function clipDurationLabel(clip) {
 function clipViewsLabel(clip) {
   const raw = String(clip.view_count_text || '').trim();
   if (raw) return raw;
+  if (!String(clip.view_count ?? '').trim()) return '';
   const count = Number(clip.view_count);
   if (!Number.isFinite(count)) return '';
   return `${count.toLocaleString()} ${count === 1 ? 'view' : 'views'}`;
@@ -7571,8 +7572,9 @@ function clipCardFor(clip, options = {}) {
   const sourceTitle = clip.source_video_title || clip.source_video_id || '';
   const titleText = clip.title || clip.clip_id || '';
   const people = clipPeopleHtml(clip);
+  const views = clipViewsLabel(clip);
   const clippedAt = clip.clipped_at
-    ? window.YTLibraryTime.format(clip.clipped_at)
+    ? `Clipped ${window.YTLibraryTime.format(clip.clipped_at)}`
     : String(clip.clipped_at_text || '');
   const availability = String(clip.availability || 'unknown').toLowerCase();
   const availabilityHtml = availability === 'active'
@@ -7593,7 +7595,7 @@ function clipCardFor(clip, options = {}) {
     decoratorHtml: availabilityHtml,
     playable: {
       durationDetails: [
-        clippedAt ? `<span class="video-published">Clipped ${escapeHtml(clippedAt)}</span>` : '',
+        clippedAt ? `<span class="video-published">${escapeHtml(clippedAt)}</span>` : '',
         videoDurationHtml(clipDurationLabel(clip)),
       ],
       watchedHtml: watchedLineHtml(
@@ -7605,7 +7607,7 @@ function clipCardFor(clip, options = {}) {
     bodyHtml: `
       ${badgeRowsHtml(Array.isArray(clip.plugin_badges) ? clip.plugin_badges : [])}
       <div class="details">
-        ${clipViewsLabel(clip) ? `<span>${escapeHtml(clipViewsLabel(clip))}</span>` : ''}
+        ${views ? `<span>${escapeHtml(views)}</span>` : ''}
       </div>
       ${reactionIconsHtml(clip)}
       ${uploaderCategoryHtml(clip.uploader_category)}

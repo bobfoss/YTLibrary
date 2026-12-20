@@ -149,7 +149,12 @@ collections and the older browser-only result contract are described in
 
 Clip date sorting uses an exact `clipped_at` value when available. Otherwise it
 derives a coarse sortable date from YouTube's relative `clipped_at_text` and the
-time that label was first observed. `youtube_feed_ordinal` preserves the Clips
+time that label was first observed. An age change replaces the label and its
+observation time together. Omitted or repeated labels keep the pair. The
+server supplies the relative label with one “Clipped” prefix, including
+older rows without a prefix. Cards add it only for exact timestamps. Unknown
+view counts stay blank; observed zero is not unknown.
+`youtube_feed_ordinal` preserves the Clips
 feed's authoritative order within those coarse date buckets; manually scanned
 clips that are not present in the account feed have no feed ordinal.
 

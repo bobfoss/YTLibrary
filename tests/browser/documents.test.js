@@ -277,6 +277,41 @@ for (const target of ['videos/example0001', 'clips/UgkxExampleClip']) {
   });
 }
 
+test('Clip cards show the date prefix once and distinguish missing views from zero', async t => {
+  const target = 'clips/UgkxExampleClip';
+  const base = responses['/api/' + target];
+  const search = await open(t, '/clips');
+  const items = [
+    { clipped_at_text: 'Clipped 4 months ago', view_count: null },
+    { clipped_at_text: 'Clipped Yesterday', view_count: 0 },
+    { clipped_at_text: 'Clipped 1 month ago', view_count: 1 },
+    { clipped_at: '2026-03-01T20:00:00Z', clipped_at_text: 'Clipped today', view_count_text: 'No views' },
+    { clipped_at_text: '', view_count: ' ' },
+    { view_count: 'unknown' },
+  ].map((fields, i) => ({ ...base, ...fields, clip_id: base.clip_id + i }));
+  search.last('search').reply({
+    ...responses['/api/search'], total: items.length, results: items.map(item => ({ kind: 'clip', item })),
+  });
+  await settle();
+  const cards = [...search.document.querySelectorAll('#grid .clip-card')];
+  assert.equal(cards.length, items.length);
+  const dates = cards.map(card => card.querySelector('.video-published')?.textContent);
+  assert.deepEqual(dates.slice(0, 3), ['Clipped 4 months ago', 'Clipped Yesterday', 'Clipped 1 month ago']);
+  assert.match(dates[3], /^Clipped .*2026/);
+  assert.doesNotMatch(dates[3], /today/i);
+  assert.equal(dates[4], undefined);
+  assert.doesNotMatch(cards[0].textContent, /\bviews?\b/i);
+  assert.match(cards[1].textContent, /0 views/);
+  assert.match(cards[2].textContent, /1 view\b/);
+  assert.match(cards[3].textContent, /No views/);
+  assert.doesNotMatch(cards[4].textContent, /\bviews?\b/i);
+  assert.doesNotMatch(cards[5].textContent, /\bviews?\b/i);
+  const detail = await open(t, '/' + target);
+  detail.last(target).reply({ ...base, ...items[0], clip_id: base.clip_id });
+  await settle();
+  assert.equal(detail.$('#grid .clip-card .video-published').textContent, dates[0]);
+});
+
 test('refresh separates playlist counts from the old read, even before the fresh response', async t => {
   const page = await open(t, '/playlists/PLexample?q=session');
   const { $, last, click, requests } = page;

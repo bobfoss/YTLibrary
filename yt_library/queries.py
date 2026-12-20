@@ -35,6 +35,7 @@ from .history import (
     history_time_quality_note,
 )
 from .library.broadcasts import display_broadcast_status_sql, effective_broadcast_status
+from .library.clips import clip_age_label
 from .library.playlists import playlist_match_type_label, playlist_match_type_note
 from .library.videos import (
     video_availability_category as _video_availability_category,
@@ -3353,6 +3354,7 @@ def _clip_candidates(
         plugin_search_hit = bool(item.pop("plugin_search_hit"))
         annotation_search_hit = bool(item.pop("annotation_search_hit"))
         item["video_id"] = item.get("source_video_id") or ""
+        item["clipped_at_text"] = clip_age_label(item["clipped_at_text"])
         item["url"] = f"https://www.youtube.com/clip/{urllib.parse.quote(item['clip_id'])}"
         item["owner_channel_reference"] = preferred_youtube_channel_reference(
             item.get("owner_channel_id") or "",
