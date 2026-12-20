@@ -147,7 +147,7 @@ class TakeoutRequestTests(unittest.TestCase):
         ])
         hit, = self.api("/api/search?q=Midnight&kinds=video&watch_timeline=1")["results"]
         self.assertEqual(hit["item"]["watch_dates"], [date])
-        snapshot = history_snapshot(self.service.database, {}, self.service.config["display_timezone"])
+        snapshot = history_snapshot(self.service.database, self.service.config["display_timezone"])
         match, = [r for r in snapshot["rows"] if r["video_id"] == "imported001"]
         self.assertEqual((match["watch_date"], match["watched_at"]), (date, instant))
         date_only, = [r for r in self.rows("history_events") if r["event_id"] == "earlier"]

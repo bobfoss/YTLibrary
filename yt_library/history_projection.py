@@ -6,6 +6,7 @@ import json
 import re
 import sqlite3
 from collections import defaultdict
+from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Any, Iterable, Mapping
 from urllib.parse import urlsplit
@@ -28,12 +29,28 @@ def provider_history_event_id(plugin_id: str, identity: str) -> str:
     return f"plugin:{plugin_id}:{identity}"
 
 
-def normalize_events(plugin_id: str, events: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+HISTORY_EVENT_LIMIT = 250_000
+
+
+class HistoryLimitExceeded(ValueError):
+    """A contribution exceeded its event budget."""
+
+
+class HistoryCancelled(InterruptedError):
+    """The host requested cancellation, not a failure from a provider."""
+
+
+def normalize_events(
+    plugin_id: str, events: Iterable[Mapping[str, Any]], *,
+    limit: int = HISTORY_EVENT_LIMIT, stop_requested: Callable[[], bool] | None = None,
+) -> list[dict[str, Any]]:
     result = []
     seen = set()
     for raw in events:
-        if len(result) >= 250_000:
-            raise ValueError("Plugin history limit exceeded")
+        if stop_requested and stop_requested():
+            raise HistoryCancelled("History snapshot cancelled")
+        if len(result) >= limit:
+            raise HistoryLimitExceeded("Plugin history limit exceeded")
         identity = str(raw.get("id") or "")
         video_id = str(raw.get("video_id") or "")
         if not identity or len(identity) > 512 or identity in seen:

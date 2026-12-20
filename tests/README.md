@@ -183,6 +183,12 @@ Across [Admin ZIP and CLI folder imports](test_takeout_requests.py), check
 the local day on both sides of UTC midnight in History, the heatmap, Search
 and plugin snapshots. Reimport and change timezone without moving date-only plays.
 
+[History snapshot tests](test_plugin_history_snapshot.py) use lazy providers and
+an actual SQLite interrupt. Bound collection across providers, distinguish host
+cancellation from provider failure and database errors, and verify release of
+the read connection on interruption. Check [shared projections](test_history_projection.py)
+for identity matches, unlabelled events, missing metadata and date-only watches.
+
 [Feed discovery](test_feed_discovery.py) exercises raw synthetic page sequences
 through the real worker and CLI write paths. Compare stored rows, tombstones,
 queue retention and logs on cancellation, malformed or repeated continuations,

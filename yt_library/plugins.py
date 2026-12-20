@@ -25,7 +25,7 @@ from typing import Any, Iterable, NoReturn
 from . import plugin_transport
 from .database import connect
 from .core import record_queue_rate_limit, record_youtube_access_failure
-from .history_projection import provider_history_event_id
+from .history_projection import HISTORY_EVENT_LIMIT, HistoryCancelled, HistoryLimitExceeded, provider_history_event_id
 from .library.broadcasts import effective_broadcast_status_sql
 from .library.clips import clip_bounds
 from .links import youtube_video_url
@@ -164,7 +164,7 @@ class PluginContext:
         return self._library_watch_lookup(events) if events else {}
 
     def library_history_snapshot(
-        self, *, max_rows: int = 250_000, stop_requested: Callable[[], bool] | None = None,
+        self, *, max_rows: int = HISTORY_EVENT_LIMIT, stop_requested: Callable[[], bool] | None = None,
     ) -> dict[str, Any]:
         """Return detached reconciled occurrences and evidence, never a database handle."""
         if not callable(self._library_history_snapshot):
@@ -1517,7 +1517,10 @@ class PluginManager:
     def statuses(self) -> list[dict[str, Any]]:
         return [self._record_status(record) for record in self._records.values()]
 
-    def history_occurrences(self, *, listen_video_id: str | None = None) -> dict[str, Any]:
+    def history_occurrences(
+        self, *, listen_video_id: str | None = None, max_rows: int | None = None,
+        stop_requested: Callable[[], bool] | None = None,
+    ) -> dict[str, Any]:
         from .history_projection import normalize_events
 
         events, errors = [], []
@@ -1528,13 +1531,20 @@ class PluginManager:
             handler = getattr(record.instance, hook, None)
             if not callable(handler):
                 continue
+            if stop_requested and stop_requested():
+                raise HistoryCancelled("History snapshot cancelled")
             try:
                 raw = handler() if listen_video_id is None else handler(listen_video_id)
-                rows = normalize_events(plugin_id, raw)
+                remaining = HISTORY_EVENT_LIMIT if max_rows is None else max_rows - len(events)
+                rows = normalize_events(plugin_id, raw, limit=remaining, stop_requested=stop_requested)
                 if listen_video_id is not None and any(row["video_id"] != listen_video_id for row in rows):
                     raise ValueError("Unexpected video in listen history")
                 events.extend(rows)
-            except Exception:
+            except HistoryCancelled:
+                raise
+            except Exception as exc:
+                if max_rows is not None and isinstance(exc, HistoryLimitExceeded):
+                    return {"events": [], "errors": errors, "overflow": True}
                 errors.append({"id": plugin_id, "message": "History contribution unavailable; use Refresh to retry."})
         return {"events": events, "errors": errors}
 
@@ -1562,8 +1572,8 @@ class PluginManager:
         from .plugin_history import history_snapshot
         if self._db_path is None:
             raise RuntimeError("Library history snapshots are unavailable")
-        return history_snapshot(self._db_path, self.history_occurrences(),
-                                effective_display_timezone(self._config), **kwargs)
+        return history_snapshot(self._db_path, effective_display_timezone(self._config),
+                                read_providers=self.history_occurrences, **kwargs)
 
     def _worker_process_statuses(
         self,

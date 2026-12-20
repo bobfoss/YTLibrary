@@ -1742,9 +1742,13 @@ the shared reconciled History universe. A read-only main-DB transaction owns
 the native snapshot, temporary projection, canonical metadata joins and bounded
 chunked reads; it closes before control returns to the plugin. Provider exports
 are collected beforehand, so independent plugin stores are not one distributed
-transaction. Limits and provider errors make `complete` false; cancellation
-raises `InterruptedError`. Consumers must never replace a complete cache with an
-incomplete export.
+transaction. The host checks the request before calling providers. Their combined
+contributions and the reconciled rows each have the requested row limit; an
+excess provider row ends collection without opening the database. Limits and
+provider errors make `complete` false. Cancellation raises `InterruptedError`;
+it is checked between providers, while consuming events, during SQL and between
+result batches. It cannot interrupt a provider blocked inside its own call.
+Consumers must never replace a complete cache with an incomplete export.
 
 Rows include stable occurrence/video identities, provider ID/label, exact UTC
 watch or local date with precision, occurrence-owned progress/observation time,

@@ -11,29 +11,41 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from .history_projection import prepare_history
+from .history_projection import HISTORY_EVENT_LIMIT, prepare_history
 from .time_utils import utc_now
 
 
 def history_snapshot(
-    db_path: Path, provider_data: dict[str, Any], timezone_name: str,
-    *, max_rows: int = 250_000, stop_requested: Callable[[], bool] | None = None,
+    db_path: Path, timezone_name: str, *, read_providers: Callable[..., dict[str, Any]] | None = None,
+    max_rows: int = HISTORY_EVENT_LIMIT, stop_requested: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     """Export shared History facts without exposing a connection or SQL interface."""
-    if not isinstance(max_rows, int) or isinstance(max_rows, bool) or not 1 <= max_rows <= 250_000:
-        raise ValueError("History snapshot limit must be between 1 and 250000")
+    if not isinstance(max_rows, int) or isinstance(max_rows, bool) or not 1 <= max_rows <= HISTORY_EVENT_LIMIT:
+        raise ValueError(f"History snapshot limit must be between 1 and {HISTORY_EVENT_LIMIT}")
     zone = ZoneInfo(timezone_name)
     stop = stop_requested or (lambda: False)
     if stop():
         raise InterruptedError("History snapshot cancelled")
+    provider_data = {}
+    if read_providers is not None:
+        provider_data = read_providers(max_rows=max_rows, stop_requested=stop)
+        if stop():
+            raise InterruptedError("History snapshot cancelled")
     provider_events = provider_data.get("events", [])
     errors = list(provider_data.get("errors", []))
-    if len(provider_events) > max_rows:
+    if provider_data.get("overflow") or len(provider_events) > max_rows:
         return {"rows": [], "complete": False, "errors": [*errors, {"message": "History provider row limit exceeded"}],
                 "timezone": timezone_name, "as_of": utc_now(), "revision": ""}
+    cancelled = False
+
+    def check_progress() -> int:
+        nonlocal cancelled
+        cancelled = cancelled or bool(stop())
+        return int(cancelled)
+
     conn = sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True, timeout=15)
     conn.row_factory = sqlite3.Row
-    conn.set_progress_handler(lambda: int(bool(stop())), 10000)
+    conn.set_progress_handler(check_progress, 10000)
     rows: list[dict[str, Any]] = []
     digest = hashlib.sha256(timezone_name.encode())
     try:
@@ -75,8 +87,8 @@ def history_snapshot(
                 rows.append(item)
             if len(rows) >= max_rows and errors:
                 break
-    except sqlite3.OperationalError:
-        if stop():
+    except sqlite3.OperationalError as exc:
+        if getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_INTERRUPT and (cancelled or stop()):
             raise InterruptedError("History snapshot cancelled") from None
         raise
     finally:
