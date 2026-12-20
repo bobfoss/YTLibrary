@@ -23,6 +23,10 @@ from yt_library.youtube_data_api import (
 )
 
 
+FIRST_CHANNEL = "UC" + "a" * 22
+SECOND_CHANNEL = "UC" + "b" * 22
+
+
 class FakeRequest:
     def __init__(self, response):
         self.response = response
@@ -53,7 +57,7 @@ class FakeService:
                             "snippet": {
                                 "title": "Channel one",
                                 "publishedAt": "2020-01-02T03:04:05Z",
-                                "resourceId": {"channelId": "UCone"},
+                                "resourceId": {"channelId": FIRST_CHANNEL},
                             }
                         }
                     ],
@@ -65,7 +69,7 @@ class FakeService:
                             "snippet": {
                                 "title": "Channel two",
                                 "publishedAt": "2021-02-03T04:05:06Z",
-                                "resourceId": {"channelId": "UCtwo"},
+                                "resourceId": {"channelId": SECOND_CHANNEL},
                             }
                         }
                     ]
@@ -176,7 +180,7 @@ class YouTubeDataApiTests(unittest.TestCase):
             before_request=lambda: paced.append(True),
         )
 
-        self.assertEqual([row.channel_id for row in snapshot.subscriptions], ["UCone", "UCtwo"])
+        self.assertEqual([row.channel_id for row in snapshot.subscriptions], [FIRST_CHANNEL, SECOND_CHANNEL])
         self.assertEqual(snapshot.playlists[0].published_at, "2022-03-04T05:06:07Z")
         self.assertEqual(snapshot.playlists[0].items[0].position, 1)
         self.assertEqual(snapshot.playlists[0].items[0].published_at, "2023-04-05T06:07:08Z")
@@ -190,14 +194,14 @@ class YouTubeDataApiTests(unittest.TestCase):
     def test_snapshot_updates_dates_without_preserving_playlist_scan_diffs(self) -> None:
         snapshot = YouTubeAccountSnapshot(
             subscriptions=(
-                YouTubeSubscription("UCcurrent", "Current", "2020-01-02T03:04:05Z"),
+                YouTubeSubscription(FIRST_CHANNEL, "Current", "2020-01-02T03:04:05Z"),
             ),
             playlists=(
                 YouTubePlaylist(
                     "PLone",
                     "Playlist one",
                     "Description",
-                    "UCcurrent",
+                    FIRST_CHANNEL,
                     "private",
                     "2022-03-04T05:06:07Z",
                     1,
@@ -228,7 +232,7 @@ class YouTubeDataApiTests(unittest.TestCase):
                         "INSERT INTO playlist_items(playlist_id, position, video_id) VALUES ('PLone', 1, 'video-one')"
                     )
                     stats = core.save_youtube_data_api_snapshot(conn, snapshot)
-                current = conn.execute("SELECT * FROM channels WHERE channel_id='UCcurrent'").fetchone()
+                current = conn.execute("SELECT * FROM channels WHERE channel_id=?", (FIRST_CHANNEL,)).fetchone()
                 old = conn.execute("SELECT * FROM channels WHERE channel_id='UCold'").fetchone()
                 playlist = conn.execute("SELECT * FROM playlists WHERE playlist_id='PLone'").fetchone()
                 item = conn.execute("SELECT * FROM playlist_items WHERE playlist_id='PLone'").fetchone()
@@ -360,22 +364,22 @@ class YouTubeDataApiTests(unittest.TestCase):
             conn = core.connect(db_path)
             try:
                 with conn:
-                    core.upsert_channel(conn, "UCgold", title="Gold standard")
+                    core.upsert_channel(conn, FIRST_CHANNEL, title="Gold standard")
                     conn.execute(
                         """
                         UPDATE channels
                         SET subscribed=1,
                             subscribed_at='2020-01-02T03:04:05Z',
                             subscribed_at_source='my_activity'
-                        WHERE channel_id='UCgold'
-                        """
+                        WHERE channel_id=?
+                        """, (FIRST_CHANNEL,),
                     )
                     core.save_youtube_data_api_snapshot(
                         conn,
                         YouTubeAccountSnapshot(
                             subscriptions=(
                                 YouTubeSubscription(
-                                    "UCgold",
+                                    FIRST_CHANNEL,
                                     "Gold standard",
                                     "2024-05-06T07:08:09Z",
                                 ),
@@ -384,7 +388,7 @@ class YouTubeDataApiTests(unittest.TestCase):
                         ),
                     )
                 channel = conn.execute(
-                    "SELECT * FROM channels WHERE channel_id='UCgold'"
+                    "SELECT * FROM channels WHERE channel_id=?", (FIRST_CHANNEL,),
                 ).fetchone()
             finally:
                 conn.close()

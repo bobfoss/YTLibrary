@@ -2230,6 +2230,10 @@ Source parsers provide evidence for one best-known current state:
   previous evidence existed but no incoming occurrence overlapped it.
 - Opt-in YouTube Data API access supplies playlist dates and occurrence IDs.
   A broad subscription and playlist snapshot requires explicit collection.
+  Subscription replacement is destructive: require an explicit list on each
+  page, unique canonical channel IDs, consistent totals when provided and
+  successful pagination. Only a complete empty list can clear all subscriptions.
+  Validate the entire replacement set before the first write.
 - Liked videos supplies positive like evidence during initialization and
   explicit Scan all. A replacing scan resets earlier likes before applying
   the identified set. It is not an ordinary stored playlist.

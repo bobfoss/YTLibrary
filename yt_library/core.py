@@ -197,8 +197,9 @@ from .storage.entities import (
     upsert_video,
 )
 from .playlist_dates import apply_added_dates
-from .worker_runs import WorkerRunRecorder
 from .playlist_membership import AmbiguousMembershipError, reconcile_memberships
+from .worker_runs import WorkerRunRecorder
+from .youtube_data_api import YouTubeAccountSnapshot, subscriptions_by_channel
 
 if TYPE_CHECKING:
     from .workers import (
@@ -5253,17 +5254,13 @@ HistoryOccurrenceSnapshot = dict[HistoryOccurrenceKey, list[tuple[str, int]]]
 
 def save_youtube_data_api_snapshot(
     conn: sqlite3.Connection,
-    snapshot: Any,
+    snapshot: YouTubeAccountSnapshot,
 ) -> dict[str, int]:
     """Apply a complete current YouTube Data API snapshot without keeping scan diffs."""
 
     now = utc_now()
-    subscription_ids: set[str] = set()
-    for subscription in snapshot.subscriptions:
-        channel_id = str(subscription.channel_id or "").strip()
-        if not channel_id:
-            continue
-        subscription_ids.add(channel_id)
+    subscriptions = subscriptions_by_channel(snapshot.subscriptions)
+    for channel_id, subscription in subscriptions.items():
         subscribed_at = normalize_utc_timestamp(str(subscription.published_at or ""))
         upsert_channel(
             conn,
@@ -5290,15 +5287,15 @@ def save_youtube_data_api_snapshot(
             """,
             (subscribed_at, subscribed_at, now, now, channel_id),
         )
-    if subscription_ids:
-        placeholders = ",".join("?" for _ in subscription_ids)
+    if subscriptions:
+        placeholders = ",".join("?" for _ in subscriptions)
         conn.execute(
             f"""
             UPDATE channels
             SET subscribed=0, notification_level='', subscription_checked_at=?, updated_at=?
             WHERE subscribed=1 AND channel_id NOT IN ({placeholders})
             """,
-            (now, now, *sorted(subscription_ids)),
+            (now, now, *sorted(subscriptions)),
         )
     else:
         conn.execute(
@@ -5438,7 +5435,7 @@ def save_youtube_data_api_snapshot(
             manual=False,
         )
     return {
-        "subscriptions": len(subscription_ids),
+        "subscriptions": len(subscriptions),
         "playlists": len(snapshot.playlists),
         "playlist_items": sum(len(playlist.items) for playlist in snapshot.playlists),
         "playlist_items_updated": playlist_items_updated,

@@ -433,8 +433,11 @@ python yt_library_manager.py collect-youtube-data-api
 ```
 
 The first command opens Google's OAuth consent flow and saves the refreshable
-token locally. The second explicitly imports the broad account snapshot; normal
-Update does not do so merely because credentials exist. To collect missing
+token locally. The second explicitly imports the broad account snapshot.
+A complete empty subscription list clears subscriptions. If a page is missing
+its list, has invalid or duplicate channels, or disagrees with a reported
+total, collection stops without applying the snapshot. Retry the command.
+Normal Update does not import this snapshot. To collect missing
 playlist-member added dates automatically, enable **Use YouTube Data API for
 playlist dates** in Advanced Admin. It saves automatically and defaults off.
 Successful member
