@@ -735,8 +735,13 @@ and Install/Update/Enable/Disable/Remove controls. Installation defaults to
 disabled. Editable and unknown-origin installations cannot be updated or removed;
 their enabled state can still be managed. Unlisted plugins remain manual.
 The bundled catalog is merged with a cached copy refreshed explicitly from YTL's
-fixed GitHub URL. Conflicting immutable releases/identities are rejected; refresh
-failure leaves the previous valid catalog. There are no automatic code updates.
+fixed GitHub URL. Each refresh extends the effective catalog, including earlier
+cached releases. A conflict or an oversized merged file leaves the previous
+catalog intact. Release tooling previews additions against the bundle alone,
+so local Admin history never enters a release. There are no automatic code updates.
+Admin, preparation, activation and health checks require an installed plugin
+to match both its ID and distribution name exactly once. A partial match or a
+duplicate is a conflict, not an installation that can be managed.
 
 The host repository is `bobfoss/YTLibrary`; plugin repository names use `YT-`
 prefixes. Existing catalog repository/release URLs retain their original

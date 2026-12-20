@@ -298,6 +298,17 @@ def installed_inventory(distributions: Any = None) -> list[dict[str, Any]]:
     return sorted(result, key=lambda item: (item["id"], item["distribution"]))
 
 
+def installed_plugin(plugin: dict[str, Any], inventory: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """An installation must match both the plugin ID and the distribution, exactly once."""
+    matches = [p for p in inventory if p["id"] == plugin["id"] or p["distribution"] == plugin["distribution"]]
+    if not matches:
+        return None
+    installed = matches[0]
+    if len(matches) != 1 or installed["id"] != plugin["id"] or installed["distribution"] != plugin["distribution"]:
+        raise PackageError("Conflicting installed plugin identities; resolve manually.")
+    return installed
+
+
 def verify_artifact(path: Path, artifact: dict[str, Any]) -> None:
     if path.name != artifact["filename"] or path.stat().st_size != artifact["size"] or sha256(path) != artifact["sha256"]:
         raise PackageError("Artifact filename, size or SHA-256 does not match the trusted catalog")
@@ -414,12 +425,10 @@ def prepare(catalog: dict[str, Any], plugin_id: str, version: str, destination: 
     errors = compatibility_errors(release, plugin_api=PLUGIN_API_VERSION, browser_api=2, features=PLUGIN_HOST_FEATURES)
     if errors:
         raise PackageError("; ".join(errors))
-    existing = [p for p in installed_inventory() if p["id"] == plugin_id or p["distribution"] == plugin["distribution"]]
-    if any(p["protected"] for p in existing):
+    existing = installed_plugin(plugin, installed_inventory())
+    if existing and existing["protected"]:
         raise PackageError("Development or unknown-origin install is protected; manage it from its source checkout")
-    if len(existing) > 1 or any(p["id"] != plugin_id or p["distribution"] != plugin["distribution"] for p in existing):
-        raise PackageError("Conflicting installed plugin identities")
-    if existing and Version(version) <= Version(existing[0]["version"]):
+    if existing and Version(version) <= Version(existing["version"]):
         raise PackageError("Selected version must be newer than the installed package")
     destination = destination.resolve()
     if destination.exists():

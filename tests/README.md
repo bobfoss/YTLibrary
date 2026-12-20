@@ -272,7 +272,10 @@ real HTTP parsing. Check all write verbs, retry after the pause, readable
 status and events, stop/restart, controller-only recovery and image GET/HEAD.
 Pair with [service entry](test_library_target.py) for clean imports and
 overrides, and [offline installation](test_plugin_installation.py) for
-interruption and rollback. Simulate package operations only in temporary
+interruption and rollback. Exercise repeated catalog refreshes (immutable
+cached releases, exact serialized byte limit and a concurrent operation).
+Check partial and duplicate installed identities through the Admin response,
+selection, staging and restart health check. Simulate package operations only in temporary
 roots; do not call pip or a live controller from the suite.
 
 [Service entry](test_library_target.py) injects binding, activation, schema,
@@ -348,7 +351,7 @@ move. Paths are repository-relative with forward slashes.
 - **Goal:** at least 95% of executable statements **and** branches across
   production Python, aiming for 100% of reachable behavior. No broad
   architectural rewrite before the safety net is ready.
-- **Current floor:** 93.2% statements and 88.1% branches independently.
+- **Current floor:** 93.5% statements and 88.7% branches independently.
   Raise these as durable gains land. Do not lower them or drop untested files
   for a green result. [The checker](check_coverage.py) inventories root Python,
   the application and Python scripts recursively, including unimported files.

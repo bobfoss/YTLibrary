@@ -11,13 +11,15 @@ from typing import Any
 from .config import config_path
 
 
-def atomic_json(path: Path, value: Any, *, create_only: bool = False) -> None:
+def atomic_json(path: Path, value: Any, *, create_only: bool = False, max_bytes: int | None = None) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary = tempfile.mkstemp(prefix=".write-", dir=path.parent)
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
             json.dump(value, stream, ensure_ascii=False, indent=2)
             stream.flush()
+            if max_bytes is not None and os.fstat(stream.fileno()).st_size > max_bytes:
+                raise ValueError(f"JSON document exceeds size limit: {path.name}")
             os.fsync(stream.fileno())
         if create_only:
             # Publish a complete file without replacing a concurrent first writer.

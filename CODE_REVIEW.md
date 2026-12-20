@@ -349,6 +349,7 @@ checks when evaluating that boundary; see [remaining work](TODO.md).
 | P45 | Zero-start Clips lost their start on write; detail and cards treated unknown starts as zero while Search skipped them. | [Bounds tests](tests/test_clip_bounds.py) distinguish absent from zero in all three parsers, storage, provider inputs and facet counts. [Browser tests](tests/browser/documents.test.js) require a real interval for a duration. |
 | P46 | Clip detail resolved through the first ten partial ID search matches, so a real Clip could return 404. | [Route tests](tests/test_search_pipeline.py) put the exact ID on the third Search page. Share source projection and watch/annotation hydration; constrain detail by exact primary key, including absent-source and unrecognized references. |
 | P47 | SQLite lowercased only ASCII while native search terms used Unicode folding. Exact text could miss, and joining columns created false phrases. | [Search tests](tests/test_search_hits.py) cover per-field comparisons and original-text highlights across Search, collections, History and activity, plus literal wildcards and unchanged note/tag semantics. |
+| P48 | A refresh could replace cache-only release history or save an unreadable file. Admin and service verification accepted different partial plugin identities. | [Installer regressions](tests/test_plugin_installation.py) retain prior releases within the actual on-disk limit, isolate bundle previews, and use one exact ID/distribution match for controls, selection, staging and restart verification. |
 
 ## Workflow inventory
 

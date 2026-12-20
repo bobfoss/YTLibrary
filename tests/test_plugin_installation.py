@@ -54,6 +54,57 @@ class InstallationTests(unittest.TestCase):
         with self.assertRaisesRegex(packages.PackageError, "version changed"):
             self.installer.begin({**self.payload, "expected_version": "9"})
 
+    def test_rejected_selections_do_not_record_or_launch_maintenance(self):
+        installed = {"id": "example", "distribution": "yt-example", "version": "1.2.3", "protected": False}
+        for inventory, changed, refusal in (
+            ([], {"plugin_id": "other"}, "Unknown"),
+            ([], {"version": "1.2.4"}, "not approved"),
+            ([], {"action": "enable"}, "not installed"),
+            ([installed], {"expected_version": "1.2.3"}, "already installed"),
+        ):
+            with self.subTest(refusal=refusal):
+                self.inventory.return_value = inventory
+                with self.assertRaisesRegex(packages.PackageError, refusal):
+                    self.installer.begin({**self.payload, **changed})
+                self.launch.assert_not_called()
+                self.assertIsNone(self.installer.operation())
+
+    def test_health_check_verifies_selected_version_and_runtime_without_proxy(self):
+        op = self.prepared()
+        installed = {"id": "example", "distribution": "yt-example", "version": "1.2.3", "protected": False}
+        active = {"id": "example", "enabled": True, "state": "ready"}
+        disabled = {"id": "example", "enabled": False, "state": "disabled"}
+        url = "http://test.invalid/"
+        with self.assertRaisesRegex(packages.PackageError, "ready"):
+            self.installer.verify(op["id"], url)
+        for action, inventory, runtime, failure in (
+            ("remove", [installed], [], "still installed"),
+            ("remove", [], [], ""),
+            ("install", [{**installed, "version": "1.0"}], [disabled], "version differs"),
+            ("install", [installed], [disabled], ""),
+            ("update", [installed], [active], ""),
+            ("disable", [installed], [active], "remains enabled"),
+            ("disable", [installed], [disabled], ""),
+            ("enable", [installed], [active], ""),
+            ("enable", [installed], [], "startup failed"),
+            ("enable", [installed], [disabled], "startup failed"),
+            ("enable", [installed], [{**active, "state": "error"}], "startup failed"),
+        ):
+            with self.subTest(action=action, failure=failure), patch.object(installation.urllib.request, "build_opener") as new:
+                self.inventory.return_value = inventory
+                op.update(action=action, expected_version="1.0" if action == "update" else "1.2.3",
+                          version="1.2.3" if action in {"update", "install"} else "")
+                self.installer.transition(op, "verifying", "checking", desired_enabled=action in {"enable", "update"})
+                opened = new.return_value.open
+                opened.return_value = io.BytesIO(json.dumps({"plugins": runtime}).encode())
+                if failure:
+                    with self.assertRaisesRegex(packages.PackageError, failure):
+                        self.installer.verify(op["id"], url)
+                else:
+                    self.installer.verify(op["id"], url)
+                    self.assertEqual(new.call_args.args[0].proxies, {})
+                    opened.assert_called_once_with(url + "api/admin/status?include_logs=0&queue_limit=0", timeout=30)
+
     def test_development_update_remove_protected_enable_allowed(self):
         self.inventory.return_value = [{"id": "example", "distribution": "yt-example", "version": "1.0", "protected": True}]
         for action in ("remove", "update"):
@@ -273,6 +324,110 @@ class InstallationTests(unittest.TestCase):
         installation.atomic_json(self.installer.directory / "catalog.json", remote)
         with self.assertRaisesRegex(ValueError, "immutable"):
             self.installer.catalog()
+
+    def refresh(self, catalog):
+        opener = Mock()
+        opener.open.return_value = io.BytesIO(json.dumps(catalog).encode())
+        with patch.object(installation.urllib.request, "build_opener", return_value=opener):
+            self.installer.refresh({})
+
+    def test_refresh_extends_prior_remote_releases_but_release_preview_is_bundled_only(self):
+        bundled = deepcopy(self.fixture.catalog)
+        bundled["plugins"][0]["releases"] = []
+        installation.atomic_json(self.root / "plugins/catalog.json", bundled)
+        self.refresh(self.fixture.catalog)
+        self.assertEqual(self.installer.catalog(), self.fixture.catalog)
+        self.assertEqual(self.installer.catalog(bundled), bundled)
+        self.refresh(bundled)
+        self.assertEqual(self.installer.catalog(), self.fixture.catalog)
+
+    def test_refresh_cannot_rewrite_cached_only_release_or_identity(self):
+        installation.atomic_json(self.root / "plugins/catalog.json", {"schema_version": 1, "plugins": []})
+        self.refresh(self.fixture.catalog)
+        cache = self.installer.directory / "catalog.json"
+        original = cache.read_bytes()
+        changed = deepcopy(self.fixture.plugin)
+        changed["releases"][0]["wheel"]["sha256"] = "e" * 64
+        renamed = {**self.fixture.plugin, "distribution": "another", "releases": []}
+        for plugin, reason in [(renamed, "identity"), (changed, "immutable")]:
+            with self.subTest(reason=reason):
+                with self.assertRaisesRegex(packages.PackageError, reason):
+                    self.refresh({"schema_version": 1, "plugins": [plugin]})
+                self.assertEqual(cache.read_bytes(), original)
+
+    def test_refresh_cannot_publish_a_cache_larger_than_the_reader_accepts(self):
+        self.refresh(self.fixture.catalog)
+        cache = self.installer.directory / "catalog.json"
+        original = cache.read_bytes()
+        new = {**self.fixture.plugin, "id": "another", "distribution": "yt-another", "releases": []}
+        with patch.object(packages, "MAX_JSON_BYTES", len(original)):
+            with self.assertRaisesRegex(ValueError, "size limit"):
+                self.refresh({"schema_version": 1, "plugins": [new]})
+            self.assertEqual(cache.read_bytes(), original)
+            self.assertEqual(self.installer.catalog(), self.fixture.catalog)
+
+    def test_refresh_failure_and_maintenance_race_preserve_active_catalog(self):
+        self.refresh(self.fixture.catalog)
+        cache = self.installer.directory / "catalog.json"
+        original = cache.read_bytes()
+
+        def start_during_download(*args, **kwargs):
+            self.installer.begin(self.payload)
+            return io.BytesIO(json.dumps(self.fixture.catalog).encode())
+
+        for response, message in (
+            (io.BytesIO(b"invalid"), "unchanged"),
+            (io.BytesIO(b" " * (packages.MAX_JSON_BYTES + 1)), "unchanged"),
+            (TimeoutError("private detail"), "unchanged"),
+            (start_during_download, "active maintenance"),
+        ):
+            with self.subTest(message=message), patch.object(installation.urllib.request, "build_opener") as build:
+                opener = build.return_value
+                if isinstance(response, io.BytesIO):
+                    opener.open.return_value = response
+                else:
+                    opener.open.side_effect = response
+                handler = self.handler({"action": "refresh"})
+                handler._handle_package_post()
+                self.assertEqual(handler.send_json.call_args.kwargs["status"], 409)
+                self.assertIn(message, handler.send_json.call_args.args[0]["error"])
+                self.assertEqual(cache.read_bytes(), original)
+                with self.assertRaisesRegex(packages.PackageError, "redirect"):
+                    build.call_args.args[0].redirect_request(None, None, 302, "", {}, "https://other.invalid/")
+
+    def test_view_and_actions_reject_partial_and_duplicate_installed_identities(self):
+        installed = {"id": "example", "distribution": "yt-example", "version": "1.2.3", "protected": False}
+        for inventory in (
+            [{**installed, "id": "unlisted"}], [{**installed, "distribution": "yt-unlisted"}],
+            [installed, installed],
+        ):
+            with self.subTest(inventory=inventory):
+                self.inventory.return_value = inventory
+                package = self.installer.view({}, [])["plugins"][0]
+                self.assertIn("Conflicting", package["reason"])
+                self.assertIsNone(package["installed"])
+                for key in ("can_remove", "can_toggle", "can_install", "can_update"):
+                    self.assertFalse(package[key])
+                with self.assertRaisesRegex(packages.PackageError, "Conflicting"):
+                    self.installer.begin({**self.payload, "action": "enable", "expected_version": "1.2.3"})
+                self.launch.assert_not_called()
+
+    def test_preparation_and_health_check_require_the_same_identity_as_admin(self):
+        operation = self.prepared()
+        for changed in ({"id": "other"}, {"distribution": "other-name"}):
+            with self.subTest(changed=changed):
+                self.inventory.return_value = [
+                    {"id": "example", "distribution": "yt-example", "version": "1.2.3", "protected": False, **changed}
+                ]
+                with self.assertRaisesRegex(packages.PackageError, "Conflicting"):
+                    packages.prepare(self.fixture.catalog, "example", "1.2.3", self.root / "delivery")
+                for action in ("install", "remove"):
+                    self.installer.transition(operation, "verifying", "ready", action=action, desired_enabled=False)
+                    with patch.object(installation.urllib.request, "build_opener") as opener:
+                        opener.return_value.open.return_value = io.BytesIO(b'{"plugins":[]}')
+                        with self.assertRaisesRegex(packages.PackageError, "Conflicting"):
+                            self.installer.verify(operation["id"], "http://test.invalid")
+                        opener.assert_not_called()
 
     def test_refresh_uses_renamed_repository_and_preserves_release_records(self):
         opener = Mock()

@@ -61,13 +61,18 @@ class Installer:
         atomic_json(self.directory / op["id"] / "operation.json", op)
 
     def catalog(self, candidate: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Resolve the runtime catalog, or preview release additions against the bundle alone."""
         bundled = packages.validate_catalog(packages.read_json(self.root / "plugins/catalog.json"))
         cache = self.directory / "catalog.json"
         if not cache.exists() and candidate is None:
             return bundled
-        cached = packages.validate_catalog(candidate if candidate is not None else packages.read_json(cache))
-        by_id = {p["id"]: p for p in bundled["plugins"]}
-        for plugin in cached["plugins"]:
+        additions = packages.validate_catalog(candidate if candidate is not None else packages.read_json(cache))
+        return self._merge_catalog(bundled, additions)
+
+    @staticmethod
+    def _merge_catalog(current: dict[str, Any], additions: dict[str, Any]) -> dict[str, Any]:
+        by_id = {p["id"]: p for p in current["plugins"]}
+        for plugin in additions["plugins"]:
             prior = by_id.get(plugin["id"])
             if prior:
                 if (plugin["distribution"], plugin["repository_url"]) != (prior["distribution"], prior["repository_url"]):
@@ -100,8 +105,8 @@ class Installer:
         with self.lock:
             if self.busy():
                 raise packages.PackageError("Wait for active maintenance before refreshing the catalog")
-            merged = self.catalog(candidate)
-            atomic_json(self.directory / "catalog.json", merged)
+            merged = self._merge_catalog(self.catalog(), candidate)
+            atomic_json(self.directory / "catalog.json", merged, max_bytes=packages.MAX_JSON_BYTES)
 
     def supported(self) -> bool:
         return (os.name == "nt" and self.running_config_matches_controller
@@ -114,20 +119,21 @@ class Installer:
         inventory = packages.installed_inventory()
         plugins = []
         for plugin in catalog["plugins"]:
-            matches = [p for p in inventory if p["id"] == plugin["id"] or p["distribution"] == plugin["distribution"]]
-            installed = matches[0] if len(matches) == 1 else None
+            reason = ""
+            try:
+                installed = packages.installed_plugin(plugin, inventory)
+            except packages.PackageError as exc:
+                installed = None
+                reason = str(exc)
             releases = sorted(plugin["releases"], key=lambda r: Version(r["version"]), reverse=True)
             compatible = [r for r in releases if not packages.compatibility_errors(
                 r, plugin_api=PLUGIN_API_VERSION, browser_api=2, features=PLUGIN_HOST_FEATURES)]
             latest = compatible[0] if compatible else None
-            reason = ""
             if not self.supported():
                 reason = "Automatic maintenance requires Windows, this checkout's .venv, and its standard configured service. Other launches use manual pip installation."
-            elif len(matches) > 1:
-                reason = "Conflicting installed identities; resolve manually."
             elif installed and installed["protected"]:
                 reason = "Development/unknown-origin install: Update and Remove are protected. Manage code in its source checkout."
-            elif not latest:
+            elif not latest and not reason:
                 reason = "; ".join(packages.compatibility_errors(releases[0], plugin_api=PLUGIN_API_VERSION,
                     browser_api=2, features=PLUGIN_HOST_FEATURES)) if releases else "No published package yet."
             plugin_config = config.get("plugins", {}).get(plugin["id"], {})
@@ -142,10 +148,10 @@ class Installer:
             plugins.append({**plugin, "releases": releases, "installed": installed,
                             "latest": latest, "enabled": plugin_config.get("enabled") is True,
                             "config_path": config_file, "reason": reason,
-                            "can_install": bool(not matches and latest and not reason),
+                            "can_install": bool(not installed and latest and not reason),
                             "can_update": bool(can_update and not reason),
                             "can_remove": bool(installed and not installed["protected"] and self.supported()),
-                            "can_toggle": bool(installed and len(matches) == 1 and self.supported()),
+                            "can_toggle": bool(installed and self.supported()),
                             "runtime": next((s for s in statuses if s["id"] == plugin["id"]), None)})
         operation = self.operation()
         public = {key: operation[key] for key in ("id", "action", "plugin_id", "version", "state", "message", "updated_at") if key in operation} if operation else None
@@ -158,10 +164,7 @@ class Installer:
         plugin = next((p for p in catalog["plugins"] if p["id"] == op["plugin_id"]), None)
         if not plugin:
             raise packages.PackageError("Unknown catalog plugin")
-        matches = [p for p in packages.installed_inventory() if p["id"] == plugin["id"] or p["distribution"] == plugin["distribution"]]
-        if len(matches) > 1 or (matches and (matches[0]["id"], matches[0]["distribution"]) != (plugin["id"], plugin["distribution"])):
-            raise packages.PackageError("Conflicting installed plugin identities")
-        installed = matches[0] if matches else None
+        installed = packages.installed_plugin(plugin, packages.installed_inventory())
         if (installed["version"] if installed else "") != op["expected_version"]:
             raise packages.PackageError("Installed version changed; reload Admin and try again")
         action = op["action"]
@@ -341,12 +344,12 @@ class Installer:
         op = self.get(operation_id)
         if op["state"] != "verifying":
             raise packages.PackageError(op.get("message", "Maintenance did not reach verification"))
-        matches = [p for p in packages.installed_inventory() if p["id"] == op["plugin_id"]]
+        installed = packages.installed_plugin(op["plugin"], packages.installed_inventory())
         expected = op["version"] if op["action"] in {"install", "update"} else op["expected_version"]
         if op["action"] == "remove":
-            if matches:
+            if installed:
                 raise packages.PackageError("Plugin distribution is still installed")
-        elif len(matches) != 1 or matches[0]["version"] != expected:
+        elif not installed or installed["version"] != expected:
             raise packages.PackageError("Installed version differs from the requested result")
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         with opener.open(base_url.rstrip("/") + "/api/admin/status?include_logs=0&queue_limit=0", timeout=30) as response:
