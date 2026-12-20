@@ -2526,25 +2526,16 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
         )
         if plugin_process_match:
             plugin_id, worker_id = plugin_process_match.groups()
-            conn = connect(self.db_path)
             try:
-                with conn:
-                    try:
-                        queue = self.plugin_manager.enqueue_process(
-                            conn,
-                            plugin_id,
-                            worker_id,
-                            params,
-                            manual=True,
-                        )
-                    except LookupError as exc:
-                        self.send_json({"error": str(exc)}, status=404)
-                        return
-                    except (RuntimeError, TypeError, ValueError) as exc:
-                        self.send_json({"error": str(exc)}, status=400)
-                        return
-            finally:
-                conn.close()
+                queue = self._run_transaction(
+                    lambda conn: self.plugin_manager.enqueue_process(conn, plugin_id, worker_id, params, manual=True)
+                )
+            except LookupError as exc:
+                self.send_json({"error": str(exc)}, status=404)
+                return
+            except (RuntimeError, TypeError, ValueError) as exc:
+                self.send_json({"error": str(exc)}, status=400)
+                return
             dispatcher = self._start_worker_queue()
             self.send_json(
                 {"ok": True, "queue": queue, "dispatcher": dispatcher}

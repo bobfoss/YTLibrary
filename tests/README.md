@@ -68,6 +68,12 @@ refusals, cancellation, plugin failure and interruption, cleanup and retry.
 Use synchronization events and bounded joins, not assumptions about thread
 speed. No provider or network access is required.
 
+[Plugin plans](test_plugin_plans.py) compare all columns in the queue, event
+stream and log before and after a rejected generator. Use two connections to
+test visibility at dispatch and a competing insert. A hook failure must leave
+other work intact and record the error. Worker follow-ups must remain
+automatic and must not launch another dispatcher.
+
 [Request pacing](test_pacing_lifetime.py) uses a fake clock and concurrent
 workers to check that saving dispatch settings does not reset the current
 interval. Exercise live disable, multiple callers and early wakeups;
@@ -222,7 +228,7 @@ move. Paths are repository-relative with forward slashes.
 - **Goal:** at least 95% of executable statements **and** branches across
   production Python, aiming for 100% of reachable behavior. No broad
   architectural rewrite before the safety net is ready.
-- **Current floor:** 87.1% statements and 79.7% branches independently.
+- **Current floor:** 87.2% statements and 80.0% branches independently.
   Raise these as durable gains land. Do not lower them or drop untested files
   for a green result. [The checker](check_coverage.py) inventories root Python,
   the application and Python scripts recursively, including unimported files.

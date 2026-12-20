@@ -1777,10 +1777,12 @@ POST /api/admin/plugins/{plugin_id}/processes/{worker_id}/enqueue?name=value
 ```
 
 The endpoint invokes planning inside YTL's queue transaction, records a queue
-log, and starts the common dispatcher. Manual actions set the queue row's
-`manual` flag. Plugins must not depend on partial generator rollback for direct
-Admin actions: validate and preflight the entire request before yielding any
-task.
+log, commits, then starts the common dispatcher. Manual actions set the queue
+row's `manual` flag. A rejected plan, including a generator that fails after
+yielding tasks, rolls back inserts, changes to existing jobs, queue events and
+the plan log before the error response. A blocked start leaves the committed
+work queued. Validate inputs before yielding: the host cannot roll back
+side effects in a plugin's own storage.
 
 `plan_worker(worker_id, context, params)` receives a bounded, read-only
 `PluginPlanningContext`:
