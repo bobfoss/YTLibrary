@@ -6862,57 +6862,74 @@ def history_row_hash(row: dict[str, str]) -> str:
     return hashlib.sha1(payload.encode("utf-8", "replace")).hexdigest()
 
 
+def _activity_takeout_pairs(conn: sqlite3.Connection) -> tuple[list[tuple[str, str]], int]:
+    """Normalize both sources; an instant with several IDs on either side is ambiguous."""
+    activity: dict[tuple[str, str], str | None] = {}
+    exported: dict[tuple[str, str], str | None] = {}
+    for row in conn.execute(
+        """
+        SELECT event_id, video_id, watched_at, my_activity_event_id
+        FROM history_events
+        WHERE (my_activity_event_id IS NOT NULL OR takeout_history_key IS NOT NULL)
+          AND COALESCE(watched_at, '') <> ''
+        """
+    ):
+        instant = history_instant_key(row["video_id"], row["watched_at"])
+        source = activity if row["my_activity_event_id"] is not None else exported
+        source[instant] = None if instant in source else row["event_id"]
+
+    pairs = []
+    ambiguous = 0
+    for instant in activity.keys() & exported.keys():
+        activity_id, takeout_id = activity[instant], exported[instant]
+        if activity_id is None or takeout_id is None:
+            ambiguous += 1
+        else:
+            pairs.append((activity_id, takeout_id))
+    return pairs, ambiguous
+
+
+def _load_history_pairs(
+    conn: sqlite3.Connection,
+    pairs: list[tuple[str, str]],
+) -> Iterator[tuple[sqlite3.Row, sqlite3.Row]]:
+    pairs_per_batch = 250  # Two IDs per pair, at most 500 bound values.
+    for start in range(0, len(pairs), pairs_per_batch):
+        batch = pairs[start:start + pairs_per_batch]
+        ids = [key for pair in batch for key in pair]
+        marks = ",".join("?" for _ in ids)
+        rows = {
+            row["event_id"]: row
+            for row in conn.execute(
+                f"""
+                SELECT event_id, my_activity_event_id, takeout_history_key, takeout_row_key,
+                       youtube_ordinal, watch_progress_percent, watch_resume_seconds,
+                       observed_at, imported_at
+                FROM history_events WHERE event_id IN ({marks})
+                """,
+                ids,
+            )
+        }
+        for activity_id, takeout_id in batch:
+            yield rows[activity_id], rows[takeout_id]
+
+
 def merge_my_activity_takeout_duplicates(
     conn: sqlite3.Connection,
 ) -> dict[str, int]:
-    activity_by_instant: dict[tuple[str, str], list[sqlite3.Row]] = {}
-    for row in conn.execute(
-        """
-        SELECT *
-        FROM history_events
-        WHERE my_activity_event_id IS NOT NULL
-          AND COALESCE(watched_at, '') <> ''
-        """
-    ):
-        activity_by_instant.setdefault(
-            history_instant_key(row["video_id"], row["watched_at"]),
-            [],
-        ).append(row)
-
-    takeout_by_instant: dict[tuple[str, str], list[sqlite3.Row]] = {}
-    for row in conn.execute(
-        """
-        SELECT *
-        FROM history_events
-        WHERE takeout_history_key IS NOT NULL
-          AND my_activity_event_id IS NULL
-          AND COALESCE(watched_at, '') <> ''
-        """
-    ):
-        takeout_by_instant.setdefault(
-            history_instant_key(row["video_id"], row["watched_at"]),
-            [],
-        ).append(row)
-
+    begin_write(conn)
+    pairs, ambiguous = _activity_takeout_pairs(conn)
     now = utc_now()
     merged = 0
-    ambiguous = 0
-    for instant_key in activity_by_instant.keys() & takeout_by_instant.keys():
-        activity_candidates = activity_by_instant[instant_key]
-        takeout_candidates = takeout_by_instant[instant_key]
-        if len(activity_candidates) != 1 or len(takeout_candidates) != 1:
-            ambiguous += 1
-            continue
-        activity = activity_candidates[0]
-        takeout = takeout_candidates[0]
+    for activity, exported in _load_history_pairs(conn, pairs):
         if (
             activity["takeout_history_key"]
-            and activity["takeout_history_key"] != takeout["takeout_history_key"]
+            and activity["takeout_history_key"] != exported["takeout_history_key"]
         ):
             ambiguous += 1
             continue
         activity_ordinal = activity["youtube_ordinal"]
-        takeout_ordinal = takeout["youtube_ordinal"]
+        takeout_ordinal = exported["youtube_ordinal"]
         if (
             activity_ordinal is not None
             and takeout_ordinal is not None
@@ -6926,26 +6943,26 @@ def merge_my_activity_takeout_duplicates(
         progress_source = (
             activity
             if activity_ordinal is not None or takeout_ordinal is None
-            else takeout
+            else exported
         )
         imported_values = [
             value
-            for value in (activity["imported_at"], takeout["imported_at"])
+            for value in (activity["imported_at"], exported["imported_at"])
             if value
         ]
         source_type = history_source_type_for_identity(
             activity["my_activity_event_id"],
-            takeout["takeout_history_key"],
+            exported["takeout_history_key"],
             youtube_ordinal,
         )
         match_type = history_match_type_for_identity(
             activity["my_activity_event_id"],
-            takeout["takeout_history_key"],
+            exported["takeout_history_key"],
             youtube_ordinal,
         )
         conn.execute(
             "DELETE FROM history_events WHERE event_id = ?",
-            (takeout["event_id"],),
+            (exported["event_id"],),
         )
         conn.execute(
             """
@@ -6957,8 +6974,8 @@ def merge_my_activity_takeout_duplicates(
             WHERE event_id=?
             """,
             (
-                takeout["takeout_history_key"],
-                takeout["takeout_row_key"],
+                exported["takeout_history_key"],
+                exported["takeout_row_key"],
                 source_type,
                 match_type,
                 youtube_ordinal,

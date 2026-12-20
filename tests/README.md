@@ -148,6 +148,8 @@ Python. Wall-clock measurements belong in review notes, not assertions.
 Use repeated plays and equal timestamps to verify one-pass date matching.
 Run the same midnight boundary through two different library timezones;
 compare the progress and remaining unmatched rows as well as the totals.
+For Takeout, span multiple pair batches with a collision at the boundary.
+Validate unmatched timestamps too, without loading unrelated playback data.
 
 [Feed discovery](test_feed_discovery.py) exercises raw synthetic page sequences
 through the real worker and CLI write paths. Compare stored rows, tombstones,

@@ -2149,6 +2149,10 @@ The database models the best-known current state of YouTube. Imports and scans r
   for the same video and library-local date. Use newest exact timestamp
   first and event ID ascending to break ties. Each match consumes one
   candidate and transfers only that play's progress and observation time.
+  For Takeout versus My Activity, compare video and normalized UTC second.
+  Preserve distinct source occurrences at their original precision. Never
+  merge ambiguous groups or conflicting ordinal or export identities.
+  Read candidate details in batches within the same write transaction.
 - `video_recovery` owns Archivarix status, channel and capture evidence, media
   availability and the latest search outcome. It never owns YouTube state.
 - Canonical `videos`, `clips`, `playlists`, and `channels` own their user-authored

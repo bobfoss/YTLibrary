@@ -56,6 +56,7 @@ PROTECTED = {
     "yt_library/plugin_transport.py", "yt_library/core.py::request_bytes",
     "yt_library/network.py::read_response_bytes",
     "yt_library/sources/my_activity.py",
+    "yt_library/core.py::_activity_takeout_pairs", "yt_library/core.py::_load_history_pairs",
     "yt_library/core.py::save_my_activity_events", "yt_library/core.py::merge_my_activity_takeout_duplicates",
     "yt_library/core.py::rebuild_history_reconciliation", "yt_library/core.py::history_instant_key",
     "yt_library/core.py::SessionCheck", "yt_library/core.py::YouTubeAuthenticationError",

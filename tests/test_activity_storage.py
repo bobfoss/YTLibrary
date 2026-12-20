@@ -303,3 +303,70 @@ class ActivityStorageTests(unittest.TestCase):
         self.assertEqual([row[0] for row in self.db.execute(
             "SELECT event_id FROM history_events ORDER BY youtube_ordinal"
         )], [f"exact-{n}" for n in reversed(range(size))])
+
+    def test_unrelated_sources_are_validated_without_loading_playback_fields(self) -> None:
+        with self.db:
+            core.save_my_activity_events(self.db, [WATCH], [], "UTC")
+            self.add_takeout("export")
+            self.db.execute("UPDATE history_events SET watched_at=? WHERE event_id='export'", ("2026-07-31T01:00:00Z",))
+        columns = []
+
+        def observe(cursor: sqlite3.Cursor, row: tuple) -> sqlite3.Row:
+            columns.extend(item[0] for item in cursor.description)
+            return sqlite3.Row(cursor, row)
+
+        self.db.row_factory = observe
+        with self.db:
+            result = core.merge_my_activity_takeout_duplicates(self.db)
+        self.db.row_factory = sqlite3.Row
+        self.assertEqual(result, {"merged": 0, "ambiguous": 0})
+        self.assertNotIn("watch_progress_percent", columns)
+        for identity in ("watch", "export"):
+            before = self.stored()
+            with self.subTest(identity=identity), self.assertRaises(ValueError), self.db:
+                self.db.execute("UPDATE history_events SET watched_at='malformed' WHERE event_id=?", (identity,))
+                core.merge_my_activity_takeout_duplicates(self.db)
+            self.assertEqual(self.stored(), before)
+
+    def test_match_batches_span_multiple_sql_reads_without_losing_ambiguity(self) -> None:
+        size = 517
+        with self.db:
+            core.upsert_video(self.db, VIDEO)
+            self.db.executemany(
+                "INSERT INTO my_activity_watch_events(event_id,video_id,watched_at) VALUES(?,?,?)",
+                [(f"watch-{i}", VIDEO, f"2025-11-01T01:{i // 60:02d}:{i % 60:02d}.000750Z") for i in range(size)],
+            )
+            self.db.execute(
+                """INSERT INTO history_events(event_id, video_id, watched_at, time_precision, my_activity_event_id)
+                   SELECT event_id, video_id, watched_at, 'exact', event_id FROM my_activity_watch_events"""
+            )
+            self.db.execute(
+                """INSERT INTO history_events(event_id, video_id, watched_at, time_precision, takeout_history_key,
+                           takeout_row_key, youtube_ordinal, watch_progress_percent)
+                   SELECT 't-' || event_id, video_id, substr(watched_at,1,19) || 'Z', 'exact', 't',
+                          event_id, rowid, rowid % 100 FROM my_activity_watch_events"""
+            )
+            self.db.execute(
+                """INSERT INTO history_events(event_id, video_id, watched_at, time_precision, takeout_history_key,
+                           takeout_row_key) VALUES('extra',?,'2025-11-01T01:08:20+00:00','exact','t','extra')""",
+                (VIDEO,),
+            )
+            reads = []
+            self.db.set_trace_callback(lambda sql: reads.append(sql) if sql.lstrip().startswith("SELECT") else None)
+            try:
+                result = core.merge_my_activity_takeout_duplicates(self.db)
+            finally:
+                self.db.set_trace_callback(None)
+        self.assertEqual(result, {"merged": size - 1, "ambiguous": 1})
+        self.assertLess(len(reads), 20)
+        rows = self.db.execute("SELECT * FROM history_events WHERE my_activity_event_id IS NOT NULL").fetchall()
+        self.assertEqual(len(rows), size)
+        for row in rows:
+            n = int(row["event_id"].split("-")[1])
+            if n == 500:
+                self.assertIsNone(row["takeout_row_key"])
+                self.assertIsNone(row["youtube_ordinal"])
+            else:
+                self.assertEqual(row["takeout_row_key"], row["event_id"])
+                self.assertEqual((row["youtube_ordinal"], row["watch_progress_percent"]), (n + 1, (n + 1) % 100))
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM history_events").fetchone()[0], size + 2)
