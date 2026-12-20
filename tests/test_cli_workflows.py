@@ -5,6 +5,7 @@ from contextlib import closing, redirect_stdout
 from io import BytesIO, StringIO
 from pathlib import Path
 import runpy
+import sqlite3
 import sys
 import tempfile
 import unittest
@@ -16,6 +17,78 @@ from yt_library import cli, core
 from yt_library.config import config_path, load_config
 from yt_library.worker_runs import WorkerRunRecorder
 from yt_library.youtube_data_api import YouTubeAccountSnapshot, YouTubeDataApiError
+
+
+class PlaylistCompletionTests(unittest.TestCase):
+    def test_scan_hidden_reports_consumed_results_in_both_runners(self) -> None:
+        for runner in ("local", "service"):
+            for upgraded in (False, True):
+                with self.subTest(runner=runner, upgraded=upgraded), tempfile.TemporaryDirectory() as root:
+                    config = load_config(create_library(Path(root) / "library"))
+                    with closing(core.connect(config_path(config, "database"))) as conn:
+                        with conn:
+                            conn.executemany(
+                                "INSERT INTO playlists(playlist_id, title, ownership) VALUES (?, ?, ?)",
+                                [("PLbad", "Bad scan", "mine"), ("PLgone", "Gone", "mine"),
+                                 ("PLother", "Other", "others")],
+                            )
+                            core.save_playlist_scan(conn, "PLbad", [{"video_id": VIDEO}], "ok", "")
+                            core.save_playlist_scan_error(conn, PLAYLIST, "old error")
+                            core.enqueue_placeholder_recovery_item(conn, video_id=VIDEO, manual=True)
+                            if upgraded:
+                                conn.execute("ALTER TABLE worker_queue DROP COLUMN outcome_scope")
+                                conn.execute("ALTER TABLE plugin_worker_runs DROP COLUMN outcome_scope")
+                                conn.execute("DELETE FROM schema_migrations WHERE version > 39")
+                        self.check_batch(config, conn, runner)
+
+    def check_batch(self, config: dict, conn: sqlite3.Connection, runner: str) -> None:
+        def consume_scans(_delay: float) -> None:
+            jobs = {row["playlist_id"]: row["queue_id"] for row in core.worker_queue_rows(conn)
+                    if row["worker_type"] == "playlist"}
+            self.assertEqual(set(jobs), {PLAYLIST, "PLbad", "PLgone", "PLother"})
+            if runner == "local":
+                self.assertEqual(set(local.return_value.start.call_args.kwargs["queue_ids"]), set(jobs.values()))
+            with conn:
+                core.save_playlist_scan(conn, PLAYLIST, [
+                    {"video_id": VIDEO, "availability": "public", "is_playable": True},
+                    {"video_id": "example0002", "availability": "subscriber_only", "is_playable": False},
+                    {"video_id": "example0003", "availability": "unavailable", "is_playable": False},
+                    {"video_id": VIDEO, "availability": "public", "is_playable": True},
+                ], "ok", "")
+                core.save_playlist_scan_error(conn, "PLbad", "incomplete scan")
+                core.save_playlist_missing_status(conn, "PLgone", "removed", "authenticated 404")
+                core.save_playlist_missing_status(conn, "PLother", "unavailable", "")
+                for queue_id in jobs.values():
+                    self.assertTrue(core.remove_worker_queue_entry(conn, queue_id))
+
+        responses = [
+            BytesIO(b'{"service":{"status":"running"}}'), BytesIO(b'{"dispatcher":{"started":true}}'),
+            BytesIO(b'{"workerQueueRunning":true}'),
+        ]
+        with (
+            patch("urllib.request.urlopen", side_effect=responses if runner == "service" else URLError("offline")) as http,
+            patch.object(cli, "WorkerQueueDispatcher", autospec=True) as local,
+            patch.object(cli, "configure_request_pacing"),
+            patch.object(cli.time, "sleep", side_effect=consume_scans) as wait,
+            redirect_stdout(StringIO()) as output,
+        ):
+            local.return_value.start.return_value = {"started": True}
+            local.return_value.is_alive.return_value = True
+            self.assertEqual(cli.main(["--config", config["_config_path"], "scan-hidden"]), 0)
+        wait.assert_called_once()
+        if runner == "service":
+            local.assert_not_called()
+            request = http.call_args_list[1].args[0]
+            self.assertEqual((request.get_method(), request.selector), ("POST", "/api/admin/queue/start"))
+        self.assertEqual(output.getvalue().splitlines()[-5:], [
+            "[001/004] 1 unavailable / 4 videos - Amber collection",
+            "[002/004] incomplete scan - Bad scan",
+            "[003/004] Gone",
+            "[004/004] unavailable - Other",
+            "Completed 4 playlist scans (1 failed).",
+        ])
+        self.assertEqual([row["worker_type"] for row in core.worker_queue_rows(conn)], ["placeholder"])
+        self.assertEqual(conn.execute("SELECT max(version) FROM schema_migrations").fetchone()[0], core.SCHEMA_VERSION)
 
 
 class BatchTests(unittest.TestCase):
@@ -170,6 +243,36 @@ class BatchTests(unittest.TestCase):
                 cli._run_queued_cli_batch(self.args, [target])
             self.assertEqual(service.call_count, 3)
             self.assertEqual(core.worker_queue_count(self.conn), 1)
+
+    def test_interrupt_reports_only_consumed_playlists_and_retains_pending_work(self) -> None:
+        pending = self.target(playlist=True)
+        with self.conn:
+            core.save_playlist_scan_error(self.conn, PLAYLIST, "stale result")
+            core.save_playlist_scan_error(self.conn, "PLdone", "new failure")
+        for runner in ("local", "service"):
+            with self.subTest(runner=runner):
+                with self.conn:
+                    key = core.enqueue_playlist_scan_item(self.conn, "PLdone", manual=True)
+                completed = next(dict(row) for row in core.worker_queue_rows(self.conn) if row["subject_key"] == key)
+                completed.update(subject_id="PLdone", label="Finished")
+                self.consume(completed)
+                self.sleep.side_effect = KeyboardInterrupt
+                self.http.side_effect = [
+                    BytesIO(b'{"service":{"status":"running"}}'), BytesIO(b'{"dispatcher":{"started":true}}'),
+                    BytesIO(b'{"workerQueueRunning":true}'),
+                ] if runner == "service" else URLError("offline")
+                with patch.object(cli, "WorkerQueueDispatcher", autospec=True) as local, redirect_stdout(StringIO()) as out:
+                    local.return_value.start.return_value = {"started": True}
+                    local.return_value.is_alive.return_value = True
+                    with self.assertRaisesRegex(SystemExit, "unfinished"):
+                        cli._run_queued_cli_batch(self.args, [pending, completed])
+                if runner == "local":
+                    local.return_value.stop.assert_called_once_with()
+                else:
+                    local.assert_not_called()
+                self.assertIn("[001/002] new failure - Finished", out.getvalue())
+                self.assertNotIn("stale result", out.getvalue())
+                self.assertEqual([row["queue_id"] for row in core.worker_queue_rows(self.conn)], [pending["queue_id"]])
 
     def test_invalid_batch_limits_fail_before_enqueue(self) -> None:
         self.args.limit = -1

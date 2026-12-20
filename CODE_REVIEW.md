@@ -15,15 +15,15 @@ natural extension, not a fundamental rewrite.
 This is a risk-based review, not a claim that every line, OS path or plugin
 was exercised. References use the snapshot's file and line numbers, relative
 to `yt_library/` unless qualified. Run [the offline checks](tests/README.md)
-before acting on a finding. The [diagnostic probes](tests/review_probes.py)
-are separate from the coverage run. They create their own temporary databases.
+before acting on a finding. The remaining [diagnostic probe](tests/review_probes.py)
+runs separately from coverage in a temporary database.
 
 ## Decisions in priority order
 
 | ID | Classification and present severity | Confidence | Effort / payoff | Dependency |
 |---|---|---|---|---|
 | R1 | **Resolved:** retain annotated videos on playlist deletion | Regression tested | M / high | None |
-| R2 | Defect: CLI playlist completion cannot read its result, medium | Reproduced | S / high | None |
+| R2 | **Resolved:** report playlist scan results from the CLI | Regression tested | S / high | None |
 | R3 | Transaction composition risk: annotation save commits the caller, medium | Reproduced | S / high | Audit standalone callers |
 | R4 | Reliability: scheduled hold causes and retry semantics, medium | Code path confirmed | S / high | Agree on status contract |
 | R5 | Profile readiness: process-owned workers and scheduler, high blocker, not a current multi-user incident | Confirmed | L / high | Dispatcher tests and R6 |
@@ -59,18 +59,18 @@ upgrading a database without annotation tables or note columns.
 
 ### R2. Read actual playlist scan results from the CLI
 
-`cli.py:106–123,207–221,253–292` polls the same completion reader after
-remote or local dispatch. It selects `error`; `schema.sql:280–287` and
-`core.py:7989,8344` store `scan_error`. The probe produced
-`OperationalError: no such column: error`. This is a reporting failure
-after a job can already have been consumed, not proof the scan failed.
-`tests/test_cli.py:188` replaces the batch runner and misses the read.
+**Resolved.** After local or service dispatch, `scan-hidden` used to select a
+nonexistent `error` column after the worker had consumed a job. The shared
+`_queued_task_status` reader now uses `playlist_scans.scan_error` by playlist
+ID. It prints scan-time counts on success, the saved detail or status on
+failure, and just the label if no scan row remains. Recovery results still
+use the queue ID. No schema change, retry or dispatch change was needed.
 
-Use the actual column in one result reader. Verify OK counts, failed detail,
-no scan row, mixed batches, polling cancellation and queue retention through
-both runners on a fresh and upgraded DB. Keep recovery results keyed by
-queue ID and preserve CLI-only selection versus service-owned dispatch.
-No schema change or requeue is indicated.
+[CLI workflow tests](tests/test_cli_workflows.py) exercise both runners with
+real queue and scan rows on fresh and upgraded databases. They check mixed
+results, retained counts after failure, removal, cancellation and pending
+work. Local dispatch selects only the requested IDs; interrupting a remote
+poll does not stop the service.
 
 ### R3. Make annotation writes composable
 
@@ -342,31 +342,31 @@ Python 3.12, coverage.py 7.18, the same 38 production Python files in each
 measurement. Test discovery includes a Node wrapper, not 184 more Python
 tests. No new coverage exclusions.
 
-| Measure | Starting point | Initial review | After R1 | Next gate |
+| Measure | Starting point | Initial review | After R2 | Next gate |
 |---|---:|---:|---:|---|
-| Unittest cases | 733 | 780 | 789 | Full suite; no new skips |
-| Statements | 12,169/16,077 (75.69%) | 12,518/16,077 (77.86%) | 12,528/16,087 (77.88%) | ≥95% on each affected unit and ultimately overall |
-| Branches | 4,234/6,290 (67.31%) | 4,374/6,290 (69.54%) | 4,378/6,294 (69.56%) | ≥95% separately; critical transitions exercised |
+| Unittest cases | 733 | 780 | 791 | Full suite; no new skips |
+| Statements | 12,169/16,077 (75.69%) | 12,518/16,077 (77.86%) | 12,534/16,087 (77.91%) | ≥95% on each affected unit and ultimately overall |
+| Branches | 4,234/6,290 (67.31%) | 4,374/6,290 (69.54%) | 4,381/6,294 (69.61%) | ≥95% separately; critical transitions exercised |
 | Browser behavior | Node wrapper | 184/184 Node tests | 184/184 | Full-assets and browser QA before UI moves |
 
 The aggregate goal is **not** achieved. With a fixed denominator, another
-2,755 statements and 1,602 branches would be needed for 95%. No single
+2,749 statements and 1,599 branches would be needed for 95%. No single
 percentage authorizes a move. SQL executed inside a covered line still needs
 a semantic matrix: R1 was reproducible even with full line and branch coverage
 of `reconcile_missing_library_playlists`.
 
 [Run the gate](tests/README.md#coverage-contract) on both sides of a move.
-It protects 15 fully covered files or symbols and rejects missing modules.
+It protects 16 fully covered files or symbols and rejects missing modules.
 The CLI shim, config, history identity, annotations, request pacing, account
 identity, worker-run recorder, queue planning, scheduler and selected server
-and canonical write paths are protected. R1 now has regression assertions and
-a protected pruning helper. R2 and R3 remain diagnostic probes outside the
-passing suite until fixed.
+and canonical write paths are protected. R1 and R2 have regressions and
+protected pruning and completion helpers. Only R3 remains a diagnostic
+probe outside the passing suite.
 
 | Current area | Statement / branch | Add before moving |
 |---|---:|---|
 | `WorkerQueueDispatcher` | 84.49 / 75.00 | Concurrent stop, exclusive drain, limits, retry, callback errors and restart (R5) |
-| `cli.py` | 97.86 / 92.86 | Real playlist completion after consumption (R2) |
+| `cli.py` | 100.00 / 98.21 | Verify service identity (R6) and maintenance boundaries (R11) before moving |
 | `core.py` | 74.00 / 63.96 | 780 missed branches; prioritize retention, sources, import failure, precedence and queue transitions |
 | `server.py` | 73.33 / 71.23 | Controller binding, rejected actions, body validation, status/event reconnect and shutdown |
 | `queries.py` | 92.64 / 85.22 | Cross-provider differential matrix (R9); omni alone is 98.58 / 95.45 |
@@ -406,7 +406,7 @@ Move code and change behavior in separate commits.
 |---|---|---|
 | 1. Architecture | Imports, entry points, construction, existing owners | Clean-process import and packaging after each move |
 | 2. Scope | Resource table, A/B configs, callbacks, stores, holds | Real independent dispatchers and browser context |
-| 3. Integrity | Schema, scan and deletion paths, migrations, R1 regressions, R2–R3 probes | Rollback injection and older schemas at each changed boundary |
+| 3. Integrity | Schema, scan and deletion paths, migrations, R1–R2 regressions, R3 probe | Rollback injection and older schemas at each changed boundary |
 | 4. Acquisition | Metadata, channel, playlist, recovery, history, date boundaries | Recorded offline response permutations for each extraction |
 | 5. Concurrency | Scheduler, queue plans, worker starts, stop vs drain | R4/R5 interleaving and interruption matrix |
 | 6. Reads | Search, occurrence projection, counts, detail, synthetic timing | R9 differential and performance checks |
@@ -420,8 +420,8 @@ Move code and change behavior in separate commits.
 1. **Review and safety net (this milestone).** Keep the original worktree
    untouched. See [fixtures and verification](tests/README.md). This is the
    first pass, not a release or approval for a broad refactor.
-2. **Correctness track, separately approved.** R1 is complete. Turn each
-   remaining probe into a regression. R2 can proceed independently. Handle R3,
+2. **Correctness track, separately approved.** R1 and R2 are complete.
+   Turn the remaining probe into a regression when fixing R3. Handle R3,
    R4 and any agreed R11 behavior separately from file moves.
 3. **First architectural slice.** Complete R6 paths and R5 preflight tests.
    Extract construction and immutable paths with the current single-library

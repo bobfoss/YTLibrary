@@ -32,11 +32,11 @@ For no-listener HTTP QA see [the route tests](test_library_routes.py).
 They exercise HTTP parsing and serialization, the handler, plugin host with
 no installed providers, SQL and response bodies. They do not test real
 browser rendering, service lifecycle or simultaneous live dispatchers.
-[Review probes](review_probes.py) are **diagnostics**, not passing assertions
-about incorrect behavior. Run `.\.venv\Scripts\python.exe -m tests.review_probes`
-to reproduce R2 and R3 in temporary databases. R1 is covered by the
-[playlist retention regressions](test_playlist_retention.py). Convert each
-remaining probe into a regression with the agreed result when addressing it.
+The remaining [review probe](review_probes.py) is a **diagnostic**, not a
+passing assertion about incorrect behavior. Run
+`.\.venv\Scripts\python.exe -m tests.review_probes` to reproduce R3 in a temporary
+database. R1 has [playlist retention regressions](test_playlist_retention.py);
+R2 has [CLI completion and interruption tests](test_cli_workflows.py).
 
 ## Coverage contract
 

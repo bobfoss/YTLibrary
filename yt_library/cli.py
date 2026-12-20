@@ -106,7 +106,7 @@ def _queued_task_status(
     if target["worker_type"] == "playlist":
         row = conn.execute(
             """
-            SELECT scan_status, unavailable_count, video_count, error
+            SELECT scan_status, unavailable_count, video_count, scan_error
             FROM playlist_scans
             WHERE playlist_id = ?
             """,
@@ -116,7 +116,7 @@ def _queued_task_status(
             return "complete", target["label"]
         status = str(row["scan_status"] or "complete")
         detail = (
-            str(row["error"] or status)
+            str(row["scan_error"] or status)
             if status not in {"ok", "complete"}
             else f"{int(row['unavailable_count'] or 0)} unavailable / {int(row['video_count'] or 0)} videos"
         )
