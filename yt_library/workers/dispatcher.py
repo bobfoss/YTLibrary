@@ -882,33 +882,27 @@ class WorkerQueueDispatcher(_ThreadWorkerLifecycle):
                 elif worker_type == "plugin":
                     plugin_id = str(row.get("source_key") or "")
                     worker_id = str(row.get("task_type") or "")
-                    process = (
-                        plugin_manager.process_definition(plugin_id, worker_id)
-                        if plugin_manager is not None
-                        else None
+                    # Carry the same validated service and limits from selection to launch.
+                    process = process_definitions[(plugin_id, worker_id)]
+                    worker = PluginTaskWorker()
+                    result = worker.start(
+                        db_path,
+                        plugin_manager,
+                        row,
+                        process=process,
+                        cookie_file=cookie_file,
+                        proxy_url=proxy_url,
                     )
-                    if process is None or plugin_manager is None:
-                        self._drop_unknown_row(db_path, row)
-                        self._mark_completed()
-                    else:
-                        worker = PluginTaskWorker()
-                        result = worker.start(
-                            db_path,
-                            plugin_manager,
-                            row,
-                            cookie_file=cookie_file,
-                            proxy_url=proxy_url,
-                        )
-                        if result.get("started"):
-                            with self._lock:
-                                self._plugin_workers[queue_id] = (
-                                    worker,
-                                    str(process["service"]),
-                                    plugin_id,
-                                    worker_id,
-                                )
-                            launched = True
-                            launched_at = time.monotonic()
+                    if result.get("started"):
+                        with self._lock:
+                            self._plugin_workers[queue_id] = (
+                                worker,
+                                str(process["service"]),
+                                plugin_id,
+                                worker_id,
+                            )
+                        launched = True
+                        launched_at = time.monotonic()
                 elif worker_type == "account":
                     account_result = run_optional_account_sync(
                         db_path,

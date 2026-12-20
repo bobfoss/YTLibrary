@@ -1824,6 +1824,13 @@ call, including after configuration is loaded. If any processes are declared, `p
 `run_worker` are required. The plugin does not create its own queue tables or
 untracked host threads.
 
+If a method-based declaration fails, status and targeted planning report the
+error. Bulk planning and dispatch skip that provider and retain its pending
+jobs. A selected job uses the validated definition from that selection for
+its entire launch, including the service for capacity and runtime access.
+Later selections read current definitions again. A direct start resolves the
+definition before starting a thread or creating a run record.
+
 ```python
 def worker_processes(self):
     return (

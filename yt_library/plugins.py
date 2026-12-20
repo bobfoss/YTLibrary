@@ -602,7 +602,12 @@ class _PluginRecord:
 
     def worker_processes(self) -> list[dict[str, Any]]:
         if self.static_processes is None:
-            return _worker_processes(self.instance, self.instance.worker_processes)
+            try:
+                return _worker_processes(self.instance, self.instance.worker_processes)
+            except Exception as exc:
+                raise RuntimeError(
+                    f"Worker declarations failed for {self.plugin_id}: {_plugin_diagnostic(exc)}"
+                ) from exc
         return [deepcopy(process) for process in self.static_processes]
 
 
@@ -1685,7 +1690,12 @@ class PluginManager:
         for plugin_id, record in self._records.items():
             if record.instance is None:
                 continue
-            for process in record.worker_processes():
+            try:
+                processes = record.worker_processes()
+            except RuntimeError:
+                # Status and targeted requests report this provider's error. Leave its jobs pending.
+                continue
+            for process in processes:
                 definitions[(plugin_id, process["id"])] = process
         return definitions
 
@@ -1900,11 +1910,15 @@ class PluginManager:
         worker_id: str,
         task: Mapping[str, Any],
         runtime: PluginWorkerRuntime,
+        *,
+        process: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         record = self._records.get(plugin_id)
         if record is None or record.instance is None:
             raise RuntimeError(f"Plugin worker is unavailable: {plugin_id}/{worker_id}")
-        if self.process_definition(plugin_id, worker_id) is None:
+        if process is None:
+            process = self.process_definition(plugin_id, worker_id)
+        if process is None or process["id"] != worker_id:
             raise LookupError(f"Unknown plugin worker process: {plugin_id}/{worker_id}")
         token = plugin_transport.current_youtube_worker.set(runtime)
         try:
@@ -2527,6 +2541,7 @@ class PluginTaskWorker:
         manager: PluginManager,
         row: Mapping[str, Any],
         *,
+        process: Mapping[str, Any] | None = None,
         cookie_file: Path | None = None,
         proxy_url: str = "",
     ) -> dict[str, Any]:
@@ -2537,6 +2552,15 @@ class PluginTaskWorker:
                     "run_id": self._run_id,
                     "message": "Plugin worker task already running",
                 }
+            if process is None:
+                plugin_id = str(row.get("source_key") or "").strip()
+                worker_id = str(row.get("task_type") or "").strip()
+                try:
+                    process = manager.process_definition(plugin_id, worker_id)
+                except RuntimeError as exc:
+                    return {"started": False, "message": str(exc)}
+                if process is None:
+                    return {"started": False, "message": f"Unavailable plugin process: {plugin_id}/{worker_id}"}
             self._stop.clear()
             self._run_id = uuid.uuid4().hex
             self._thread = threading.Thread(
@@ -2546,6 +2570,7 @@ class PluginTaskWorker:
                     Path(db_path),
                     manager,
                     dict(row),
+                    dict(process),
                     Path(cookie_file) if cookie_file is not None else None,
                     str(proxy_url or ""),
                 ),
@@ -2564,6 +2589,7 @@ class PluginTaskWorker:
         db_path: Path,
         manager: PluginManager,
         row: dict[str, Any],
+        process: dict[str, Any],
         cookie_file: Path | None,
         proxy_url: str,
     ) -> None:
@@ -2601,11 +2627,7 @@ class PluginTaskWorker:
             worker_id=worker_id,
             subject_id=subject_id,
             stop_event=self._stop,
-            service=str(
-                (manager.process_definition(plugin_id, worker_id) or {}).get(
-                    "service", "local"
-                )
-            ),
+            service=process["service"],
             cookie_file=cookie_file,
             proxy_url=proxy_url,
         )
@@ -2631,7 +2653,7 @@ class PluginTaskWorker:
                 "payload": payload,
                 "outcome_scope": str(row.get("outcome_scope") or ""),
             }
-            result = manager.run_worker(plugin_id, worker_id, task, runtime)
+            result = manager.run_worker(plugin_id, worker_id, task, runtime, process=process)
             if self._stop.is_set():
                 status = "interrupted"
                 result["message"] = result["message"] or "Interrupted by stop request"

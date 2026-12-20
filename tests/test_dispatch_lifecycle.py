@@ -54,10 +54,10 @@ class DispatchTests(unittest.TestCase):
         d = self.dispatcher
         self.assertIsNone(d._next_row(self.db, included_queue_ids=frozenset()))
         self.assertEqual(d._next_row(self.db, ("plugin", "metadata"), plugin_process_keys=set())["queue_id"], 2)
-        self.manager("local").process_definition.return_value = None
+        self.manager("local").process_definitions.return_value = {}
         self.run_queue(1)
-        self.assertEqual([row["queue_id"] for row in core.worker_queue_rows(self.conn)], [2])
-        self.assertEqual(d.stats(1)["completed_count"], 1)
+        self.assertEqual([row["queue_id"] for row in core.worker_queue_rows(self.conn)], [1, 2])
+        self.assertEqual(d.stats(2)["completed_count"], 0)
 
     def test_clip_completion_and_rejections_keep_the_right_rows_and_counts(self) -> None:
         self.enqueue("clip")
@@ -364,7 +364,8 @@ class DispatchTests(unittest.TestCase):
         manager = self.manager("local")
         entered, release = threading.Event(), threading.Event()
 
-        def callback(plugin, process, task, runtime):
+        def callback(plugin, worker, task, runtime, *, process):
+            self.assertEqual(process["service"], "local")
             entered.set()
             release.wait(5)
             return {"outcome": "ok", "processed": 1, "found": 1, "failed": 0, "skipped": 0, "message": ""}

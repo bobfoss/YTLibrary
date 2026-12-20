@@ -28,10 +28,13 @@ class PluginJobTests(unittest.TestCase):
     def setUp(self) -> None:
         path = create_library(Path(self.enterContext(tempfile.TemporaryDirectory())) / "amber")
         cfg = load_config(path)
-        cfg.update(plugins={"example": True})
+        cfg.update(plugins={"example": True, "other": True})
         save_config(cfg)
         self.provider = LocalTask()
-        self.service = OfflineService(path, entry_points=(entry(self.provider),))
+        self.provider.worker_processes = Mock(return_value=LocalTask.worker_processes)
+        self.other = LocalTask()
+        self.other.plugin_id, self.other.browser_page = "other", None
+        self.service = OfflineService(path, entry_points=(entry(self.provider), entry(self.other)))
         self.addCleanup(self.service.shutdown)
         self.manager = self.service.plugin_manager
         self.conn = self.enterContext(closing(core.connect(self.service.database)))
@@ -39,6 +42,7 @@ class PluginJobTests(unittest.TestCase):
             self.manager.enqueue_process(self.conn, "example", "check", {}, manual=True)
         self.row = dict(self.conn.execute("SELECT * FROM worker_queue").fetchone())
         self.worker = plugins.PluginTaskWorker()
+        self.provider.worker_processes.reset_mock()
 
     def start(self) -> dict:
         return self.worker.start(self.service.database, self.manager, self.row)
@@ -100,7 +104,7 @@ class PluginJobTests(unittest.TestCase):
 
     def test_missing_provider_or_process_never_calls_the_installed_provider(self) -> None:
         for provider, process, error in (
-            ("other", "check", RuntimeError), ("example", "missing", LookupError),
+            ("absent", "check", RuntimeError), ("example", "missing", LookupError),
         ):
             with self.subTest(provider=provider, process=process):
                 runtime = plugins.PluginWorkerRuntime(
@@ -113,3 +117,64 @@ class PluginJobTests(unittest.TestCase):
         self.provider.run_worker.assert_not_called()
         self.assertEqual(core.worker_queue_count(self.conn), 1)
         self.assertFalse(self.conn.execute("SELECT COUNT(*) FROM plugin_worker_runs").fetchone()[0])
+
+    def test_declaration_failure_preserves_jobs_and_does_not_block_other_providers(self) -> None:
+        with self.conn:
+            self.manager.enqueue_process(self.conn, "other", "check", {}, manual=True)
+        self.provider.worker_processes.side_effect = OSError("cannot load settings")
+        statuses = {record["id"]: record for record in self.manager.statuses()}
+        self.assertEqual(statuses["example"]["state"], "error")
+        self.assertEqual(statuses["other"]["state"], "ready")
+        self.assertEqual(set(self.manager.process_definitions()), {("other", "check")})
+        before = list(self.conn.execute("SELECT * FROM plugin_worker_log ORDER BY rowid"))
+        result = self.start()
+        self.assertFalse(result["started"])
+        self.assertIn("cannot load settings", result["message"])
+        with self.service.request("/api/admin/plugins/example/processes/check/enqueue", method="POST") as response:
+            self.assertEqual(response.status, 400)
+            self.assertIn(b"cannot load settings", response.read())
+        self.assertEqual(core.worker_queue_count(self.conn), 2)
+        self.assertEqual(list(self.conn.execute("SELECT * FROM plugin_worker_log ORDER BY rowid")), before)
+        self.assertFalse(self.worker.is_alive())
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM plugin_worker_runs").fetchone()[0], 0)
+
+        self.dispatch()
+        self.other.run_worker.assert_called_once()
+        self.provider.run_worker.assert_not_called()
+        self.assertEqual(dict(self.conn.execute("SELECT * FROM worker_queue").fetchone()), self.row)
+        self.provider.worker_processes.side_effect = None
+        self.assertEqual(self.manager.statuses()[0]["state"], "ready")
+        self.dispatch()
+        self.provider.run_worker.assert_called_once()
+        self.assertEqual(core.worker_queue_count(self.conn), 0)
+        self.assertEqual([tuple(r) for r in self.conn.execute(
+            "SELECT plugin_id, status FROM plugin_worker_runs ORDER BY rowid"
+        )], [("other", "complete"), ("example", "complete")])
+
+    def dispatch(self) -> None:
+        p = self.service.paths
+        dispatcher = self.service.dispatcher
+        dispatcher._plugin_manager = self.manager
+        dispatcher._run(self.service.database, p.youtube_cookies, p.video_thumbnail_dir, "UTC",
+                        p.archivarix_cookies, p.archivarix_thumbnail_dir, config=self.service.config)
+
+    def test_selected_service_is_the_one_used_at_launch(self) -> None:
+        self.provider.worker_processes.side_effect = lambda: (
+            [dict(LocalTask.worker_processes[0], service="youtube")]
+            if self.provider.worker_processes.call_count == 1 else []
+        )
+        self.dispatch()
+        self.provider.run_worker.assert_called_once()
+        self.assertEqual(self.provider.run_worker.call_args.args[-1]._service, "youtube")
+        self.assertEqual(core.worker_queue_count(self.conn), 0)
+        self.assertNotIn(("example", "check"), self.manager.process_definitions())
+
+    def test_direct_start_validates_once_before_creating_a_run(self) -> None:
+        self.provider.worker_processes.return_value = []
+        self.assertFalse(self.start()["started"])
+        self.assertFalse(self.worker.is_alive())
+        self.assertEqual(core.worker_queue_count(self.conn), 1)
+        self.provider.worker_processes.reset_mock()
+        self.provider.worker_processes.side_effect = [LocalTask.worker_processes, AssertionError("second lookup")]
+        self.assertEqual(self.finish(self.start()["run_id"])["status"], "complete")
+        self.provider.worker_processes.assert_called_once()
