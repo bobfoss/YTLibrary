@@ -1892,6 +1892,12 @@ The database models the best-known current state of YouTube. Imports and scans r
   tables attach tags without duplicating them. `entity_note_fts` indexes note
   text for full-text search; tags remain relational so suggestions and future
   tag operations do not depend on parsing display text.
+- `save_entity_annotation` uses a savepoint for the note, full-text index,
+  tag links and unused-tag cleanup. A standalone call commits the edit.
+  Inside an active transaction, the caller decides when to commit or roll
+  back. If the edit is the first write in a larger operation, explicitly
+  begin the transaction as the annotation PUT handler does: entering
+  `with conn:` alone does not start one.
 - When deleting a playlist, keep a video if it has its own nonblank note
   **or** at least one tag. Either suffices, independently of a watch, like,
   dislike, source clip or other playlist membership. Delete the playlist's

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+from contextlib import closing
 import io
 import json
+import sqlite3
 import tempfile
 import unittest
 import urllib.parse
@@ -47,6 +49,80 @@ class AnnotationTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.conn.close()
         self.temp_dir.cleanup()
+
+    def assert_annotation_state(
+        self, conn: sqlite3.Connection, note: str, tag: str, *, channel: str = "Notes channel",
+    ) -> None:
+        self.assertEqual(conn.execute("SELECT title FROM channels WHERE channel_id='UCnotes'").fetchone()[0], channel)
+        self.assertEqual(
+            annotation_for_entity(conn, "video", "video-notes"),
+            {"note": note, "tags": [tag]},
+        )
+        self.assertEqual(tag_suggestions(conn), [tag])
+        for term in ("original", "revised"):
+            matches = annotation_search_matches(
+                conn, term, search_notes=True, search_tags=False, entity_kinds={"video"},
+            )
+            self.assertEqual(matches["video"], {"video-notes"} if term == note else set())
+
+    def test_caller_rollback_undoes_annotation_and_prior_write_together(self) -> None:
+        save_entity_annotation(self.conn, "video", "video-notes", "original", ["Old"])
+        with closing(core.connect(self.db_path)) as reader:
+            self.conn.execute("UPDATE channels SET title='Pending' WHERE channel_id='UCnotes'")
+            save_entity_annotation(self.conn, "video", "video-notes", "revised", ["New"])
+            self.assert_annotation_state(self.conn, "revised", "New", channel="Pending")
+            self.assert_annotation_state(reader, "original", "Old")
+            self.conn.rollback()
+            self.assert_annotation_state(self.conn, "original", "Old")
+            self.assert_annotation_state(reader, "original", "Old")
+
+    def test_standalone_save_persists_and_explicit_transaction_waits_for_commit(self) -> None:
+        with closing(core.connect(self.db_path)) as reader:
+            save_entity_annotation(self.conn, "video", "video-notes", "original", ["Old"])
+            self.assertFalse(self.conn.in_transaction)
+            self.assert_annotation_state(reader, "original", "Old")
+            self.conn.execute("BEGIN")
+            save_entity_annotation(self.conn, "video", "video-notes", "revised", ["New"])
+            self.assertTrue(self.conn.in_transaction)
+            self.assert_annotation_state(reader, "original", "Old")
+            self.conn.commit()
+            self.assert_annotation_state(reader, "revised", "New")
+
+    def test_mid_replacement_failure_rolls_back_only_the_annotation(self) -> None:
+        save_entity_annotation(self.conn, "video", "video-notes", "original", ["Old"])
+        self.conn.execute("""
+            CREATE TEMP TRIGGER reject_second_tag BEFORE INSERT ON video_tags
+            WHEN EXISTS (SELECT 1 FROM video_tags WHERE video_id = NEW.video_id)
+            BEGIN SELECT RAISE(ABORT, 'second link failed'); END
+        """)
+        with closing(core.connect(self.db_path)) as reader:
+            for nested in (False, True):
+                with self.subTest(nested=nested):
+                    if nested:
+                        self.conn.execute("UPDATE channels SET title='Pending' WHERE channel_id='UCnotes'")
+                    with self.assertRaisesRegex(sqlite3.IntegrityError, "second link failed"):
+                        save_entity_annotation(self.conn, "video", "video-notes", "revised", ["New", "Rejected"])
+                    self.assertEqual(self.conn.in_transaction, nested)
+                    self.assert_annotation_state(reader, "original", "Old")
+                    self.assert_annotation_state(
+                        self.conn, "original", "Old", channel="Pending" if nested else "Notes channel",
+                    )
+                    if nested:
+                        self.conn.commit()
+                        self.assert_annotation_state(reader, "original", "Old", channel="Pending")
+            save_entity_annotation(self.conn, "video", "video-notes", "revised", ["New"])
+            self.assert_annotation_state(reader, "revised", "New", channel="Pending")
+
+    def test_sqlite_rollback_preserves_the_original_failure(self) -> None:
+        save_entity_annotation(self.conn, "video", "video-notes", "original", ["Old"])
+        self.conn.execute("""
+            CREATE TEMP TRIGGER reject_cleanup BEFORE DELETE ON tags
+            BEGIN SELECT RAISE(ROLLBACK, 'cleanup aborted transaction'); END
+        """)
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "cleanup aborted transaction"):
+            save_entity_annotation(self.conn, "video", "video-notes", "revised", ["New"])
+        self.assertFalse(self.conn.in_transaction)
+        self.assert_annotation_state(self.conn, "original", "Old")
 
     def test_notes_and_tags_are_normalized_and_searchable(self) -> None:
         saved = save_entity_annotation(

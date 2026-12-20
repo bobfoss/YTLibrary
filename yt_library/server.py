@@ -2242,6 +2242,8 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
         try:
             try:
                 with conn:
+                    # Entering the connection alone does not start a transaction before a savepoint.
+                    conn.execute("BEGIN")
                     annotation = save_entity_annotation(
                         conn,
                         entity_kind,

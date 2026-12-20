@@ -140,13 +140,15 @@ def save_entity_annotation(
     note: str,
     tags: Sequence[str],
 ) -> dict[str, Any]:
+    """Commit a standalone edit or leave it pending in the caller's active transaction."""
     config = annotation_config(entity_kind)
     clean_note = str(note or "").strip()
     if len(clean_note) > MAX_NOTE_LENGTH:
         raise ValueError(f"Notes must be {MAX_NOTE_LENGTH} characters or fewer")
     normalized_tags = normalize_tags(tags)
     now = utc_now()
-    with conn:
+    conn.execute("SAVEPOINT entity_annotation")
+    try:
         updated = conn.execute(
             f"UPDATE {config.table} SET note = ? WHERE {config.id_column} = ?",
             (clean_note, entity_id),
@@ -174,6 +176,12 @@ def save_entity_annotation(
                 (entity_id, normalized_name),
             )
         delete_unused_tags(conn)
+        conn.execute("RELEASE entity_annotation")
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK TO entity_annotation")
+            conn.execute("RELEASE entity_annotation")
+        raise
     return {"note": clean_note, "tags": [name for name, _ in normalized_tags]}
 
 

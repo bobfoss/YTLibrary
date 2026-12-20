@@ -6,6 +6,7 @@ from http.client import HTTPResponse
 from io import BytesIO
 import json
 from pathlib import Path
+import sqlite3
 import tempfile
 import unittest
 from unittest.mock import ANY, Mock, patch
@@ -112,6 +113,23 @@ class LibraryRouteTests(unittest.TestCase):
                 self.api(self.amber, route, method="PUT", body=b'{"note":"","tags":[]}')
                 self.assertEqual(self.api(self.amber, query)["total"], 0)
         self.assertEqual(self.api(self.cobalt, f"/api/videos/{VIDEO}")["note"], "Cobalt note 0:12")
+
+    def test_failed_put_can_roll_back_after_annotation_save_returns(self) -> None:
+        def fail_after_save(
+            conn: sqlite3.Connection, kind: str, key: str, *, note: str, tags: list[str],
+        ) -> None:
+            annotations.save_entity_annotation(conn, kind, key, note, tags)
+            raise ValueError("late request failure")
+
+        with patch.object(server, "save_entity_annotation", side_effect=fail_after_save):
+            result = self.api(
+                self.amber, f"/api/annotations/video/{VIDEO}", method="PUT",
+                body=b'{"note":"uncommitted","tags":["Temporary"]}', status=400,
+            )
+        self.assertEqual(result["error"], "late request failure")
+        detail = self.api(self.amber, f"/api/videos/{VIDEO}")
+        self.assertEqual((detail["note"], detail["tags"]), ("Amber note 0:12", ["Amber"]))
+        self.assertEqual(self.api(self.amber, "/api/search?q=uncommitted&search_fields=notes")["total"], 0)
 
     def test_bad_requests_cannot_replace_a_note_or_its_tags(self) -> None:
         route = f"/api/annotations/video/{VIDEO}"

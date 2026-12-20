@@ -15,8 +15,8 @@ natural extension, not a fundamental rewrite.
 This is a risk-based review, not a claim that every line, OS path or plugin
 was exercised. References use the snapshot's file and line numbers, relative
 to `yt_library/` unless qualified. Run [the offline checks](tests/README.md)
-before acting on a finding. The remaining [diagnostic probe](tests/review_probes.py)
-runs separately from coverage in a temporary database.
+before acting on a finding. The R1–R3 reproductions now run as regression
+tests against temporary databases.
 
 ## Decisions in priority order
 
@@ -24,7 +24,7 @@ runs separately from coverage in a temporary database.
 |---|---|---|---|---|
 | R1 | **Resolved:** retain annotated videos on playlist deletion | Regression tested | M / high | None |
 | R2 | **Resolved:** report playlist scan results from the CLI | Regression tested | S / high | None |
-| R3 | Transaction composition risk: annotation save commits the caller, medium | Reproduced | S / high | Audit standalone callers |
+| R3 | **Resolved:** keep annotation edits inside the caller's transaction | Regression tested | S / high | None |
 | R4 | Reliability: scheduled hold causes and retry semantics, medium | Code path confirmed | S / high | Agree on status contract |
 | R5 | Profile readiness: process-owned workers and scheduler, high blocker, not a current multi-user incident | Confirmed | L / high | Dispatcher tests and R6 |
 | R6 | Profile readiness: binding paths, service identity and credentials, high blocker | Confirmed design, collision conditional | M / high | Offline path and lifecycle tests |
@@ -74,18 +74,17 @@ poll does not stop the service.
 
 ### R3. Make annotation writes composable
 
-`server.py:2239` opens a transaction, but `annotations.py:136–188` also
-enters the same connection. The inner context commits the caller's pending
-writes. In the probe a channel title changed, a video note was saved, and
-a caller rollback left the changed title. The normal single PUT does not
-currently demonstrate a partial save. The issue is hidden ownership when
-composing writes, including future library operations.
+**Resolved.** The original helper committed unrelated pending writes on
+success and rolled them back on failure. `save_entity_annotation` now uses
+a savepoint. Standalone edits still persist. The PUT handler, the only
+production caller, explicitly begins the outer transaction so even the
+first edit can be rolled back before request processing finishes.
 
-Use the caller-owned approach of `worker_runs.py:110`, or a savepoint for
-a helper that needs local atomicity. Audit callers expecting standalone
-commit. Test rollback after the helper returns, failure midway through tag
-replacement, and success visible to a second connection. Assert notes,
-tag links, orphan-tag cleanup and full-text search together.
+[Transaction tests](tests/test_annotations.py) check visibility from a
+second connection, caller rollback, failure during tag replacement and
+SQLite-initiated rollback. They verify notes, tag links, unused names and
+full-text search together. [Route tests](tests/test_library_routes.py)
+cover all four entity types and inject a failure after the helper returns.
 
 ### R4. Carry the reason for a blocked start
 
@@ -273,7 +272,7 @@ the next change, not a list of independent layers to rewrite.
 | History | `core.py:11465`, `my_activity.py:744`, `workers.py:1889` → `core.py:7244,7681` → `history_projection.py:31,60,223` → `queries.py:4388,4562` | Match one-to-one; exact UTC, date-only and undated are different. Preserve repeated watches, zero ordinals, heatmap offsets and independent provider history. |
 | Clips and recovery | `server.py:2813`, `cli.py:296` → `workers.py:785,2232` → `core.py:6264,6509` → `queries.py:1677,4334` | Clip identity differs from source. Verify automatic vs explicit, terminal suppression, thumbnail-only, authoritative media absence and later YouTube changes. |
 | Search, channel and playlist scope | `templates/index.js:5508,5525,5770` → `server.py:1535,1596,1796` → `queries.py:754,2540,3106` → `server.py:314` and browser cards | Group matching playables before paging; do not collapse watches or playlist positions. Exercise R9, including stable facets and provider failure. |
-| Notes, tags and details | `server.py:3183,2185` → `annotations.py:136` → FTS and links → `server.py:1683`, `annotations.py:208,253` | Test invalid input, edit, clear, search, reload, old note markup and segmented hits. Add removal and rollback safeguards (R1/R3). |
+| Notes, tags and details | `server.py:3183,2185` → `annotations.py:136` → FTS and links → `server.py:1683`, `annotations.py:208,253` | Test invalid input, edit, clear, search, reload, old note markup and segmented hits. Preserve removal and rollback safeguards (R1/R3). |
 | Settings | `server.py:2269,2450,999` → `config.py:760,784` → `server.py:733,2653` | Serialize concurrent writes; failed replacement leaves memory/disk aligned. Preserve live settings versus restart-required ones. |
 | Plugin lifecycle | `server.py:3149` → `plugin_installation.py:199,228,256,292,347` → `plugins.py:1476,1612,2646` | Validate catalog, stage, pause, restart, enable/disable, verify/rollback. Keep plugins optional. Verify no plugin file cleanup under another root. |
 | Restart and recovery | `scripts/service.ps1:280,342,529,895,914` → `scripts/service_runtime.py:184` → `server.py:3467` → `core.py:10925` | PID/readiness, desired running/paused state, retained holds and interrupted runs are different facts. Validate with an isolated controller, never by restarting the live library for this review. |
@@ -342,11 +341,11 @@ Python 3.12, coverage.py 7.18, the same 38 production Python files in each
 measurement. Test discovery includes a Node wrapper, not 184 more Python
 tests. No new coverage exclusions.
 
-| Measure | Starting point | Initial review | After R2 | Next gate |
+| Measure | Starting point | Initial review | After R3 | Next gate |
 |---|---:|---:|---:|---|
-| Unittest cases | 733 | 780 | 791 | Full suite; no new skips |
-| Statements | 12,169/16,077 (75.69%) | 12,518/16,077 (77.86%) | 12,534/16,087 (77.91%) | ≥95% on each affected unit and ultimately overall |
-| Branches | 4,234/6,290 (67.31%) | 4,374/6,290 (69.54%) | 4,381/6,294 (69.61%) | ≥95% separately; critical transitions exercised |
+| Unittest cases | 733 | 780 | 796 | Full suite; no new skips |
+| Statements | 12,169/16,077 (75.69%) | 12,518/16,077 (77.86%) | 12,542/16,095 (77.92%) | ≥95% on each affected unit and ultimately overall |
+| Branches | 4,234/6,290 (67.31%) | 4,374/6,290 (69.54%) | 4,383/6,296 (69.62%) | ≥95% separately; critical transitions exercised |
 | Browser behavior | Node wrapper | 184/184 Node tests | 184/184 | Full-assets and browser QA before UI moves |
 
 The aggregate goal is **not** achieved. With a fixed denominator, another
@@ -359,16 +358,15 @@ of `reconcile_missing_library_playlists`.
 It protects 16 fully covered files or symbols and rejects missing modules.
 The CLI shim, config, history identity, annotations, request pacing, account
 identity, worker-run recorder, queue planning, scheduler and selected server
-and canonical write paths are protected. R1 and R2 have regressions and
-protected pruning and completion helpers. Only R3 remains a diagnostic
-probe outside the passing suite.
+and canonical write paths are protected. This includes playlist pruning,
+CLI completion, annotation writes and the annotation PUT handler.
 
 | Current area | Statement / branch | Add before moving |
 |---|---:|---|
 | `WorkerQueueDispatcher` | 84.49 / 75.00 | Concurrent stop, exclusive drain, limits, retry, callback errors and restart (R5) |
 | `cli.py` | 100.00 / 98.21 | Verify service identity (R6) and maintenance boundaries (R11) before moving |
 | `core.py` | 74.00 / 63.96 | 780 missed branches; prioritize retention, sources, import failure, precedence and queue transitions |
-| `server.py` | 73.33 / 71.23 | Controller binding, rejected actions, body validation, status/event reconnect and shutdown |
+| `server.py` | 73.34 / 71.23 | Controller binding, rejected actions, body validation, status/event reconnect and shutdown |
 | `queries.py` | 92.64 / 85.22 | Cross-provider differential matrix (R9); omni alone is 98.58 / 95.45 |
 | `plugins.py` | 81.78 / 67.60 | Lifecycle, version negotiation, bounded calls, invalid contributions, teardown |
 | `plugin_transport.py` / `plugin_installation.py` | 63.04 / 43.48 and 65.00 / 46.21 | Fake HTTP/session expiry, staged install failure and rollback |
@@ -406,7 +404,7 @@ Move code and change behavior in separate commits.
 |---|---|---|
 | 1. Architecture | Imports, entry points, construction, existing owners | Clean-process import and packaging after each move |
 | 2. Scope | Resource table, A/B configs, callbacks, stores, holds | Real independent dispatchers and browser context |
-| 3. Integrity | Schema, scan and deletion paths, migrations, R1–R2 regressions, R3 probe | Rollback injection and older schemas at each changed boundary |
+| 3. Integrity | Schema, scan and deletion paths, migrations, R1–R3 regressions | Rollback injection and older schemas at each changed boundary |
 | 4. Acquisition | Metadata, channel, playlist, recovery, history, date boundaries | Recorded offline response permutations for each extraction |
 | 5. Concurrency | Scheduler, queue plans, worker starts, stop vs drain | R4/R5 interleaving and interruption matrix |
 | 6. Reads | Search, occurrence projection, counts, detail, synthetic timing | R9 differential and performance checks |
@@ -420,9 +418,8 @@ Move code and change behavior in separate commits.
 1. **Review and safety net (this milestone).** Keep the original worktree
    untouched. See [fixtures and verification](tests/README.md). This is the
    first pass, not a release or approval for a broad refactor.
-2. **Correctness track, separately approved.** R1 and R2 are complete.
-   Turn the remaining probe into a regression when fixing R3. Handle R3,
-   R4 and any agreed R11 behavior separately from file moves.
+2. **Correctness track, separately approved.** R1–R3 are complete.
+   Handle R4 and any agreed R11 behavior separately from file moves.
 3. **First architectural slice.** Complete R6 paths and R5 preflight tests.
    Extract construction and immutable paths with the current single-library
    defaults, then bind the existing scheduler. Prove offline and service
