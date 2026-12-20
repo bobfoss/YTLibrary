@@ -12,6 +12,7 @@ from unittest.mock import ANY, patch
 from tests.library_fixture import CHANNEL, CLIP, PLAYLIST, VIDEO, create_library
 from tests.offline_service import OfflineService
 from yt_library import annotations, core, server, workers
+from yt_library.config import load_config
 
 
 class LibraryRouteTests(unittest.TestCase):
@@ -38,6 +39,27 @@ class LibraryRouteTests(unittest.TestCase):
                 self.assertIn(f'src="{entry}"', browser["pages"][path])
                 self.assertTrue(browser["scripts"][entry])
         self.assertEqual(browser["responses"]["/api/history/search"]["totals"]["watch_rows"], 2)
+
+    def test_every_search_sort_context_survives_reload_only_in_its_library(self) -> None:
+        choices = {
+            "search": "oldest", "videos": "title", "clips": "oldest", "playlists": "newest",
+            "channels": "recently_subscribed", "playlist-group": "title_desc", "channel-group": "recently_subscribed",
+            "meta": "most_liked", "playlist": "oldest_added",
+        }
+        for context, value in choices.items():
+            with self.subTest(context=context):
+                result = self.api(self.amber, f"/api/settings/sort?context={context}&value={value}", method="POST")
+                self.assertEqual(result, {"ok": True, "context": context, "sort": value})
+        for context, sort in (("clips", "recently_subscribed"), ("clips", "oldest_added"),
+                              ("playlist", "newest"), ("not-real", "oldest")):
+            self.api(self.amber, f"/api/settings/sort?context={context}&value={sort}", status=400, method="POST")
+        for service, expected in ((self.amber, choices), (self.cobalt, {})):
+            self.assertEqual(load_config(service.config["_config_path"])["sort_preferences"], expected)
+            with service.request("/clips") as response:
+                raw = response.read().decode().split("YT_LIBRARY_CONFIG=", 1)[1]
+                settings, _ = json.JSONDecoder().raw_decode(raw)
+                self.assertEqual(settings["sortPreferences"], expected)
+            service.request_restart.assert_not_called()
 
     def test_identical_ids_agree_with_facets_detail_membership_and_history(self) -> None:
         for service, label, category, watches in (

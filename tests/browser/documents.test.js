@@ -277,6 +277,40 @@ for (const target of ['videos/example0001', 'clips/UgkxExampleClip']) {
   });
 }
 
+test('Clip sort changes serialize, reload in their own context and yield to an explicit link', async t => {
+  const config = { sortPreferences: { videos: 'title', clips: 'oldest' } };
+  const page = await open(t, '/clips', { config });
+  const { $, last, requests, window } = page;
+  const sort = () => $('[data-search-sort]');
+  assert.equal(last('search').params.get('sort'), 'oldest');
+  last('search').reply();
+  await settle();
+  for (const value of ['newest', 'title_desc', 'title']) {
+    const select = sort();
+    select.value = value;
+    select.dispatchEvent(new window.Event('change', { bubbles: true }));
+    await settle();
+    last('search').reply();
+    await settle();
+    assert.equal(sort().value, value);
+  }
+  assert.equal(requests('settings/sort').length, 1);
+  for (const value of ['newest', 'title_desc', 'title']) {
+    const req = last('settings/sort');
+    assert.equal(req.method, 'POST');
+    assert.equal(req.params.get('context'), 'clips');
+    assert.equal(req.params.get('value'), value);
+    req.reply({ ok: true, context: 'clips', sort: value });
+    await settle();
+  }
+  assert.equal(requests('settings/sort').length, 3);
+  const linked = await open(t, '/clips?sort=newest', { config });
+  assert.equal(linked.last('search').params.get('sort'), 'newest');
+  assert.equal(linked.requests('settings/sort').length, 0);
+  const videos = await open(t, '/videos', { config });
+  assert.equal(videos.last('search').params.get('sort'), 'title');
+});
+
 test('Clip cards show the date prefix once and distinguish missing views from zero', async t => {
   const target = 'clips/UgkxExampleClip';
   const base = responses['/api/' + target];

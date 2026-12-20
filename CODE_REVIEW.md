@@ -338,6 +338,7 @@ checks when evaluating that boundary; see [remaining work](TODO.md).
 | P38 | With no player verdict, watch titles implied playable and Clip sources implied unavailable. Bare error codes and accessible membership badges also diverged. | [Paired player fixtures](tests/test_clip_observations.py) check direct and Clip-source reads, preserve unknown observations and verify both badge formats against stored detail rows. |
 | P39 | A Clip timeout or unrelated page marked it unavailable, touched a previously linked video and could start more work. | [Worker tests](tests/test_clip_jobs.py) and [page fixtures](tests/test_clip_observations.py) separate inconclusive, explicit removal, restoration, ID mismatch, sparse identity, authentication failure and cancellation. Compare the entire source row before and after. |
 | P40 | A refreshed relative Clip age kept the prior label’s timestamp, reversing Search order. Cards could show the prefix twice or show missing views as zero. | [Observation tests](tests/test_clip_observations.py) exercise both scan orders, repeated, missing and older labels, leap dates, exact dates and both sorts. [Document tests](tests/browser/documents.test.js) compare cards and detail. |
+| P41 | The Clips sort menu worked only until preference saving reverted a server rejection. | Native contexts derive from the Search kind order. [Route tests](tests/test_library_routes.py) cover per-library persistence and rejection. [Browser tests](tests/browser/documents.test.js) cover rapid updates and links. |
 
 ## Workflow inventory
 

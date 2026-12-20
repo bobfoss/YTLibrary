@@ -10,6 +10,12 @@ from typing import Any
 Params = Mapping[str, list[str]]
 Selection = set[str] | None
 
+OMNI_SEARCH_KIND_ORDER = ("video", "clip", "playlist", "channel")
+SEARCH_SORTS = frozenset(
+    {"relevance", "title", "title_desc", "newest", "oldest", "most_watched", "most_liked", "type"}
+)
+CHANNEL_SEARCH_SORTS = SEARCH_SORTS | {"recently_subscribed"}
+
 
 @dataclass(frozen=True, slots=True)
 class SearchPage:

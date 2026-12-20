@@ -21,6 +21,7 @@ from .annotations import (
     attach_search_hits,
 )
 from .search_request import (
+    CHANNEL_SEARCH_SORTS, OMNI_SEARCH_KIND_ORDER, SEARCH_SORTS,
     EntityFilters, ProviderMatches, SearchEvidence, SearchPage, SearchRequest, SearchScope, VideoFilters,
     bounded_partial_min_percent as _bounded_partial_min_percent,
 )
@@ -1711,18 +1712,6 @@ def video_summaries_data(
 
 
 OMNI_SEARCH_FIELDS = {"channel_names", "titles", "descriptions", "ids", "notes", "tags"}
-OMNI_SEARCH_SORTS = {
-    "recently_subscribed",
-    "relevance",
-    "title",
-    "title_desc",
-    "newest",
-    "oldest",
-    "most_watched",
-    "most_liked",
-    "type",
-}
-OMNI_SEARCH_KIND_ORDER = ("video", "clip", "playlist", "channel")
 OMNI_SEARCH_META_FILTERS = {
     "video": VIDEO_AVAILABILITY_CATEGORIES,
     "playlist": ("private", "public", "unlisted", "unavailable", "unknown"),
@@ -2984,9 +2973,8 @@ def _normalize_search(request: SearchRequest, categories: Collection[str]) -> Se
     if request.fields is None and scope.channel_id:
         fields.discard("channel_names")
     default = "relevance" if query and not scope.channel_id else "newest"
-    sort = request.sort if request.sort in OMNI_SEARCH_SORTS else default
-    if sort == "recently_subscribed" and kinds != {"channel"}:
-        sort = default
+    allowed_sorts = CHANNEL_SEARCH_SORTS if kinds == {"channel"} else SEARCH_SORTS
+    sort = request.sort if request.sort in allowed_sorts else default
     entities = request.entities
     return replace(
         request, query=query, fields=fields, sort=sort,
@@ -4065,7 +4053,7 @@ def _hydrate_omni_page(
             row["item"]["track_activity"] = activity
         elif grouped_match_plugins is not None and video_id not in playables.exclusive_providers:
             ungrouped_videos[video_id] = row["item"]
-    for kind in ("video", "clip", "playlist", "channel"):
+    for kind in OMNI_SEARCH_KIND_ORDER:
         attach_search_hits(
             conn, kind, [row["item"] for row in page if row["kind"] == kind], query, request.fields,
             legacy_video_note=bool(video_channel_id or grouped_match_plugins is not None),

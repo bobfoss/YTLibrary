@@ -368,8 +368,12 @@ Python entry points are adapters, not independent implementations.
 Card layouts persist independently for Search, playlist detail, History,
 channel playlists, channel playlisted videos and channel History. Defaults are
 compact for History, detailed for channel History and grid for the others.
-Sort choices and page size are also saved as user preferences rather
-than encoded as permanent layout state in every URL. Native video, clip,
+Sort and page size are saved per library. Search, Videos, Clips, Playlists,
+Channels, each group type, plugin collections and playlist members have
+separate sort contexts. An explicit sort in a link overrides the saved
+choice without replacing it. Query validation and preference storage share
+the search sort vocabulary in `search_request.py`. Recently subscribed is
+channel-only; playlist member order is independent. Native video, clip,
 playlist, and channel IDs are displayed on detailed cards only; grid and
 compact cards favor descriptive metadata. Detailed cards and entity detail views
 place the canonical ID beside the title as a separate button that copies the ID

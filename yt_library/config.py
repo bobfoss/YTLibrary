@@ -15,6 +15,7 @@ from typing import Any, Callable, TypeVar
 from zoneinfo import ZoneInfo
 
 from .network import validated_socks5_proxy_url
+from .search_request import CHANNEL_SEARCH_SORTS, OMNI_SEARCH_KIND_ORDER, SEARCH_SORTS
 from .time_utils import DEFAULT_DISPLAY_TIMEZONE, valid_timezone_name
 
 
@@ -91,9 +92,6 @@ _LEGACY_ARCHIVARIX_REQUEST_INTERVAL_SECONDS = 3.0
 CARD_LAYOUTS = frozenset({"grid", "detailed", "compact"})
 WEEK_STARTS = frozenset({"sunday", "monday"})
 PAGE_SIZES = frozenset({50, 100, 250, 500})
-SEARCH_SORTS = frozenset(
-    {"relevance", "title", "title_desc", "newest", "oldest", "most_watched", "most_liked", "type"}
-)
 PLAYLIST_VIDEO_SORTS = frozenset(
     {"newest_added", "title", "title_desc", "oldest_added", "most_watched", "playlist_order"}
 )
@@ -101,11 +99,9 @@ SEARCH_SORT_CONTEXTS = frozenset(
     {
         "search",
         "meta",
-        "videos",
+        *(f"{kind}s" for kind in OMNI_SEARCH_KIND_ORDER),
         "playlisted",
         "liked",
-        "playlists",
-        "channels",
         "subscribed",
         "terminated",
         "playlist-group",
@@ -114,7 +110,7 @@ SEARCH_SORT_CONTEXTS = frozenset(
 )
 SORT_PREFERENCE_VALUES = {
     **{context: SEARCH_SORTS for context in SEARCH_SORT_CONTEXTS},
-    **{context: SEARCH_SORTS | {"recently_subscribed"} for context in ("channels", "channel-group")},
+    **{context: CHANNEL_SEARCH_SORTS for context in ("channels", "channel-group")},
     "playlist": PLAYLIST_VIDEO_SORTS,
 }
 FILTER_PREFERENCE_KEYS = frozenset(
