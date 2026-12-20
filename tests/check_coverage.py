@@ -9,8 +9,8 @@ import tempfile
 
 
 # Ratchet independently as characterization grows. These are floors, not targets.
-STATEMENT_FLOOR = 79.6
-BRANCH_FLOOR = 71.4
+STATEMENT_FLOOR = 80.7
+BRANCH_FLOOR = 72.5
 PROTECTED = {
     "yt_library/annotations.py", "yt_library/config.py", "yt_library/history.py",
     "yt_library/request_pacing.py", "yt_library/worker_runs.py", "yt_library/youtube_identity.py",
@@ -40,6 +40,27 @@ PROTECTED = {
     "yt_library/core.py::playlist_ownership_for_owner", "yt_library/core.py::_save_playlist_header",
     "yt_library/core.py::_save_playlist_video", "yt_library/core.py::save_playlist_scan",
     "yt_library/core.py::save_playlist_metadata_observation", "yt_library/core.py::save_liked_video_reactions",
+    "yt_library/server.py::LibraryHandler._handle_library_get",
+    "yt_library/server.py::LibraryHandler._handle_omni_search",
+    "yt_library/server.py::LibraryHandler._handle_video_collection",
+    "yt_library/server.py::plugin_search_filter_kwargs", "yt_library/server.py::plugin_search_card_query_data",
+    "yt_library/server.py::hydrate_plugin_search_cards", "yt_library/server.py::mark_incomplete_search",
+    "yt_library/server.py::video_plugin_query_data", "yt_library/server.py::_provider_matches",
+    "yt_library/server.py::clip_plugin_query_data", "yt_library/queries.py::_selected",
+    "yt_library/queries.py::_video_filters", "yt_library/queries.py::_video_facet_columns",
+    "yt_library/queries.py::_sql_set_clause", "yt_library/queries.py::_video_filter_clause",
+    "yt_library/queries.py::video_collection_data", "yt_library/queries.py::search_collection",
+    "yt_library/queries.py::_hydrate_collection_page", "yt_library/queries.py::_omni_video_sql_data",
+    "yt_library/queries.py::omni_search_data", "yt_library/queries.py::_normalize_search",
+    "yt_library/queries.py::_prepare_playables", "yt_library/queries.py::_match_sets",
+    "yt_library/queries.py::_select_omni_candidates", "yt_library/queries.py::_filter_omni_candidates",
+    "yt_library/queries.py::_group_omni_page", "yt_library/queries.py::_hydrate_omni_page",
+    "yt_library/queries.py::search_omni", "yt_library/queries.py::clip_detail_data",
+    "yt_library/queries.py::_group_predicates", "yt_library/queries.py::_search_match_tables",
+    "yt_library/queries.py::_clip_candidates", "yt_library/queries.py::_playlist_candidates",
+    "yt_library/queries.py::_channel_candidates", "yt_library/queries.py::_hidden_slot_candidates",
+    "yt_library/queries.py::_projected_candidates", "yt_library/queries.py::_video_filter_clause.matches",
+    "yt_library/search_request.py",
 }
 
 

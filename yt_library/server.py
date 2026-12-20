@@ -130,6 +130,10 @@ from .network import ProxyUnavailableError, validated_socks5_proxy_url
 from .request_pacing import configure_request_pacing
 from .history_projection import prepare_history, prepare_video_playback
 from .plugins import PLUGIN_JSON_REQUEST_BYTES, DisabledSearchPluginError, PartialVideoSearchError, PluginManager
+from .search_request import (
+    ProviderMatches, ProviderSelection, SearchEvidence, SearchPage, SearchRequest, SearchScope,
+    parse_search_request, query_bool_param, query_set_param,
+)
 from .queries import (
     channel_detail_data,
     channel_list_data,
@@ -138,11 +142,11 @@ from .queries import (
     history_activity_data,
     history_search_data,
     library_bootstrap_data,
-    omni_search_data,
+    search_omni,
     playlist_detail_data,
     playlist_list_data,
     projected_video_data,
-    video_collection_data,
+    search_collection,
     video_detail_data,
     video_summaries_data,
 )
@@ -197,62 +201,6 @@ ADMIN_CONFIGURATION_POST_PATHS = frozenset(
         "/api/admin/dispatch-settings",
     }
 )
-
-
-def query_set_param(
-    params: dict[str, list[str]],
-    name: str,
-) -> set[str] | None:
-    value = (params.get(name) or [""])[0]
-    if value == "__none__":
-        return set()
-    return {item for item in value.split(",") if item} if value else None
-
-
-def query_bool_param(
-    params: dict[str, list[str]],
-    name: str,
-    *,
-    default: bool = True,
-) -> bool:
-    values = params.get(name)
-    if values is None:
-        return default
-    return values[0].strip().lower() not in {"0", "false", "no"}
-
-
-def query_partial_min_percent(
-    params: dict[str, list[str]],
-    name: str,
-) -> int:
-    try:
-        return max(1, min(99, int((params.get(name) or ["1"])[0] or 1)))
-    except ValueError:
-        return 1
-
-
-def video_collection_filter_args(params: dict[str, list[str]]) -> dict[str, Any]:
-    return {
-        "include_public": query_bool_param(params, "public"),
-        "include_unlisted": query_bool_param(params, "unlisted"),
-        "include_private": query_bool_param(params, "private"),
-        "include_members_only": query_bool_param(params, "members_only"),
-        "include_unavailable": query_bool_param(params, "unavailable"),
-        "include_unknown": query_bool_param(params, "unknown"),
-        "include_removed": query_bool_param(params, "removed"),
-        "duplicates_only": query_bool_param(params, "duplicates", default=False),
-        "completion_filters": query_set_param(params, "completion"),
-        "reaction_filters": query_set_param(params, "reaction"),
-        "video_type_filters": query_set_param(params, "video_type"),
-        "broadcast_status_filters": query_set_param(params, "broadcast_status"),
-        "ai_disclosure_filters": query_set_param(params, "ai_disclosure"),
-        "uploader_category_filters": query_set_param(params, "uploader_category"),
-        "note_filters": query_set_param(params, "notes"),
-        "partial_min_percent": query_partial_min_percent(
-            params,
-            "completion_min_percent",
-        ),
-    }
 
 
 def plugin_search_filter_kwargs(params: dict[str, list[str]], plugin_id: str) -> dict[str, Any]:
@@ -380,26 +328,7 @@ def video_plugin_query_data(
     include_projections: bool = False,
     isolate_errors: bool = False,
 ) -> dict[str, Any]:
-    included_plugin_ids = set(params.get("video_filter_plugin") or [])
-    excluded_plugin_ids = set(params.get("video_exclude_filter_plugin") or [])
-    requested_search_plugin_ids = params.get("video_search_plugin")
-    search_plugin_ids = (
-        set(included_plugin_ids)
-        if requested_search_plugin_ids is None
-        else {
-            plugin_id
-            for plugin_id in requested_search_plugin_ids
-            if plugin_id and plugin_id != "__none__"
-        }
-    )
-    facet_plugin_ids = dict.fromkeys(
-        [
-            *(params.get("video_facet_plugin") or []),
-            *included_plugin_ids,
-            *excluded_plugin_ids,
-            *search_plugin_ids,
-        ]
-    )
+    selected = ProviderSelection.parse(params, "video")
     video_id_filters: list[frozenset[str]] = []
     video_id_exclusion_filters: list[frozenset[str]] = []
     video_facet_memberships: dict[str, frozenset[str]] = {}
@@ -407,12 +336,12 @@ def video_plugin_query_data(
     video_search_match_memberships: dict[str, frozenset[str]] = {}
     video_projections: dict[str, dict[str, dict[str, str]]] = {}
     errors: list[dict[str, str]] = []
-    for plugin_id in facet_plugin_ids:
+    for plugin_id in selected.facets:
         try:
             options = plugin_search_filter_kwargs(params, plugin_id)
             try:
                 video_ids, search_match_ids = plugin_manager.filter_videos(
-                    plugin_id, query if plugin_id in search_plugin_ids else "", **options,
+                    plugin_id, query if plugin_id in selected.search else "", **options,
                 )
             except PartialVideoSearchError as exc:
                 if not isolate_errors:
@@ -420,16 +349,16 @@ def video_plugin_query_data(
                 video_ids, search_match_ids = exc.video_ids, frozenset()
                 errors.append({"id": plugin_id, "label": plugin_id, "message": str(exc)})
             selected_video_ids = video_ids
-            if plugin_id in included_plugin_ids and options:
+            if plugin_id in selected.included and options:
                 selected_video_ids = plugin_manager.restrict_video_filter(plugin_id, video_ids, **options)
         except DisabledSearchPluginError:
-            if plugin_id in included_plugin_ids or plugin_id in excluded_plugin_ids:
+            if plugin_id in selected.included or plugin_id in selected.excluded:
                 raise
             continue
         except Exception as exc:
             if not isolate_errors:
                 raise
-            if plugin_id in included_plugin_ids or plugin_id in excluded_plugin_ids:
+            if plugin_id in selected.included or plugin_id in selected.excluded:
                 raise RuntimeError(
                     f"The selected {plugin_id} video filter cannot be applied. "
                     f"No results are shown. Retry or change that filter. {exc}"
@@ -437,19 +366,19 @@ def video_plugin_query_data(
             errors.append({"id": plugin_id, "label": plugin_id, "message": str(exc)})
             continue
         video_facet_memberships[plugin_id] = video_ids
-        if plugin_id in included_plugin_ids:
+        if plugin_id in selected.included:
             video_id_filters.append(selected_video_ids)
-        if plugin_id in search_plugin_ids:
+        if plugin_id in selected.search:
             video_search_match_ids.update(search_match_ids)
             video_search_match_memberships[plugin_id] = search_match_ids
-        if plugin_id in excluded_plugin_ids:
+        if plugin_id in selected.excluded:
             video_id_exclusion_filters.append(video_ids)
         if not include_projections:
             continue
         projection_ids: frozenset[str] = frozenset()
-        if plugin_id in included_plugin_ids:
+        if plugin_id in selected.included:
             projection_ids = search_match_ids & selected_video_ids if query.strip() else selected_video_ids
-        if plugin_id in search_plugin_ids and query.strip():
+        if plugin_id in selected.search and query.strip():
             projection_ids = projection_ids.union(search_match_ids)
         if projection_ids:
             try:
@@ -469,23 +398,12 @@ def video_plugin_query_data(
     }
 
 
-def video_plugin_collection_filters(plugin_data: Mapping[str, Any]) -> dict[str, Any]:
-    included_sets = plugin_data["video_id_filters"]
-    return {
-        "included_video_ids": (
-            set.intersection(*(set(values) for values in included_sets))
-            if included_sets
-            else None
-        ),
-        "excluded_video_ids": set().union(
-            *plugin_data["video_id_exclusion_filters"]
-        ),
-        "video_facet_memberships": plugin_data["video_facet_memberships"],
-        "video_search_match_ids": plugin_data["video_search_match_ids"],
-        "video_search_match_memberships": plugin_data[
-            "video_search_match_memberships"
-        ],
-    }
+def _provider_matches(data: Mapping[str, Any], kind: str) -> ProviderMatches:
+    return ProviderMatches(
+        included=data[f"{kind}_id_filters"], excluded=data[f"{kind}_id_exclusion_filters"],
+        facets=data[f"{kind}_facet_memberships"], match_ids=data[f"{kind}_search_match_ids"],
+        matches=data[f"{kind}_search_match_memberships"],
+    )
 
 
 def clip_plugin_query_data(
@@ -494,49 +412,30 @@ def clip_plugin_query_data(
     query: str,
     clips: Iterable[Mapping[str, Any]],
 ) -> dict[str, Any]:
-    included_plugin_ids = set(params.get("clip_filter_plugin") or [])
-    excluded_plugin_ids = set(params.get("clip_exclude_filter_plugin") or [])
-    requested_search_plugin_ids = params.get("clip_search_plugin")
-    search_plugin_ids = (
-        set(included_plugin_ids)
-        if requested_search_plugin_ids is None
-        else {
-            plugin_id
-            for plugin_id in requested_search_plugin_ids
-            if plugin_id and plugin_id != "__none__"
-        }
-    )
-    facet_plugin_ids = dict.fromkeys(
-        [
-            *(params.get("clip_facet_plugin") or []),
-            *included_plugin_ids,
-            *excluded_plugin_ids,
-            *search_plugin_ids,
-        ]
-    )
+    selected = ProviderSelection.parse(params, "clip")
     clip_id_filters: list[frozenset[str]] = []
     clip_id_exclusion_filters: list[frozenset[str]] = []
     clip_facet_memberships: dict[str, frozenset[str]] = {}
     clip_search_match_ids: set[str] = set()
     clip_search_match_memberships: dict[str, frozenset[str]] = {}
-    clip_rows = tuple(clips) if facet_plugin_ids else ()
-    for plugin_id in facet_plugin_ids:
+    clip_rows = tuple(clips) if selected.facets else ()
+    for plugin_id in selected.facets:
         try:
             clip_ids, search_match_ids = plugin_manager.filter_clips(
                 plugin_id,
-                query if plugin_id in search_plugin_ids else "",
+                query if plugin_id in selected.search else "",
                 clip_rows,
             )
         except DisabledSearchPluginError:
-            if plugin_id in included_plugin_ids or plugin_id in excluded_plugin_ids:
+            if plugin_id in selected.included or plugin_id in selected.excluded:
                 raise
             continue
         clip_facet_memberships[plugin_id] = clip_ids
-        if plugin_id in included_plugin_ids:
+        if plugin_id in selected.included:
             clip_id_filters.append(clip_ids)
-        if plugin_id in excluded_plugin_ids:
+        if plugin_id in selected.excluded:
             clip_id_exclusion_filters.append(clip_ids)
-        if plugin_id in search_plugin_ids:
+        if plugin_id in selected.search:
             clip_search_match_ids.update(search_match_ids)
             clip_search_match_memberships[plugin_id] = search_match_ids
     return {
@@ -1359,6 +1258,194 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
 
         return super().do_GET()
 
+    def _handle_video_collection(self, params: dict[str, list[str]], *, playlist_id: str | None = None) -> None:
+        scope = "playlist" if playlist_id is not None else (params.get("scope") or ["playlist"])[0]
+        request = parse_search_request(params, collection=scope, playlist_id=playlist_id)
+        query = request.query
+        if (
+            scope == "channel"
+            and query.strip()
+            and set(params.get("video_search_plugin", [])) - {"__none__"}
+        ):
+            headers = getattr(self, "headers", {})
+            referer = headers.get("Referer", "")
+            host = headers.get("Host", "")
+            from_channel_page = bool(host) and referer.startswith((
+                f"http://{host}/channels/", f"https://{host}/channels/",
+            ))
+            if from_channel_page or headers.get("Sec-Fetch-Site") == "same-origin":
+                # An older page still renders this response as videos.
+                self.send_json(
+                    {"error": "Reload this channel page to see matching subtitles, comments, and live chats as separate cards."},
+                    status=409,
+                )
+                return
+        try:
+            evidence = video_plugin_query_data(self.plugin_manager, params, query, isolate_errors=True)
+        except (LookupError, RuntimeError, TypeError, ValueError) as exc:
+            self.send_json({"error": "Video filter unavailable", "message": str(exc)}, status=503)
+            return
+        conn = connect(self.db_path)
+        try:
+            data = search_collection(conn, request, _provider_matches(evidence, "video"))
+        finally:
+            conn.close()
+        errors = evidence["errors"]
+        if playlist_id is not None and query:
+            by_video = {}
+            for row in data["results"]:
+                selected = {key: [] for key in row["pluginSearchMatches"]
+                            if self.plugin_manager.supports_grouped_search_matches(key)}
+                if selected and row["video_id"] not in by_video:
+                    by_video[row["video_id"]] = {"item": row, "channelMatches": selected}
+            hydrate_plugin_search_cards(self.plugin_manager, {"results": list(by_video.values())},
+                                        query, errors, params)
+            for row in data["results"]:
+                if matched := by_video.get(row["video_id"]):
+                    row["channelMatches"] = matched["channelMatches"]
+        mark_incomplete_search(data, errors)
+        self.send_json(data)
+
+    def _handle_omni_search(self, params: dict[str, list[str]]) -> None:
+        params = params.copy()
+        count_provider = (params.get("video_option_count_plugin") or [""])[0]
+        option_memberships = {}
+        if count_provider:
+            try:
+                # Search determines the candidate videos; these buckets describe their presence, not their text.
+                option_memberships = self.plugin_manager.video_search_option_memberships(count_provider, "")
+            except (LookupError, RuntimeError, TypeError, ValueError) as exc:
+                self.send_json({"error": "Video option counts unavailable", "message": str(exc)}, status=503)
+                return
+            # A count snapshot must not narrow matches by this provider's current options.
+            params.pop(f"plugin_filters_{count_provider}", None)
+            for key in ("result_plugin", "standalone_result_plugin", "clip_filter_plugin",
+                        "clip_exclude_filter_plugin", "clip_facet_plugin", "clip_search_plugin"):
+                params.pop(key, None)
+            params.update(kinds=["video"], limit=["1"], offset=["0"])
+        request = parse_search_request(params, display_timezone=effective_display_timezone(self.config_data))
+        query = request.query
+        video_channel_id = request.scope.channel_id
+        scoped_video_ids = None
+        if video_channel_id:
+            params["video_search_plugin"] = ["__none__"]
+            scoped_video_ids = frozenset()
+        playlist_group_key = request.scope.playlist_group
+        channel_group_key = request.scope.channel_group
+        known_playlist_ids: frozenset[str] | None = None
+        known_channel_ids: frozenset[str] | None = None
+        if playlist_group_key or channel_group_key or (video_channel_id and params.get("result_plugin") and query.strip()):
+            conn = connect(self.db_path)
+            try:
+                if video_channel_id:
+                    scoped_video_ids = frozenset(
+                        row[0] for row in conn.execute(
+                            "SELECT video_id FROM videos WHERE channel_id = ?", (video_channel_id,),
+                        )
+                    )
+                if playlist_group_key:
+                    known_playlist_ids = frozenset(
+                        str(row[0])
+                        for row in conn.execute(
+                            "SELECT playlist_id FROM playlists WHERE playlist_id <> ''"
+                        )
+                    )
+                if channel_group_key:
+                    known_channel_ids = frozenset(
+                        str(row[0])
+                        for row in conn.execute(
+                            "SELECT channel_id FROM channels WHERE channel_id <> ''"
+                        )
+                    )
+            finally:
+                conn.close()
+        playlist_id_filter = (
+            self.plugin_manager.playlist_ids_for_group(
+                playlist_group_key,
+                known_playlist_ids,
+            )
+            if playlist_group_key
+            else None
+        )
+        channel_id_filter = (
+            self.plugin_manager.channel_ids_for_group(
+                channel_group_key,
+                known_channel_ids,
+            )
+            if channel_group_key
+            else None
+        )
+        try:
+            plugin_data = video_plugin_query_data(
+                self.plugin_manager,
+                params,
+                query,
+                include_projections=not video_channel_id,
+                isolate_errors=True,
+            )
+        except (LookupError, RuntimeError, TypeError, ValueError) as exc:
+            self.send_json(
+                {"error": "Video filter unavailable", "message": str(exc)},
+                status=503,
+            )
+            return
+        search_cards = plugin_search_card_query_data(
+            self.plugin_manager, params, query,
+            unavailable_plugins={error["id"] for error in plugin_data["errors"]},
+            video_ids=scoped_video_ids,
+        )
+        search_cards["errors"].extend(plugin_data["errors"])
+        option_keys = {key: f"{count_provider}:{key}" for key in option_memberships}
+        plugin_data["video_facet_memberships"].update({
+            option_keys[key]: ids for key, ids in option_memberships.items()
+        })
+        grouped_match_plugins = None
+        if not video_channel_id and query_bool_param(params, "group_video_matches", default=False):
+            video_match_plugins = set(plugin_data["video_search_match_memberships"])
+            video_match_plugins.update(row["pluginId"] for row in search_cards["descriptors"] if not row.get("standalone"))
+            grouped_match_plugins = {
+                plugin_id for plugin_id in video_match_plugins
+                if self.plugin_manager.supports_grouped_search_matches(plugin_id)
+            }
+        conn = connect(self.db_path)
+        try:
+            try:
+                clip_plugin_data = clip_plugin_query_data(
+                    self.plugin_manager,
+                    params,
+                    query,
+                    library_clip_descriptors(conn) if not video_channel_id else (),
+                )
+            except (LookupError, RuntimeError, TypeError, ValueError) as exc:
+                self.send_json(
+                    {"error": "Clip filter unavailable", "message": str(exc)},
+                    status=503,
+                )
+                return
+            evidence = SearchEvidence(
+                videos=_provider_matches(plugin_data, "video"),
+                clips=_provider_matches(clip_plugin_data, "clip"),
+                descriptors=search_cards["descriptors"],
+                grouped_plugins=grouped_match_plugins,
+                history=self.plugin_manager.history_occurrences()["events"] if not video_channel_id else None,
+                excluded_history=params.get("exclude_history_plugin", []),
+                playlist_ids=playlist_id_filter, channel_ids=channel_id_filter,
+                projections=plugin_data["video_projections"],
+            )
+            data = search_omni(conn, request, evidence)
+        finally:
+            conn.close()
+        if count_provider:
+            if search_cards["errors"]:
+                self.send_json({"error": "Video option counts unavailable"}, status=503)
+                return
+            facet_counts = data["metaCounts"].get("videoPlugins", {})
+            self.send_json({"filterCounts": {key: facet_counts[value]["present"] for key, value in option_keys.items()}})
+            return
+        data["pluginFilterCounts"] = search_cards["filter_counts"]
+        hydrate_plugin_search_cards(self.plugin_manager, data, query, search_cards["errors"], params)
+        self.send_json(data)
+
     def _handle_library_get(self, parsed: urllib.parse.ParseResult) -> None:
         if parsed.path == "/api/tags":
             params = urllib.parse.parse_qs(parsed.query)
@@ -1467,11 +1554,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
                 if visibility_value
                 else None
             )
-            try:
-                limit = max(1, min(500, int((params.get("limit") or ["100"])[0] or 100)))
-                offset = max(0, int((params.get("offset") or ["0"])[0] or 0))
-            except ValueError:
-                limit, offset = 100, 0
+            page = SearchPage.collection(params)
             conn = connect(self.db_path)
             try:
                 data = playlist_list_data(
@@ -1482,8 +1565,8 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
                     sort=(params.get("sort") or ["title"])[0],
                     unavailable_only=(params.get("unavailable_only") or ["0"])[0] == "1",
                     group_key=(params.get("group_key") or [""])[0],
-                    limit=limit,
-                    offset=offset,
+                    limit=page.limit,
+                    offset=page.offset,
                 )
             finally:
                 conn.close()
@@ -1523,56 +1606,12 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             suffix = parsed.path[len("/api/playlists/") :]
             is_videos = suffix.endswith("/videos")
             playlist_id = urllib.parse.unquote(suffix[: -len("/videos")] if is_videos else suffix)
+            if is_videos:
+                self._handle_video_collection(urllib.parse.parse_qs(parsed.query), playlist_id=playlist_id)
+                return
             conn = connect(self.db_path)
             try:
-                if is_videos:
-                    params = urllib.parse.parse_qs(parsed.query)
-                    query = (params.get("q") or [""])[0]
-                    try:
-                        limit = max(1, min(500, int((params.get("limit") or ["100"])[0] or 100)))
-                        offset = max(0, int((params.get("offset") or ["0"])[0] or 0))
-                    except ValueError:
-                        limit, offset = 100, 0
-                    try:
-                        plugin_data = video_plugin_query_data(
-                            self.plugin_manager,
-                            params,
-                            query,
-                            isolate_errors=True,
-                        )
-                    except (LookupError, RuntimeError, TypeError, ValueError) as exc:
-                        self.send_json(
-                            {"error": "Video filter unavailable", "message": str(exc)},
-                            status=503,
-                        )
-                        return
-                    data = video_collection_data(
-                        conn,
-                        playlist_id=playlist_id,
-                        query=query,
-                        search_fields=query_set_param(params, "search_fields"),
-                        **video_plugin_collection_filters(plugin_data),
-                        **video_collection_filter_args(params),
-                        sort=(params.get("sort") or ["playlist_order"])[0],
-                        limit=limit,
-                        offset=offset,
-                    )
-                    errors = plugin_data["errors"]
-                    by_video = {}
-                    if query:
-                        for row in data["results"]:
-                            selected = {key: [] for key in row["pluginSearchMatches"]
-                                        if self.plugin_manager.supports_grouped_search_matches(key)}
-                            if selected and row["video_id"] not in by_video:
-                                by_video[row["video_id"]] = {"item": row, "channelMatches": selected}
-                        hydrate_plugin_search_cards(self.plugin_manager, {"results": list(by_video.values())},
-                                                    query, errors, params)
-                        for row in data["results"]:
-                            if matched := by_video.get(row["video_id"]):
-                                row["channelMatches"] = matched["channelMatches"]
-                    mark_incomplete_search(data, errors)
-                else:
-                    data = playlist_detail_data(conn, playlist_id)
+                data = playlist_detail_data(conn, playlist_id)
             finally:
                 conn.close()
             if data is None:
@@ -1581,63 +1620,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
                 self.send_json(data)
             return
         if parsed.path == "/api/videos":
-            params = urllib.parse.parse_qs(parsed.query)
-            query = (params.get("q") or [""])[0]
-            scope = (params.get("scope") or ["playlist"])[0]
-            if (
-                scope == "channel"
-                and query.strip()
-                and set(params.get("video_search_plugin", [])) - {"__none__"}
-            ):
-                headers = getattr(self, "headers", {})
-                referer = headers.get("Referer", "")
-                host = headers.get("Host", "")
-                from_channel_page = bool(host) and referer.startswith((
-                    f"http://{host}/channels/", f"https://{host}/channels/",
-                ))
-                if from_channel_page or headers.get("Sec-Fetch-Site") == "same-origin":
-                    # An older page still renders this response as videos.
-                    self.send_json(
-                        {"error": "Reload this channel page to see matching subtitles, comments, and live chats as separate cards."},
-                        status=409,
-                    )
-                    return
-            try:
-                limit = max(1, min(500, int((params.get("limit") or ["100"])[0] or 100)))
-                offset = max(0, int((params.get("offset") or ["0"])[0] or 0))
-            except ValueError:
-                limit, offset = 100, 0
-            try:
-                plugin_data = video_plugin_query_data(
-                    self.plugin_manager,
-                    params,
-                    query,
-                    isolate_errors=True,
-                )
-            except (LookupError, RuntimeError, TypeError, ValueError) as exc:
-                self.send_json(
-                    {"error": "Video filter unavailable", "message": str(exc)},
-                    status=503,
-                )
-                return
-            conn = connect(self.db_path)
-            try:
-                data = video_collection_data(
-                    conn,
-                    scope=scope,
-                    channel_id=(params.get("channel_id") or [""])[0],
-                    query=query,
-                    search_fields=query_set_param(params, "search_fields"),
-                    **video_plugin_collection_filters(plugin_data),
-                    **video_collection_filter_args(params),
-                    sort=(params.get("sort") or ["newest_added"])[0],
-                    limit=limit,
-                    offset=offset,
-                )
-                mark_incomplete_search(data, plugin_data["errors"])
-            finally:
-                conn.close()
-            self.send_json(data)
+            self._handle_video_collection(urllib.parse.parse_qs(parsed.query))
             return
         if parsed.path == "/api/videos/batch":
             params = urllib.parse.parse_qs(parsed.query)
@@ -1715,11 +1698,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             params = urllib.parse.parse_qs(parsed.query)
             category_value = (params.get("categories") or [""])[0]
             categories = {value for value in category_value.split(",") if value} if category_value else None
-            try:
-                limit = max(1, min(500, int((params.get("limit") or ["100"])[0] or 100)))
-                offset = max(0, int((params.get("offset") or ["0"])[0] or 0))
-            except ValueError:
-                limit, offset = 100, 0
+            page = SearchPage.collection(params)
             conn = connect(self.db_path)
             try:
                 data = channel_list_data(
@@ -1728,8 +1707,8 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
                     categories=categories,
                     subscribed_only=(params.get("subscribed_only") or ["0"])[0] == "1",
                     sort=(params.get("sort") or ["title"])[0],
-                    limit=limit,
-                    offset=offset,
+                    limit=page.limit,
+                    offset=page.offset,
                 )
             finally:
                 conn.close()
@@ -1748,28 +1727,19 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
                 channel = channel_detail_data(conn, channel_reference)
                 if is_videos or is_playlists:
                     params = urllib.parse.parse_qs(parsed.query)
-                    try:
-                        limit = max(1, min(500, int((params.get("limit") or ["100"])[0] or 100)))
-                        offset = max(0, int((params.get("offset") or ["0"])[0] or 0))
-                    except ValueError:
-                        limit, offset = 100, 0
+                    page = SearchPage.collection(params)
+                    sort = (params.get("sort") or ["title"])[0]
                     if channel is None:
                         data = None
                     elif is_videos:
-                        data = video_collection_data(
-                            conn,
-                            channel_id=channel["channel_id"],
-                            sort=(params.get("sort") or ["title"])[0],
-                            limit=limit,
-                            offset=offset,
+                        request = SearchRequest(
+                            scope=SearchScope(collection="playlist", channel_id=channel["channel_id"]),
+                            sort=sort, page=page,
                         )
+                        data = search_collection(conn, request, ProviderMatches())
                     else:
                         data = playlist_list_data(
-                            conn,
-                            owner_channel_id=channel["channel_id"],
-                            sort=(params.get("sort") or ["title"])[0],
-                            limit=limit,
-                            offset=offset,
+                            conn, owner_channel_id=channel["channel_id"], sort=sort, limit=page.limit, offset=page.offset,
                         )
                 else:
                     data = channel
@@ -1781,228 +1751,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
                 self.send_json(data)
             return
         if parsed.path == "/api/search":
-            params = urllib.parse.parse_qs(parsed.query)
-            query = (params.get("q") or [""])[0]
-            count_provider = (params.get("video_option_count_plugin") or [""])[0]
-            option_memberships = {}
-            if count_provider:
-                try:
-                    # Search determines the candidate videos; these buckets describe their presence, not their text.
-                    option_memberships = self.plugin_manager.video_search_option_memberships(count_provider, "")
-                except (LookupError, RuntimeError, TypeError, ValueError) as exc:
-                    self.send_json({"error": "Video option counts unavailable", "message": str(exc)}, status=503)
-                    return
-                # A count snapshot must not narrow matches by this provider's current options.
-                params.pop(f"plugin_filters_{count_provider}", None)
-                for key in ("result_plugin", "standalone_result_plugin", "clip_filter_plugin",
-                            "clip_exclude_filter_plugin", "clip_facet_plugin", "clip_search_plugin"):
-                    params.pop(key, None)
-                params.update(kinds=["video"], limit=["1"], offset=["0"])
-            video_channel_id = (params.get("video_channel_id") or [""])[0].strip()
-            scoped_video_ids = None
-            if video_channel_id:
-                params["video_search_plugin"] = ["__none__"]
-                scoped_video_ids = frozenset()
-            playlist_group_key = (params.get("playlist_group_key") or [""])[0]
-            channel_group_key = (params.get("channel_group_key") or [""])[0]
-            known_playlist_ids: frozenset[str] | None = None
-            known_channel_ids: frozenset[str] | None = None
-            if playlist_group_key or channel_group_key or (video_channel_id and params.get("result_plugin") and query.strip()):
-                conn = connect(self.db_path)
-                try:
-                    if video_channel_id:
-                        scoped_video_ids = frozenset(
-                            row[0] for row in conn.execute(
-                                "SELECT video_id FROM videos WHERE channel_id = ?", (video_channel_id,),
-                            )
-                        )
-                    if playlist_group_key:
-                        known_playlist_ids = frozenset(
-                            str(row[0])
-                            for row in conn.execute(
-                                "SELECT playlist_id FROM playlists WHERE playlist_id <> ''"
-                            )
-                        )
-                    if channel_group_key:
-                        known_channel_ids = frozenset(
-                            str(row[0])
-                            for row in conn.execute(
-                                "SELECT channel_id FROM channels WHERE channel_id <> ''"
-                            )
-                        )
-                finally:
-                    conn.close()
-            playlist_id_filter = (
-                self.plugin_manager.playlist_ids_for_group(
-                    playlist_group_key,
-                    known_playlist_ids,
-                )
-                if playlist_group_key
-                else None
-            )
-            channel_id_filter = (
-                self.plugin_manager.channel_ids_for_group(
-                    channel_group_key,
-                    known_channel_ids,
-                )
-                if channel_group_key
-                else None
-            )
-            search_fields = query_set_param(params, "search_fields")
-            sort = (params.get("sort") or [None])[0]
-            try:
-                plugin_data = video_plugin_query_data(
-                    self.plugin_manager,
-                    params,
-                    query,
-                    include_projections=not video_channel_id,
-                    isolate_errors=True,
-                )
-            except (LookupError, RuntimeError, TypeError, ValueError) as exc:
-                self.send_json(
-                    {"error": "Video filter unavailable", "message": str(exc)},
-                    status=503,
-                )
-                return
-            search_cards = plugin_search_card_query_data(
-                self.plugin_manager, params, query,
-                unavailable_plugins={error["id"] for error in plugin_data["errors"]},
-                video_ids=scoped_video_ids,
-            )
-            search_cards["errors"].extend(plugin_data["errors"])
-            option_keys = {key: f"{count_provider}:{key}" for key in option_memberships}
-            plugin_data["video_facet_memberships"].update({
-                option_keys[key]: ids for key, ids in option_memberships.items()
-            })
-            grouped_match_plugins = None
-            if not video_channel_id and query_bool_param(params, "group_video_matches", default=False):
-                video_match_plugins = set(plugin_data["video_search_match_memberships"])
-                video_match_plugins.update(row["pluginId"] for row in search_cards["descriptors"] if not row.get("standalone"))
-                grouped_match_plugins = {
-                    plugin_id for plugin_id in video_match_plugins
-                    if self.plugin_manager.supports_grouped_search_matches(plugin_id)
-                }
-            try:
-                limit = max(1, min(5000, int((params.get("limit") or ["100"])[0] or 100)))
-            except ValueError:
-                limit = 100
-            try:
-                offset = max(0, int((params.get("offset") or ["0"])[0] or 0))
-            except ValueError:
-                offset = 0
-            conn = connect(self.db_path)
-            try:
-                try:
-                    clip_plugin_data = clip_plugin_query_data(
-                        self.plugin_manager,
-                        params,
-                        query,
-                        library_clip_descriptors(conn) if not video_channel_id else (),
-                    )
-                except (LookupError, RuntimeError, TypeError, ValueError) as exc:
-                    self.send_json(
-                        {"error": "Clip filter unavailable", "message": str(exc)},
-                        status=503,
-                    )
-                    return
-                data = omni_search_data(
-                    conn,
-                    query,
-                    plugin_result_descriptors=search_cards["descriptors"],
-                    grouped_match_plugins=grouped_match_plugins,
-                    plugin_history_events=(
-                        self.plugin_manager.history_occurrences()["events"] if not video_channel_id else None
-                    ),
-                    excluded_history_plugins=params.get("exclude_history_plugin", []),
-                    search_fields=search_fields,
-                    result_kinds=query_set_param(params, "kinds"),
-                    playlist_group_key=playlist_group_key,
-                    playlist_id_filter=playlist_id_filter,
-                    channel_group_key=channel_group_key,
-                    channel_id_filter=channel_id_filter,
-                    video_channel_id=video_channel_id,
-                    video_source=(params.get("video_source") or [""])[0],
-                    channel_source=(params.get("channel_source") or [""])[0],
-                    video_meta_filters=query_set_param(params, "video_meta"),
-                    video_reaction_filters=query_set_param(params, "video_reaction"),
-                    video_completion_filters=query_set_param(params, "video_completion"),
-                    video_partial_min_percent=query_partial_min_percent(
-                        params,
-                        "video_completion_min_percent",
-                    ),
-                    video_playlist_membership_filters=query_set_param(
-                        params,
-                        "video_playlist_membership",
-                    ),
-                    video_type_filters=query_set_param(params, "video_type"),
-                    video_broadcast_status_filters=query_set_param(
-                        params,
-                        "video_broadcast_status",
-                    ),
-                    video_ai_disclosure_filters=query_set_param(
-                        params,
-                        "video_ai_disclosure",
-                    ),
-                    video_uploader_category_filters=query_set_param(
-                        params,
-                        "video_uploader_category",
-                    ),
-                    video_id_filters=plugin_data["video_id_filters"],
-                    video_id_exclusion_filters=plugin_data[
-                        "video_id_exclusion_filters"
-                    ],
-                    video_facet_memberships=plugin_data["video_facet_memberships"],
-                    video_search_match_ids=plugin_data["video_search_match_ids"],
-                    video_search_match_memberships=plugin_data[
-                        "video_search_match_memberships"
-                    ],
-                    video_projections=plugin_data["video_projections"],
-                    clip_id_filters=clip_plugin_data["clip_id_filters"],
-                    clip_id_exclusion_filters=clip_plugin_data[
-                        "clip_id_exclusion_filters"
-                    ],
-                    clip_facet_memberships=clip_plugin_data[
-                        "clip_facet_memberships"
-                    ],
-                    clip_search_match_ids=clip_plugin_data[
-                        "clip_search_match_ids"
-                    ],
-                    clip_search_match_memberships=clip_plugin_data[
-                        "clip_search_match_memberships"
-                    ],
-                    channel_subscription_filters=query_set_param(
-                        params,
-                        "channel_subscription",
-                    ),
-                    channel_notification_filters=query_set_param(params, "channel_notification"),
-                    channel_status_filters=query_set_param(params, "channel_status"),
-                    clip_ownership_filters=query_set_param(params, "clip_ownership"),
-                    video_note_filters=query_set_param(params, "video_notes"),
-                    clip_note_filters=query_set_param(params, "clip_notes"),
-                    playlist_note_filters=query_set_param(params, "playlist_notes"),
-                    channel_note_filters=query_set_param(params, "channel_notes"),
-                    playlist_meta_filters=query_set_param(params, "playlist_meta"),
-                    playlist_ownership_filters=query_set_param(
-                        params,
-                        "playlist_ownership",
-                    ),
-                    sort=sort,
-                    limit=limit,
-                    offset=offset,
-                    display_timezone=effective_display_timezone(self.config_data),
-                )
-            finally:
-                conn.close()
-            if count_provider:
-                if search_cards["errors"]:
-                    self.send_json({"error": "Video option counts unavailable"}, status=503)
-                    return
-                facet_counts = data["metaCounts"].get("videoPlugins", {})
-                self.send_json({"filterCounts": {key: facet_counts[value]["present"] for key, value in option_keys.items()}})
-                return
-            data["pluginFilterCounts"] = search_cards["filter_counts"]
-            hydrate_plugin_search_cards(self.plugin_manager, data, query, search_cards["errors"], params)
-            self.send_json(data)
+            self._handle_omni_search(urllib.parse.parse_qs(parsed.query))
             return
         if parsed.path == "/api/history/search":
             params = urllib.parse.parse_qs(parsed.query)

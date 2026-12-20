@@ -65,7 +65,7 @@ The compatibility CLI shim is `yt_library_manager.py`. Use these owners in
 | Source priority, observation authority and canonical classification | `library/videos.py`, `library/channels.py`, `library/playlists.py`, `library/recovery.py`, `broadcasts.py` |
 | Membership identity and date enrichment | `playlist_membership.py`, `playlist_dates.py` |
 | History identities, merged occurrences and playback summaries | `history.py`, `history_projection.py` |
-| HTTP routing, read models, annotations and match evidence | `server.py`, `queries.py`, `annotations.py`, `search_hits.py` |
+| HTTP routing, search requests, read models, annotations and match evidence | `server.py`, `search_request.py`, `queries.py`, `annotations.py`, `search_hits.py` |
 | Dispatch, run persistence, network policy and pacing | `workers.py`, `worker_runs.py`, `network.py`, `request_pacing.py` |
 | Optional integrations and package management | `plugins.py`, `plugin_storage.py`, `plugin_transport.py`, `plugin_history.py`, `plugin_packages.py`, `plugin_installation.py` |
 | Browser, Admin and shared rendering | `templates/`; see [shared presentation](#shared-presentation) |
@@ -216,6 +216,22 @@ visible page. Use the same predicates and counting unit as the matching rows,
 but do not narrow a facet's own counts by its current selection. Overlapping
 options need not sum to the total. Stable counts must not mask a scope or query
 change. Keep unknown or incomplete results distinguishable from zero matches.
+
+On the server, `search_request.py` translates wire names into a `SearchRequest`
+with scope, fields, filters and paging. Omitted selections are unrestricted;
+`__none__` explicitly selects nothing. The handler resolves providers separately.
+An empty required membership is not the absence of a restriction. Do not share
+provider matches, history indexes or temporary SQL tables between libraries.
+
+`queries.search_omni` prepares playable matches and history, selects candidates,
+combines SQL and supplemental facets, groups and orders eligible results, then
+hydrates the page. The bounded SQL candidate window is not a page or a total:
+account for tracks that replace native videos before slicing. The handler
+requests provider excerpts only for visible matches. `queries.search_collection`
+shares video facet predicates but ranks playlist occurrences in SQL and restores
+each position's evidence after video hydration. Keep the collection limit (500),
+omni limit (5,000), and History's occurrence paging distinct. The keyword-based
+Python entry points are adapters, not independent implementations.
 
 Card layouts persist independently for Search, playlist detail, History,
 channel playlists, channel playlisted videos and channel History. Defaults are

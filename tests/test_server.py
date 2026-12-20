@@ -272,7 +272,7 @@ class AdminServerTests(unittest.TestCase):
                 return_value=channel,
             ) as detail_data,
             patch(
-                "yt_library.server.video_collection_data",
+                "yt_library.server.search_collection",
                 return_value=videos,
             ) as collection_data,
         ):
@@ -285,10 +285,11 @@ class AdminServerTests(unittest.TestCase):
         detail_data.assert_called_once_with(connection, "@alias")
         collection_data.assert_called_once_with(
             connection,
-            channel_id="UCcanonical",
-            sort="title",
-            limit=1,
-            offset=0,
+            server.SearchRequest(
+                scope=server.SearchScope(collection="playlist", channel_id="UCcanonical"),
+                sort="title", page=server.SearchPage(limit=1),
+            ),
+            server.ProviderMatches(),
         )
         connection.close.assert_called_once_with()
         handler.send_json.assert_called_once_with(videos)
@@ -654,7 +655,7 @@ class AdminServerTests(unittest.TestCase):
 
         with (
             patch("yt_library.server.connect", return_value=connection),
-            patch("yt_library.server.omni_search_data", return_value=payload) as search_data,
+            patch("yt_library.server.search_omni", return_value=payload) as search_data,
         ):
             handler._handle_library_get(
                 urllib.parse.urlparse(
@@ -668,23 +669,23 @@ class AdminServerTests(unittest.TestCase):
             frozenset({"unavailable"}),
         )
         self.assertEqual(
-            search_data.call_args.kwargs["video_id_filters"],
+            search_data.call_args.args[2].videos.included,
             [frozenset({"available", "unavailable"})],
         )
         self.assertEqual(
-            search_data.call_args.kwargs["video_search_match_ids"],
+            search_data.call_args.args[2].videos.match_ids,
             {"unavailable"},
         )
         self.assertEqual(
-            search_data.call_args.kwargs["video_facet_memberships"],
+            search_data.call_args.args[2].videos.facets,
             {"example": frozenset({"available", "unavailable"})},
         )
         self.assertEqual(
-            search_data.call_args.kwargs["video_search_match_memberships"],
+            search_data.call_args.args[2].videos.matches,
             {"example": frozenset({"unavailable"})},
         )
         self.assertEqual(
-            search_data.call_args.kwargs["video_projections"],
+            search_data.call_args.args[2].projections,
             {
                 "example": {
                     "unavailable": {
@@ -721,7 +722,7 @@ class AdminServerTests(unittest.TestCase):
         with (
             patch("yt_library.server.connect", return_value=connection),
             patch("yt_library.server.library_clip_descriptors", return_value=clip_rows),
-            patch("yt_library.server.omni_search_data", return_value=payload) as search_data,
+            patch("yt_library.server.search_omni", return_value=payload) as search_data,
         ):
             handler._handle_library_get(
                 urllib.parse.urlparse(
@@ -735,15 +736,15 @@ class AdminServerTests(unittest.TestCase):
             clip_rows,
         )
         self.assertEqual(
-            search_data.call_args.kwargs["clip_id_filters"],
+            search_data.call_args.args[2].clips.included,
             [frozenset({"clip-match"})],
         )
         self.assertEqual(
-            search_data.call_args.kwargs["clip_search_match_ids"],
+            search_data.call_args.args[2].clips.match_ids,
             {"clip-match"},
         )
         self.assertEqual(
-            search_data.call_args.kwargs["clip_facet_memberships"],
+            search_data.call_args.args[2].clips.facets,
             {"example": frozenset({"clip-match"})},
         )
         handler.send_json.assert_called_once_with(payload)
@@ -765,7 +766,7 @@ class AdminServerTests(unittest.TestCase):
         with (
             patch("yt_library.server.connect", return_value=connection),
             patch(
-                "yt_library.server.omni_search_data",
+                "yt_library.server.search_omni",
                 return_value=payload,
             ) as search_data,
         ):
@@ -781,11 +782,11 @@ class AdminServerTests(unittest.TestCase):
             frozenset({"PLparent", "PLchild"}),
         )
         self.assertEqual(
-            search_data.call_args.kwargs["playlist_id_filter"],
+            search_data.call_args.args[2].playlist_ids,
             frozenset({"PLparent", "PLchild"}),
         )
         self.assertEqual(
-            search_data.call_args.kwargs["playlist_group_key"],
+            search_data.call_args.args[1].scope.playlist_group,
             "plugin:example:parent",
         )
         self.assertEqual(connection.close.call_count, 2)
@@ -808,7 +809,7 @@ class AdminServerTests(unittest.TestCase):
         with (
             patch("yt_library.server.connect", return_value=connection),
             patch(
-                "yt_library.server.omni_search_data",
+                "yt_library.server.search_omni",
                 return_value=payload,
             ) as search_data,
         ):
@@ -824,11 +825,11 @@ class AdminServerTests(unittest.TestCase):
             frozenset({"UCparent", "UCchild"}),
         )
         self.assertEqual(
-            search_data.call_args.kwargs["channel_id_filter"],
+            search_data.call_args.args[2].channel_ids,
             frozenset({"UCparent", "UCchild"}),
         )
         self.assertEqual(
-            search_data.call_args.kwargs["channel_group_key"],
+            search_data.call_args.args[1].scope.channel_group,
             "plugin-channel:example:parent",
         )
         self.assertEqual(connection.close.call_count, 2)
@@ -846,7 +847,7 @@ class AdminServerTests(unittest.TestCase):
 
         with (
             patch("yt_library.server.connect", return_value=connection),
-            patch("yt_library.server.omni_search_data", return_value=payload) as search_data,
+            patch("yt_library.server.search_omni", return_value=payload) as search_data,
         ):
             handler._handle_library_get(
                 urllib.parse.urlparse(
@@ -858,19 +859,19 @@ class AdminServerTests(unittest.TestCase):
             )
 
         self.assertEqual(
-            search_data.call_args.kwargs["video_type_filters"],
+            search_data.call_args.args[1].video.video_type,
             {"short", "livestream"},
         )
         self.assertEqual(
-            search_data.call_args.kwargs["video_broadcast_status_filters"],
+            search_data.call_args.args[1].video.broadcast_status,
             {"live", "ended"},
         )
         self.assertEqual(
-            search_data.call_args.kwargs["video_ai_disclosure_filters"],
+            search_data.call_args.args[1].video.ai_disclosure,
             {"made_with_ai", "unknown"},
         )
         self.assertEqual(
-            search_data.call_args.kwargs["video_uploader_category_filters"],
+            search_data.call_args.args[1].video.uploader_category,
             {"Science & Technology", "__no_category__"},
         )
         connection.close.assert_called_once_with()
@@ -897,7 +898,7 @@ class AdminServerTests(unittest.TestCase):
         with (
             patch("yt_library.server.connect", return_value=Mock()),
             patch(
-                "yt_library.server.omni_search_data",
+                "yt_library.server.search_omni",
                 return_value={"results": [], "total": 0},
             ) as search_data,
         ):
@@ -912,13 +913,13 @@ class AdminServerTests(unittest.TestCase):
             "example",
             frozenset({"matching"}),
         )
-        self.assertEqual(search_data.call_args.kwargs["video_id_filters"], [])
+        self.assertEqual(search_data.call_args.args[2].videos.included, [])
         self.assertEqual(
-            search_data.call_args.kwargs["video_search_match_ids"],
+            search_data.call_args.args[2].videos.match_ids,
             {"matching"},
         )
         self.assertEqual(
-            search_data.call_args.kwargs["video_search_match_memberships"],
+            search_data.call_args.args[2].videos.matches,
             {"example": frozenset({"matching"})},
         )
 
@@ -935,7 +936,7 @@ class AdminServerTests(unittest.TestCase):
         with (
             patch("yt_library.server.connect", return_value=Mock()),
             patch(
-                "yt_library.server.omni_search_data",
+                "yt_library.server.search_omni",
                 return_value={"results": [], "total": 0},
             ) as search_data,
         ):
@@ -949,12 +950,12 @@ class AdminServerTests(unittest.TestCase):
         handler.plugin_manager.filter_videos.assert_called_once_with("example", "")
         handler.plugin_manager.project_videos.assert_not_called()
         self.assertEqual(
-            search_data.call_args.kwargs["video_id_filters"],
+            search_data.call_args.args[2].videos.included,
             [video_ids],
         )
-        self.assertEqual(search_data.call_args.kwargs["video_search_match_ids"], set())
+        self.assertEqual(search_data.call_args.args[2].videos.match_ids, set())
         self.assertEqual(
-            search_data.call_args.kwargs["video_search_match_memberships"],
+            search_data.call_args.args[2].videos.matches,
             {},
         )
 
@@ -971,7 +972,7 @@ class AdminServerTests(unittest.TestCase):
         with (
             patch("yt_library.server.connect", return_value=Mock()),
             patch(
-                "yt_library.server.omni_search_data",
+                "yt_library.server.search_omni",
                 return_value={"results": [], "total": 0},
             ) as search_data,
         ):
@@ -983,7 +984,7 @@ class AdminServerTests(unittest.TestCase):
 
         handler.plugin_manager.filter_videos.assert_called_once_with("example", "")
         self.assertEqual(
-            search_data.call_args.kwargs["video_id_exclusion_filters"],
+            search_data.call_args.args[2].videos.excluded,
             [video_ids],
         )
 
@@ -1002,7 +1003,7 @@ class AdminServerTests(unittest.TestCase):
         with (
             patch("yt_library.server.connect", return_value=connection),
             patch(
-                "yt_library.server.video_collection_data",
+                "yt_library.server.search_collection",
                 return_value=payload,
             ) as collection_data,
         ):
@@ -1021,26 +1022,26 @@ class AdminServerTests(unittest.TestCase):
         handler.plugin_manager.filter_videos.assert_has_calls(
             [call("subtitles", "phrase"), call("blocked", "")]
         )
-        kwargs = collection_data.call_args.kwargs
-        self.assertEqual(kwargs["playlist_id"], "PLshared")
-        self.assertEqual(kwargs["query"], "phrase")
-        self.assertEqual(kwargs["search_fields"], {"titles", "subtitles"})
-        self.assertEqual(kwargs["reaction_filters"], {"liked"})
-        self.assertEqual(kwargs["video_type_filters"], {"video", "short"})
-        self.assertEqual(kwargs["ai_disclosure_filters"], {"made_with_ai"})
-        self.assertEqual(kwargs["uploader_category_filters"], {"Music"})
-        self.assertEqual(kwargs["included_video_ids"], {"alpha", "beta"})
-        self.assertEqual(kwargs["excluded_video_ids"], {"beta"})
+        _, request, matches = collection_data.call_args.args
+        self.assertEqual(request.scope.playlist_id, "PLshared")
+        self.assertEqual(request.query, "phrase")
+        self.assertEqual(request.fields, {"titles", "subtitles"})
+        self.assertEqual(request.video.reaction, {"liked"})
+        self.assertEqual(request.video.video_type, {"video", "short"})
+        self.assertEqual(request.video.ai_disclosure, {"made_with_ai"})
+        self.assertEqual(request.video.uploader_category, {"Music"})
+        self.assertEqual(matches.included, [{"alpha", "beta"}])
+        self.assertEqual(matches.excluded, [{"beta"}])
         self.assertEqual(
-            kwargs["video_facet_memberships"],
+            matches.facets,
             {
                 "subtitles": frozenset({"alpha", "beta"}),
                 "blocked": frozenset({"beta"}),
             },
         )
-        self.assertEqual(kwargs["video_search_match_ids"], {"beta"})
+        self.assertEqual(matches.match_ids, {"beta"})
         self.assertEqual(
-            kwargs["video_search_match_memberships"],
+            matches.matches,
             {"subtitles": frozenset({"beta"})},
         )
         connection.close.assert_called_once_with()
@@ -1061,7 +1062,7 @@ class AdminServerTests(unittest.TestCase):
         with (
             patch("yt_library.server.connect", return_value=connection),
             patch(
-                "yt_library.server.video_collection_data",
+                "yt_library.server.search_collection",
                 return_value=payload,
             ) as collection_data,
         ):
@@ -1074,24 +1075,24 @@ class AdminServerTests(unittest.TestCase):
                 )
             )
 
-        kwargs = collection_data.call_args.kwargs
-        self.assertEqual(kwargs["scope"], "channel")
-        self.assertEqual(kwargs["channel_id"], "UCscoped")
-        self.assertEqual(kwargs["query"], "needle")
-        self.assertEqual(kwargs["search_fields"], {"titles", "notes"})
-        self.assertEqual(kwargs["video_type_filters"], {"video"})
-        self.assertIsNone(kwargs["included_video_ids"])
-        self.assertEqual(kwargs["excluded_video_ids"], set())
+        _, request, matches = collection_data.call_args.args
+        self.assertEqual(request.scope.collection, "channel")
+        self.assertEqual(request.scope.channel_id, "UCscoped")
+        self.assertEqual(request.query, "needle")
+        self.assertEqual(request.fields, {"titles", "notes"})
+        self.assertEqual(request.video.video_type, {"video"})
+        self.assertEqual(matches.included, [])
+        self.assertEqual(matches.excluded, [])
         self.assertEqual(
-            kwargs["video_facet_memberships"],
+            matches.facets,
             {"example": frozenset({"channel-video"})},
         )
         self.assertEqual(
-            kwargs["video_search_match_memberships"],
+            matches.matches,
             {"example": frozenset({"channel-video"})},
         )
-        self.assertEqual(kwargs["limit"], 12)
-        self.assertEqual(kwargs["offset"], 24)
+        self.assertEqual(request.page.limit, 12)
+        self.assertEqual(request.page.offset, 24)
         connection.close.assert_called_once_with()
         handler.send_json.assert_called_once_with(payload)
 

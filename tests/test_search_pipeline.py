@@ -1,0 +1,310 @@
+"""Search requests across the HTTP boundary, using only synthetic data and providers."""
+
+from contextlib import closing
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+from urllib.parse import urlencode
+
+from tests.library_fixture import CHANNEL, CLIP, PLAYLIST, VIDEO, create_library
+from tests.test_library_routes import OfflineService
+from yt_library import core, queries, server
+from yt_library.history_projection import normalize_events
+from yt_library.plugins import DisabledSearchPluginError, PartialVideoSearchError
+from yt_library.search_request import SearchEvidence, SearchRequest, VideoFilters
+
+
+def descriptor(video_id: str, **changes) -> dict:
+    fields = dict(id=video_id, pluginId="panel", video_id=video_id, title="Session", like_count=2,
+                  newest_at="", oldest_at="")
+    return {**fields, **changes}
+
+
+class SearchPipelineTests(unittest.TestCase):
+    def setUp(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.host = OfflineService(create_library(root / "library"))
+        self.addCleanup(self.host.plugins.shutdown)
+        self.manager = self.host.plugins
+        self.conn = self.enterContext(closing(core.connect(self.host.database)))
+
+    def api(self, path: str, status: int = 200, **headers) -> dict:
+        with self.host.request("/api/" + path, **headers) as response:
+            self.assertEqual(response.status, status, path)
+            return json.load(response)
+
+    def test_omitted_empty_and_bounded_parameters_are_route_specific(self) -> None:
+        page = self.api("search?kinds=video&sort=recently_subscribed&limit=bad&offset=2")
+        self.assertEqual((page["sort"], page["limit"], page["offset"]), ("newest", 100, 2))
+        page = self.api("search?kinds=__none__&limit=9000&offset=bad")
+        self.assertEqual((page["resultKinds"], page["limit"], page["offset"], page["total"]), ([], 5000, 0, 0))
+        page = self.api("search?q=session&search_fields=__none__")
+        self.assertEqual((page["searchFields"], page["total"]), ([], 0))
+        for route in ("videos", f"playlists/{PLAYLIST}/videos"):
+            with self.subTest(route=route):
+                default = self.api(route)
+                self.assertEqual(self.api(route + "?limit=bad&offset=2&completion_min_percent=bad"), default)
+                hidden = self.api(route + "?limit=9000&offset=-3&public=no&members_only=false&unavailable=0")
+                self.assertEqual((hidden["limit"], hidden["offset"], hidden["total"]), (500, 0, 0))
+                self.assertEqual(hidden["counts"], default["counts"])
+                empty = self.api(route + "?notes=__none__&reaction=__none__")
+                self.assertEqual(empty["total"], 0)
+                self.assertEqual(empty["reactionCounts"], default["reactionCounts"])
+        self.assertEqual(self.api("videos?scope=channel&channel_id=" + CHANNEL + "&q=session")["total"], 1)
+        self.api("videos?scope=channel&q=session&video_search_plugin=panel", 409, **{"Sec-Fetch-Site": "same-origin"})
+
+    def test_legacy_browse_routes_keep_their_paging_and_detail_boundaries(self) -> None:
+        for route in ("playlists?visibility=private", "channels?categories=subscribed",
+                      f"channels/{CHANNEL}/videos?sort=title", f"channels/{CHANNEL}/playlists?sort=title"):
+            self.assertEqual(self.api(route + "&limit=1&offset=bad"), self.api(route), route)
+        self.assertEqual(self.api("channels")["total"], 1)
+        self.assertEqual(self.api("playlists")["total"], 1)
+        self.api("channels/absent/videos", 404)
+        self.api("playlists/absent", 404)
+        self.api("clips/absent", 404)
+        self.api("clips/" + CLIP + "?clip_facet_plugin=absent", 503)
+        self.api("videos/missing0001", 404)
+        for route in ("videos/batch", "channels/batch"):
+            self.api(route, 400)
+            self.api(route + "?" + urlencode({"id": list(range(101))}, doseq=True), 400)
+        self.assertEqual(self.api("tags?limit=bad"), self.api("tags"))
+        self.assertIn("displayTimezone", self.api("settings"))
+        self.assertEqual(self.api("plugins")["plugins"], self.manager.statuses())
+        self.api("plugins/example", 404)
+        self.api("history/search?limit=bad&offset=bad")
+        self.assertTrue(self.api(f"videos/{VIDEO}?match=session&fields=titles")["searchHits"])
+        self.assertEqual(self.api(f"videos/{VIDEO}/match-lines"), {"lines": []})
+        self.api(f"videos/{VIDEO}/match-lines?q=session&panel=absent", 400)
+        with patch.object(self.manager, "playable_search_lines", return_value={VIDEO: [{"target": "hit"}]}):
+            self.assertEqual(self.api(f"videos/{VIDEO}/match-lines?q=hit&panel=panel")["lines"], [{"target": "hit"}])
+
+    def test_empty_overlap_and_channel_scope_preserve_identity_before_paging(self) -> None:
+        route = "search?q=session&kinds=video&group_video_matches=1"
+        native = self.api(route)
+        self.manager.search_result_descriptors = Mock(return_value=[])
+        self.assertEqual(self.api(route + "&result_plugin=panel"), native)
+        self.manager.search_result_descriptors.return_value = [
+            descriptor(VIDEO), descriptor(VIDEO, id="second"), descriptor("example0002"),
+        ]
+        self.manager.supports_grouped_search_matches = Mock(return_value=True)
+        self.manager.playable_search_lines = Mock(side_effect=lambda plugin, ids, q: {i: [{"target": i}] for i in ids})
+        path = route + "&result_plugin=panel&limit=1&sort=title"
+        pages = [self.api(path + f"&offset={offset}") for offset in (0, 1, 50)]
+        self.assertEqual(pages[1], pages[2])
+        ids = [page["results"][0]["item"]["video_id"] for page in pages]
+        self.assertEqual(ids, [VIDEO, "example0002", "example0002"])
+        for page, key, call in zip(pages, ids, self.manager.playable_search_lines.call_args_list, strict=True):
+            self.assertEqual(page["total"], 2)
+            self.assertEqual(page["counts"]["plugins"], {"panel": 2})
+            self.assertEqual(page["results"][0]["channelMatches"]["panel"], [{"target": key}])
+            self.assertEqual(call.args, ("panel", [key], "session"))
+        self.manager.channel_search_descriptors = Mock(return_value=[descriptor("example0002")])
+        scoped = self.api(path + f"&video_channel_id={CHANNEL}")
+        self.manager.channel_search_descriptors.assert_called_once_with(
+            "panel", "session", video_ids=frozenset([VIDEO, "example0002", "example0003"]),
+        )
+        self.assertEqual(scoped["sourceVideoTotal"], 2)
+        self.assertNotIn("channel_names", scoped["searchFields"])
+        self.assertIsNone(scoped["watchTimelineRange"])
+        self.assertEqual(self.api(route + f"&video_channel_id={CHANNEL}")["total"], 1)
+
+    def test_playlist_hydrates_each_matching_id_once_and_retains_positions(self) -> None:
+        self.manager.filter_videos = Mock(return_value=(frozenset({VIDEO}), frozenset({VIDEO})))
+        self.manager.supports_grouped_search_matches = Mock(return_value=True)
+        self.manager.playable_search_lines = Mock(return_value={VIDEO: [{"target": "panel:1"}]})
+        path = f"playlists/{PLAYLIST}/videos?q=session&video_search_plugin=panel&duplicates=1"
+        data = self.api(path)
+        self.assertEqual([r["position"] for r in data["results"]], [1, 4])
+        for row in data["results"]:
+            self.assertEqual(row["channelMatches"], {"panel": [{"target": "panel:1"}]})
+        self.manager.playable_search_lines.assert_called_once_with("panel", [VIDEO], "session")
+        self.manager.playable_search_lines.side_effect = RuntimeError("panel offline")
+        partial = self.api(path)
+        self.assertFalse(partial["countsAreExact"])
+        self.assertEqual(partial["total"], 2)
+        self.assertEqual(len(partial["pluginErrors"]), 1)
+        self.manager.playable_search_lines.side_effect = None
+        self.assertEqual(self.api(path), data)
+
+    def test_provider_option_snapshot_and_failures_never_broaden_restrictions(self) -> None:
+        native = "search?q=session&kinds=video"
+        self.manager.video_search_option_memberships = Mock(return_value={"one": {VIDEO}, "two": set()})
+        self.manager.filter_videos = Mock(return_value=(frozenset({VIDEO}), frozenset({VIDEO})))
+        self.manager.project_videos = Mock(return_value={})
+        path = (native + "&video_option_count_plugin=panel&video_search_plugin=panel"
+                "&plugin_filters_panel=bad&result_plugin=bad&clip_filter_plugin=bad&offset=200")
+        self.assertEqual(self.api(path), {"filterCounts": {"one": 1, "two": 0}})
+        self.manager.filter_videos.assert_called_once_with("panel", "session")
+        self.manager.project_videos.side_effect = RuntimeError("projection failed")
+        self.api(path, 503)
+        options = {"video_search_plugin": ["panel"]}
+        with self.assertRaisesRegex(RuntimeError, "projection failed"):
+            server.video_plugin_query_data(self.manager, options, "session", include_projections=True)
+        for failure in (PartialVideoSearchError("text unavailable", frozenset({VIDEO})), RuntimeError("failed")):
+            self.manager.filter_videos.side_effect = failure
+            with self.assertRaises(type(failure)):
+                server.video_plugin_query_data(self.manager, options, "session")
+            partial = self.api(native + "&video_search_plugin=panel")
+            self.assertEqual(partial["total"], 1)
+            self.assertFalse(partial["totalIsExact"])
+            self.assertFalse(partial["countsAreExact"])
+        self.api(native + "&video_filter_plugin=panel", 503)
+        self.manager.standalone_search_result_descriptors = Mock(side_effect=DisabledSearchPluginError())
+        self.assertEqual(self.api(native + "&standalone_result_plugin=gone"), self.api(native))
+        self.manager.standalone_search_result_descriptors.side_effect = RuntimeError("offline")
+        self.assertTrue(self.api(native + "&standalone_result_plugin=gone")["resultsIncomplete"])
+
+    def test_clip_exclusions_and_nonmatching_native_filter_have_distinct_counts(self) -> None:
+        self.manager.filter_clips = Mock(return_value=(frozenset({CLIP}), frozenset()))
+        path = "search?kinds=clip&clip_facet_plugin=panel"
+        original = self.api(path)
+        hidden = self.api(path + "&clip_exclude_filter_plugin=panel")
+        self.assertEqual(hidden["total"], 0)
+        self.assertEqual(hidden["metaCounts"]["clipPlugins"], original["metaCounts"]["clipPlugins"])
+        filtered = self.api(path + "&clip_notes=with_note")
+        self.assertEqual(filtered["total"], 0)
+        self.assertEqual(filtered["metaCounts"]["clipPlugins"]["panel"], {"present": 0, "absent": 0})
+        self.assertEqual(original["metaCounts"]["clips"], filtered["metaCounts"]["clips"])
+        self.manager.filter_clips.side_effect = DisabledSearchPluginError("gone")
+        self.api(path + "&clip_exclude_filter_plugin=panel", 503)
+
+    def test_overlapping_projections_fill_title_without_duplicate_rows_or_stale_facets(self) -> None:
+        key = "virtual0001"
+        options = dict(result_kinds={"video"}, video_facet_memberships={"first": {key}},
+                       video_projections={"first": {key: {"video_id": key}},
+                                          "second": {key: {"video_id": key, "title": "From second"}}})
+        result = queries.omni_search_data(self.conn, "", **options)
+        item = next(r["item"] for r in result["results"] if r["item"]["video_id"] == key)
+        self.assertEqual(item["metadata_title"], "From second")
+        self.assertEqual(item["projection_plugin_ids"], ["first", "second"])
+        self.assertEqual(result["metaCounts"]["videoPlugins"]["first"]["present"], 1)
+        restricted = queries.omni_search_data(self.conn, "", video_meta_filters={"public"}, **options)
+        self.assertEqual(restricted["metaCounts"]["videoPlugins"]["first"]["present"], 0)
+        self.assertEqual(restricted["metaCounts"]["videos"], result["metaCounts"]["videos"])
+        self.assertEqual(queries.omni_search_data(self.conn, "", **options), result)
+        self.assertFalse(self.conn.execute("SELECT 1 FROM videos WHERE video_id=?", (key,)).fetchone())
+
+    def test_exclusive_track_keeps_provider_hits_on_the_canonical_card(self) -> None:
+        with self.conn:
+            self.conn.execute("DELETE FROM history_events WHERE event_id='earlier'")
+        at = "2026-07-02T12:00:00Z"
+        events = normalize_events("feed", [dict(id="exact", video_id=VIDEO, watched_at=at, label="Feed",
+                                                action="Listened", is_listen=True)])
+        track = descriptor(VIDEO, id="track", pluginId="feed", standalone=True, play_count=1,
+                           newest_at=at, oldest_at=at)
+        self.manager.history_occurrences = Mock(return_value={"events": events, "errors": []})
+        self.manager.standalone_search_result_descriptors = Mock(return_value=([track], {}))
+        self.manager.hydrate_search_results = Mock(return_value={"track": {"searchHits": [{"field": "song"}]}})
+        path = "search?kinds=video&q=session&standalone_result_plugin=feed&limit=1"
+        page = self.api(path)
+        self.assertEqual((page["total"], page["counts"]["plugins"]), (1, {"feed": 1}))
+        row = page["results"][0]
+        self.assertEqual((row["kind"], row["item"]["video_id"]), ("video", VIDEO))
+        self.assertEqual(row["trackSearchHits"], [{"field": "song"}])
+        self.assertNotIn("_trackSearchResult", row)
+        self.manager.hydrate_search_results.return_value = {}
+        self.assertNotIn("trackSearchHits", self.api(path)["results"][0])
+        self.manager.standalone_search_result_descriptors.return_value = (
+            [descriptor("", pluginId="feed", id="blind", standalone=True, play_count=1)], {},
+        )
+        self.assertEqual(self.api(path + "&sort=type")["total"], 2)
+        self.assertTrue(self.api("search?kinds=__none__&standalone_result_plugin=feed")["resultsIncomplete"])
+        duplicates = [dict(track, play_count=None, id=str(i), history_event_id=events[0]["event_id"])
+                      for i in range(2)]
+        merged = queries.omni_search_data(self.conn, "session", plugin_history_events=events,
+                                         plugin_result_descriptors=duplicates)
+        self.assertEqual(merged["counts"]["plugins"], {"feed": 1})
+
+    def test_equal_titles_and_removed_members_keep_their_own_counting_units(self) -> None:
+        with self.conn:
+            self.conn.execute("UPDATE videos SET title='Tie'")
+            self.conn.execute("""UPDATE playlist_items SET source_quality='takeout',
+                                 match_type='ambiguous_hidden_candidate' WHERE video_id='example0003'""")
+        members = self.api(f"playlists/{PLAYLIST}/videos?removed=0")
+        self.assertEqual((members["total"], members["counts"]["removed"], members["counts"]["unavailable"]), (4, 1, 1))
+        path = "search?kinds=video&sort=title&q=Tie"
+        whole = self.api(path)
+        self.assertEqual(whole["metaCounts"]["videos"]["unavailable"], 1)
+        for offset in (0, 1, 2, 100):
+            page = self.api(path + f"&limit=1&offset={offset}")
+            self.assertEqual(page["results"], [whole["results"][min(offset, 2)]])
+            self.assertEqual(page["metaCounts"], whole["metaCounts"])
+
+    def test_invalid_minimum_and_partial_clip_id_are_not_false_matches(self) -> None:
+        for search in (queries.omni_search_data, queries.video_collection_data):
+            field = "video_partial_min_percent" if search is queries.omni_search_data else "partial_min_percent"
+            self.assertEqual(search(self.conn, query="", **{field: "bad"}), search(self.conn, query=""))
+        self.assertIsNone(queries.clip_detail_data(self.conn, CLIP[:8]))
+
+    def test_channel_result_keeps_the_matching_source_if_hydration_omits_it(self) -> None:
+        self.manager.hydrate_search_results = Mock(return_value={"hit": {"title": "Match"}})
+        data = {"sourceVideoTotal": 1, "results": [dict(kind="plugin", id="hit", pluginId="panel",
+                                                        item={"video_id": VIDEO})]}
+        server.hydrate_plugin_search_cards(self.manager, data, "session", [])
+        self.assertEqual(data["results"][0]["item"], {"title": "Match", "video_id": VIDEO})
+
+    def test_missing_routes_and_bootstrap_provider_warnings_are_not_search_results(self) -> None:
+        with self.host.request("/plugins/panel") as response:
+            self.assertEqual(response.status, 404)
+            self.assertEqual(json.load(response)["error"], "Plugin browser asset is required")
+        with self.host.request("/not-a-library-resource") as response:
+            self.assertEqual(response.status, 404)
+        events = normalize_events("feed", [
+            dict(id="other", video_id="example0002", watched_at="2026-07-09T08:00:00Z",
+                 label="Feed", action="Listened", is_listen=True),
+        ])
+        self.manager.history_occurrences = Mock(return_value={"events": events, "errors": []})
+        for kind in ("channel", "playlist"):
+            data = {"groups": [], "memberships": [], "errors": [{"message": kind}]}
+            setattr(self.manager, f"project_{kind}_groups", Mock(return_value=data))
+        bootstrap = self.api("bootstrap")
+        self.assertEqual(bootstrap["counts"]["history"], 3)
+        self.assertEqual(bootstrap["pluginGroupErrors"], [{"message": "playlist"}])
+        self.assertEqual(bootstrap["pluginChannelGroupErrors"], [{"message": "channel"}])
+
+    def test_supplemental_broadcast_uses_same_counts_as_sql_candidates(self) -> None:
+        # The public projection currently omits broadcast fields. Exercise the
+        # supplemental filter directly with a categorized livestream candidate.
+        def select(status: str) -> tuple[list, dict]:
+            request = queries._normalize_search(
+                SearchRequest(video=VideoFilters(broadcast_status={status})), (),
+            )
+            item = dict(video_id="virtual0001", video_type="livestream", broadcast_status="live",
+                        availability="public", is_playable=1)
+            candidate = queries._omni_result("video", 0, item, matched_description=False)
+            return queries._filter_omni_candidates(self.conn, request, SearchEvidence(), [candidate], {}, ())
+
+        visible, counts = select("live")
+        hidden, other_counts = select("ended")
+        self.assertEqual(len(visible), 1)
+        self.assertEqual(hidden, [])
+        self.assertEqual(counts["broadcastStatusCounts"]["live"], 1)
+        self.assertEqual(other_counts, counts)
+
+    def test_http_and_keyword_callers_agree_on_full_serialized_pages(self) -> None:
+        for query, fields in (("", None), ("Amber", {"titles", "tags"}), ("session", set())):
+            for offset in (0, 1, 200):
+                with self.subTest(query=query, offset=offset):
+                    params = {"q": query, "limit": 1, "offset": offset, "sort": "title"}
+                    if fields is not None:
+                        params["search_fields"] = ",".join(sorted(fields)) or "__none__"
+                    base = dict(query=query, search_fields=fields, sort="title", limit=1, offset=offset)
+                    wire = self.api("search?" + urlencode({
+                        **params, "video_completion_min_percent": "98", "video_reaction": "none,liked",
+                        "kinds": "video,clip", "clip_notes": "without_note",
+                    }))
+                    direct = queries.omni_search_data(
+                        self.conn, result_kinds={"clip", "video"}, video_partial_min_percent=98,
+                        video_reaction_filters={"none", "liked"}, clip_note_filters={"without_note"}, **base,
+                    )
+                    self.assertEqual(wire, json.loads(json.dumps({**direct, "pluginFilterCounts": {}})))
+                    wire = self.api(f"playlists/{PLAYLIST}/videos?" + urlencode({
+                        **params, "completion_min_percent": "98", "reaction": "none,liked", "unavailable": 0,
+                    }))
+                    direct = queries.video_collection_data(
+                        self.conn, playlist_id=PLAYLIST, partial_min_percent=98, reaction_filters={"none", "liked"},
+                        include_unavailable=False, include_members_only=True, **base,
+                    )
+                    self.assertEqual(wire, json.loads(json.dumps(direct)))

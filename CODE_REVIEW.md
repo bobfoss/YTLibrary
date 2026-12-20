@@ -15,7 +15,7 @@ natural extension, not a fundamental rewrite.
 This is a risk-based review, not a claim that every line, OS path or plugin
 was exercised. References use the snapshot's file and line numbers, relative
 to `yt_library/` unless qualified. Run [the offline checks](tests/README.md)
-before acting on a finding. R1–R8 now run as regression
+before acting on a finding. R1–R9 now run as regression
 tests against temporary databases.
 
 ## Decisions in priority order
@@ -30,7 +30,7 @@ tests against temporary databases.
 | R6 | **Resolved:** bind paths and verify the CLI queue target | Regression tested | M / high | None |
 | R7 | **Resolved:** bind hosted plugin configuration to the library | Regression and compatibility tested | M / high | R6 |
 | R8 | **Resolved:** separate source observations from acquisition and persistence | Regression and differential tested | L / high | Characterize source transitions |
-| R9 | Architecture: query contracts and paging, medium | Confirmed complexity, no new count bug established | M / high | Differential fixtures |
+| R9 | **Resolved:** type search requests and separate the result stages | Regression and differential tested | M / high | Differential fixtures |
 | R10 | Browser isolation and testability, medium | Confirmed | M / high | Full-asset tests before extraction |
 | R11 | Operational reliability: maintenance and startup ownership, medium | Confirmed asymmetry, policy pending | M / medium | Explicit maintenance scope |
 | R12 | Optional: playlist date matching cost, low | Measured synthetically | S / conditional | Equivalence test |
@@ -191,19 +191,33 @@ exclusion was added.
 filters. `queries.py:754,2540,3106,4288` combines SQL eligibility, provider
 supplements, grouping, selected facets, order, page and hydration. SQL
 filtering and post-query grouping solve different problems; deleting either
-path as duplication would be unsafe. `omni_search_data` alone accepts 49
-parameters. Introduce small input groups (scope, fields, filters, paging)
-at the parser; compare old/new serialized requests and outputs. Separate
-candidate selection from page hydration without changing where order or
-grouping is decided. Keep all caches and scratch tables bound to a request
-or its library.
+path as duplication would be unsafe. `omni_search_data` originally required
+the handler to assemble a 49-parameter call.
 
-Require differential tests for native-only versus an empty, failing or
-overlapping generic provider; channel and playlist scope; repeated positions;
-removed versus unavailable; an exclusive provider track; equal sort keys;
-changing options; incomplete counts; first/last/out-of-range pages. Verify
-stable unselected facet populations separately from selected row totals.
-Record query counts and plans for a large synthetic page before optimizing.
+**Resolved.** [Typed inputs](yt_library/search_request.py) separate scope,
+fields, filters and paging from provider evidence. HTTP and keyword callers
+use the same selection, grouping and hydration paths. Collections keep their
+occurrence model. Shared SQL predicates preserve the collection-only removal
+overlay and the difference between unknown and empty selections. No schema,
+wire, browser or provider contract change.
+
+[Regression matrix](tests/test_search_pipeline.py): compare HTTP and Python
+pages, stable facet populations, tied keys, channel scope, repeated playlist
+positions, partial/failed providers, exclusion, projected videos, overlapping
+matches and exclusive tracks. Separate comparisons against `b8436d5` matched
+532 serialized query inputs (adapting old keywords to the new model) and
+all 561 HTTP statuses and serialized JSON responses, including count-only
+and failure paths.
+
+**Large-page baseline:** add 10,000 public videos to Amber, each in one
+playlist, 100 tied titles, alternate likes, a watch every third video.
+Search titles for `Equal`, filter liked, sort title, offset 480, limit 40.
+Both implementations returned 5,000 eligible results. Before and after,
+SQLite traced 36 statements (14 reads) for omni and 19 (11 reads) for the
+playlist. The final page plans retained the omni candidate scan and temporary
+sort (2 steps) and the playlist-key and video-history index lookups with
+ranking and sorting (24 steps). These are comparison points, not timing or
+planner guarantees.
 
 ### R10. Isolate browser state by responsibility, not by plugin
 
@@ -337,40 +351,41 @@ cross-library search, UI and any access control model.
 
 ## Coverage and readiness
 
-Python 3.12, coverage.py 7.18, 38 production Python files initially and 46
-after R8. Test discovery includes a Node wrapper, not 184 more Python
+Python 3.12, coverage.py 7.18, 38 production Python files initially and 47
+after R9. Test discovery includes a Node wrapper, not 184 more Python
 tests. No new coverage exclusions.
 
-| Measure | Starting point | Initial review | After R8 | Next gate |
+| Measure | Starting point | Initial review | After R9 | Next gate |
 |---|---:|---:|---:|---|
-| Unittest cases | 733 | 780 | 863 | Full suite; no new skips |
-| Statements | 12,169/16,077 (75.69%) | 12,518/16,077 (77.86%) | 13,024/16,335 (79.73%) | ≥95% on each affected unit and ultimately overall |
-| Branches | 4,234/6,290 (67.31%) | 4,374/6,290 (69.54%) | 4,503/6,300 (71.48%) | ≥95% separately; critical transitions exercised |
+| Unittest cases | 733 | 780 | 877 | Full suite; no new skips |
+| Statements | 12,169/16,077 (75.69%) | 12,518/16,077 (77.86%) | 13,280/16,428 (80.84%) | ≥95% on each affected unit and ultimately overall |
+| Branches | 4,234/6,290 (67.31%) | 4,374/6,290 (69.54%) | 4,567/6,288 (72.63%) | ≥95% separately; critical transitions exercised |
 | Browser behavior | Node wrapper | 184/184 Node tests | 184/184 | Full-assets and browser QA before UI moves |
 
 The aggregate goal is **not** achieved. With a fixed denominator, another
-2,495 statements and 1,482 branches would be needed for 95%. No single
+2,327 statements and 1,407 branches would be needed for 95%. No single
 percentage authorizes a move. SQL executed inside a covered line still needs
 a semantic matrix: R1 was reproducible even with full line and branch coverage
 of `reconcile_missing_library_playlists`.
 
 [Run the gate](tests/README.md#coverage-contract) on both sides of a move.
-It protects 53 fully covered files or symbols and rejects missing modules.
+It protects 91 fully covered files or symbols and rejects missing modules.
 The CLI and shim, config, paths, history identity, annotations, request pacing, account
 identity, worker-run recorder, queue planning, scheduler and selected server
 and canonical write paths are protected. This includes playlist pruning,
 service entry, CLI target checks, annotation writes, the annotation PUT handler,
 queue starts, hosted storage, plugin activation, package preview/configuration,
-the four observation modules and their main write adapters.
+the four observation modules, their main write adapters, the request parser,
+the library GET router and the search pipeline.
 
 | Current area | Statement / branch | Add before moving |
 |---|---:|---|
 | `WorkerQueueDispatcher` | 100.00 / 100.00 | Keep R5 interleaving, cancellation and shutdown tests with the owner |
 | `cli.py` | 100.00 / 100.00 | Verify maintenance boundaries (R11) before moving |
 | `core.py` | 73.38 / 62.83 | 756 missed branches after extracting fully covered source policy; prioritize import failure and queue transitions |
-| `server.py` | 76.97 / 74.31 | Controller binding, rejected actions, body validation, status/event reconnect and shutdown |
-| `queries.py` | 92.78 / 85.57 | Cross-provider differential matrix (R9); omni alone is 98.58 / 95.45 |
-| `plugins.py` | 83.20 / 68.85 | Lifecycle, version negotiation, bounded calls, invalid contributions, teardown |
+| `server.py` | 83.69 / 82.87 | Controller binding, rejected actions, body validation, status/event reconnect and shutdown |
+| `queries.py` | 94.29 / 89.40 | Preserve R9 matrix; check list, detail and History units individually before moving |
+| `plugins.py` | 83.33 / 69.16 | Lifecycle, version negotiation, bounded calls, invalid contributions, teardown |
 | `plugin_transport.py` / `plugin_installation.py` | 63.04 / 43.48 and 65.24 / 48.41 | Fake HTTP/session expiry, staged install failure and rollback |
 | `scripts/service_runtime.py` | 65.56 / 47.83 | Simulate restarts, hold preservation and interrupted run state; controller QA separately |
 
@@ -428,8 +443,8 @@ Move code and change behavior in separate commits.
 4. **Dispatch and source ownership.** R8 source boundaries are complete.
    Keep the dispatcher, runtime and source coverage gates in place. Measure
    R12 separately. Compare database effects, API payloads and queue events.
-5. **Queries, browser, plugins.** Use R9/R10 invariants to separate request
-   preparation, search, caches and rendering. Retain R7 isolation checks.
+5. **Queries, browser, plugins.** R9 request and query stages are complete.
+   Separate caches and rendering under R10. Retain R7 isolation checks.
    Finish with two independent end-to-end library environments; only then
    make multi-profile product decisions.
 

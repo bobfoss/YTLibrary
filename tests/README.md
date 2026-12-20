@@ -73,6 +73,14 @@ after an identity write. Check rollback, queue retention and successful retry,
 not just the logged error. Gate `yt_library/workers.py::PlaceholderRecoveryWorker._run`
 explicitly when changing this path.
 
+[Search pipeline (R9)](test_search_pipeline.py) compares full HTTP and
+keyword-call responses, including omitted versus empty selections. Exercise
+grouped matches, changing filters, stable facets, tied sort keys, repeated
+positions, exclusive tracks, missing and failing providers and out-of-range
+pages. A matching page alone does not verify the full eligible population.
+Use [the large-page baseline](../CODE_REVIEW.md#r9-give-search-one-typed-request-and-an-explicit-result-pipeline)
+when evaluating SQL changes.
+
 ## Coverage contract
 
 Install [development requirements](../requirements-dev.txt) in this checkout.
@@ -84,13 +92,13 @@ change; supply **each** affected file, class or function, before and after a
 move. Paths are repository-relative with forward slashes.
 
 ```powershell
-.\.venv\Scripts\python.exe -m tests.check_coverage "yt_library/queries.py::omni_search_data" "yt_library/queries.py::video_collection_data"
+.\.venv\Scripts\python.exe -m tests.check_coverage "yt_library/search_request.py" "yt_library/queries.py::search_omni" "yt_library/queries.py::search_collection"
 ```
 
 - **Goal:** at least 95% of executable statements **and** branches across
   production Python, aiming for 100% of reachable behavior. No broad
   architectural rewrite before the safety net is ready.
-- **Current floor:** 79.6% statements and 71.4% branches independently.
+- **Current floor:** 80.7% statements and 72.5% branches independently.
   Raise these as durable gains land. Do not lower them or drop untested files
   for a green result. [The checker](check_coverage.py) inventories root Python,
   the application and Python scripts recursively, including unimported files.

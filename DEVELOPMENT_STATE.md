@@ -53,7 +53,9 @@ layout is not the current implementation map.
   `/videos`, `/clips`, `/playlists` and `/channels` are scoped routes, not saved
   searches. Broad and scoped views share the recursive facet tree. Playable
   details hide sidebar filters but retain navigation and prior list state.
-- Omni-search and nonblank channel searches group related matches before
+- `search_request.py` owns search inputs; `queries.search_omni` and
+  `queries.search_collection` share video predicates and hydrate visible pages.
+  Omni-search and nonblank channel searches group related matches before
   sorting and paging. Blank channel browsing and playlist detail keep their
   scoped video population. Missing optional matches can leave visible native
   results with a warning; an unevaluable explicit restriction must not silently
