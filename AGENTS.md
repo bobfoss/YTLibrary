@@ -46,6 +46,10 @@ affected view. Investigate broadly; change only what the request warrants.
 
 ## Shared design rules
 
+- **Own state at the right lifetime.** Pass the dependencies a component
+  actually uses. Keep mutable library, account, job and request state out of
+  process globals. Bind each operation to its original library; document
+  deliberate process-wide resources such as a shared traffic limit.
 - **One owner per fact.** Use current canonical data for current state, not
   scan counters or cached copies. Distinguish unknown from confirmed absence;
   allow authoritative observations to clear obsolete values. Keep source
@@ -71,6 +75,14 @@ affected view. Investigate broadly; change only what the request warrants.
 
 ## Working Agreement
 
+- For structural work read [CODE_REVIEW.md](CODE_REVIEW.md) and the
+  [refactoring checks](tests/README.md) first. Use a separate branch, worktree,
+  environment and synthetic data. Do not operate on the live installation
+  from the refactor checkout. Verify isolated service targeting before any
+  runtime QA; if it cannot be established, stop and report that gap.
+- Trace and test workflows before moving code. Separate architectural changes
+  from significant behavior changes unless inseparable; explain any exception.
+  Record tentative findings in the review, accepted work in TODO.
 - For implementation requests, carry the work through verification, live QA
   where applicable, and commit. Follow explicit limits on scope or actions.
 - Preserve unrelated tracked and untracked work, isolate intended hunks when
@@ -288,7 +300,7 @@ Prefer Python implementations and put changes in the module that owns the behavi
 The formal test suite uses Python's standard `unittest` runner. For each change, at minimum run:
 
 ```powershell
-$files = @("yt_library_manager.py") + (Get-ChildItem yt_library -Filter *.py | ForEach-Object { $_.FullName }) + (Get-ChildItem tests -Filter *.py | ForEach-Object { $_.FullName })
+$files = @("yt_library_manager.py") + (Get-ChildItem yt_library, scripts, tests -Recurse -File -Filter *.py | ForEach-Object { $_.FullName })
 .\.venv\Scripts\python.exe -m py_compile @files
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 .\.venv\Scripts\python.exe -m ruff check .
@@ -296,6 +308,13 @@ git diff --check
 ```
 
 Current tests cover pure helpers, Takeout watch-history parsing, fresh temporary SQLite schema bootstrap, server and worker behavior, static template DOM contracts, browser JavaScript syntax and behavior, browser bootstrap/list/detail read models, and omni/history search read models. Keep tests local-only: do not require real cookies, network access, personal Takeout zips, or the live `yt_library.sqlite3`.
+
+For refactoring run the [coverage gate](tests/README.md#coverage-contract)
+before and after each move. Aim for full coverage; require at least 95% each
+of statements and branches in the affected units and behavioral evidence for
+every critical transition. Keep the repository floors rising toward the same
+goal. Do not omit difficult modules, suppress branches or count Python results
+as browser coverage. Review any exceptions before proceeding.
 
 For schema, import, or worker changes, also verify a fresh temporary database initializes from `schema.sql` and every supported prior schema upgrades in place without data loss. Treat failures against supported older schemas as migration bugs; do not require a rebuild or re-import as a workaround. Smoke test `/api/admin/status` and `/api/history/search?limit=1`.
 

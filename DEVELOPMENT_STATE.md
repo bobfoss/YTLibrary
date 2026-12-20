@@ -6,6 +6,11 @@ handoff to find the relevant paths, then verify them in the current checkout.
 [README](README.md) covers setup and operation; [TODO](TODO.md) owns the backlog.
 Do not infer live configuration, enabled plugins or queue state from this file.
 
+For architectural work, start with the [review and proposed sequence](CODE_REVIEW.md)
+and [isolated checks](tests/README.md). The two synthetic libraries exercise
+existing boundaries; they are not a multi-profile feature. A proposed module
+layout is not the current implementation map.
+
 ## Current model
 
 - Application, schema and plugin API versions are independent. Check

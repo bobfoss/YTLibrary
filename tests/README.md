@@ -1,0 +1,80 @@
+# Refactoring checks
+
+Use the separate checkout and its own virtual environment. Do not copy the
+running installation's configuration, databases, plugin environments, queue,
+exports, cookies, grants or media. Work from the refactor repository root.
+
+## Offline libraries
+
+The suite makes fresh SQLite databases under temporary directories. For
+repeatable, disposable inspection outside a test, create a **new** directory:
+
+```powershell
+.\.venv\Scripts\python.exe -m tests.library_fixture .codex/qa
+```
+
+This refuses an existing target. Pick another name for a fresh pair. Each
+child has a real config and migrated schema. No listener starts. Defaults are
+loopback on 18765 (Amber) and 18766 (Cobalt), schedules and automatic retries
+off, no enabled plugins and no credentials. The ports are suggestions, not
+reservations. These configs do not sandbox outbound network calls. Never run
+real fetches from a test. The service controller does **not** automatically
+select either child. Do not start a service with defaults from this checkout.
+
+Both libraries have the same IDs. `example0001` is public, liked and watched
+twice in Amber, unlisted, disliked and watched once in Cobalt. A recovery
+record does not replace either observation. `PLexample` has five positions
+and four distinct results, including a repeated video, a members-only item,
+one unavailable video and one unresolved slot. Notes, tags, channel, clip,
+history precision and progress let tests detect accidental crossover.
+
+For no-listener HTTP QA see [the route tests](test_library_routes.py).
+They exercise HTTP parsing and serialization, the handler, plugin host with
+no installed providers, SQL and response bodies. They do not test real
+browser rendering, service lifecycle or simultaneous live dispatchers.
+[Review probes](review_probes.py) are **diagnostics**, not passing assertions
+about incorrect behavior. Run `.\.venv\Scripts\python.exe -m tests.review_probes`
+to reproduce R1–R3 in temporary databases. Convert each probe into a normal
+regression with the agreed expected result when addressing it.
+
+## Coverage contract
+
+Install [development requirements](../requirements-dev.txt) in this checkout.
+Run [the normal checks](../AGENTS.md#testing-guidelines) and the following
+command. It runs the full unittest discovery under branch measurement in a
+fresh temporary directory and leaves the latest ignored `coverage.json` at the
+root. A nonzero result means stop. The example names the scopes of a search
+change; supply **each** affected file, class or function, before and after a
+move. Paths are repository-relative with forward slashes.
+
+```powershell
+.\.venv\Scripts\python.exe -m tests.check_coverage "yt_library/queries.py::omni_search_data" "yt_library/queries.py::video_collection_data"
+```
+
+- **Goal:** at least 95% of executable statements **and** branches across
+  production Python, aiming for 100% of reachable behavior. No broad
+  architectural rewrite before the safety net is ready.
+- **Current floor:** 77.8% statements and 69.4% branches independently.
+  Raise these as durable gains land. Do not lower them or drop untested files
+  for a green result. [The checker](check_coverage.py) inventories root Python,
+  the application and Python scripts recursively, including unimported files.
+  It rejects missing scopes and protects fully covered units at 100%.
+- **Before extracting any unit:** reach 95% on each measure for that unit;
+  exercise **every reachable critical transition** (write, rollback, ownership,
+  credential invalidation, hold, retry, cancellation and restart as relevant).
+  Record any infeasible path and get review for exceptions. Move scope names
+  with their implementation. Verify old callers before retiring shims.
+- Prefer real behavior assertions through each entry point, not snapshots of
+  function text. Use real temporary SQLite, fake time and fake transports.
+  Compare returned values, database effects and intentionally absent effects.
+  Run the same scenarios against each side of a move. A high execution
+  percentage cannot detect a missing assertion, untested SQL predicate or
+  undocumented policy.
+- Verify Node actually runs; its unittest wrapper can skip if Node is absent.
+  Python percentages exclude JS, PowerShell, SQL internals and sibling plugins.
+  Calls inside uninstrumented subprocesses do not earn coverage. Report
+  these areas separately. Exercise full
+  browser assets, rapid input, failures, reload and sibling views before UI
+  changes. A fragment-based Node test is not a browser coverage metric.
+
+See the [review register](../CODE_REVIEW.md) for blockers and priorities.
