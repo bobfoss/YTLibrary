@@ -179,6 +179,9 @@ can see, not just the final run status. Include mixed batches and retries.
 Use [Takeout request tests](test_takeout_requests.py) for corrupt archives,
 damaged members, failed reconciliation and retry. A failed import must roll
 back the library changes while retaining its terminal Admin run and log.
+The [activity storage tests](test_activity_storage.py) also import the
+reconciler in a fresh interpreter. Check that it does not initialize runtime
+layers and that compatibility, worker and HTTP callers use the same functions.
 
 Run [Takeout playlist tests](test_takeout_playlists.py) through both CLI
 commands. Compare unscanned seeds, dates after a scan, stale or unmatched

@@ -10,7 +10,6 @@ from typing import Any
 from ..core import (
     channel_metadata_status,
     connect,
-    DEFAULT_DISPLAY_TIMEZONE,
     enqueue_placeholder_recovery_item,
     fetch_channel_metadata,
     fetch_new_channel_metadata_if_needed,
@@ -37,6 +36,7 @@ from ..core import (
 from ..network import ProxyUnavailableError
 from ..plugins import PluginManager
 from ..request_pacing import QueueRateLimitStop, stop_on_http_429
+from ..time_utils import DEFAULT_DISPLAY_TIMEZONE
 from ..worker_runs import WorkerRunRecorder
 
 from .diagnostics import AuthenticationDiagnostics, log_history_date_conflicts

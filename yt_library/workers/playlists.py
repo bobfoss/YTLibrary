@@ -16,7 +16,6 @@ from ..core import (
     cache_channel_thumbnail,
     cache_thumbnail,
     connect,
-    DEFAULT_DISPLAY_TIMEZONE,
     enqueue_placeholder_recovery_targets,
     enqueue_playlist_metadata_targets,
     enqueue_playlist_scan_item,
@@ -61,6 +60,7 @@ from ..network import ProxyUnavailableError
 from ..playlist_dates import collect_playlist_dates
 from ..request_pacing import QueueRateLimitStop, stop_on_http_429
 from ..thumbnails import ThumbnailKind
+from ..time_utils import DEFAULT_DISPLAY_TIMEZONE
 from ..worker_runs import WorkerRunRecorder
 
 from .lifecycle import _ThreadWorkerLifecycle, record_proxy_hold

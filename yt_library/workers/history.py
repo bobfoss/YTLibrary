@@ -10,7 +10,6 @@ from typing import Any
 
 from ..core import (
     connect,
-    DEFAULT_DISPLAY_TIMEZONE,
     enqueue_new_history_metadata_targets,
     FeedStopped,
     fetch_youtube_history_web,
@@ -20,7 +19,6 @@ from ..core import (
     HistoryOccurrenceKey,
     HistoryOccurrenceSnapshot,
     log_live_history_event,
-    rebuild_history_reconciliation,
     RECENT_HISTORY_BATCH_SIZE,
     RECENT_HISTORY_OVERLAP_DAYS,
     record_cookie_auth_status,
@@ -36,8 +34,10 @@ from ..core import (
     youtube_takeout_match_count,
     YouTubeAuthenticationError,
 )
+from ..history_reconciliation import rebuild_history_reconciliation
 from ..network import ProxyUnavailableError
 from ..request_pacing import QueueRateLimitStop, stop_on_http_429
+from ..time_utils import DEFAULT_DISPLAY_TIMEZONE
 from ..worker_runs import WorkerRunRecorder
 
 from .diagnostics import AuthenticationDiagnostics, log_history_date_conflicts

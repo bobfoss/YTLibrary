@@ -4,6 +4,8 @@ from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -18,6 +20,27 @@ VIDEO = "abcdefghijk"
 CHANNEL = "UC" + "a" * 22
 WATCH = MyActivityWatchEvent("watch", VIDEO, STAMP, "Track", "https://youtu.be/" + VIDEO)
 SUB = MyActivitySubscriptionEvent("subscription", CHANNEL, STAMP, "Artist", "https://youtube.com/channel/" + CHANNEL)
+
+
+class ReconciliationBoundaryTests(unittest.TestCase):
+    def test_matcher_loads_without_the_runtime_and_has_one_owner(self) -> None:
+        code = """
+import sys
+from yt_library import history_reconciliation as matcher, time_utils
+for layer in ("core", "cli", "workers", "plugins", "server", "sources", "cookie_files", "config"):
+    assert "yt_library." + layer not in sys.modules, layer
+
+from yt_library import core, server
+from yt_library.workers import history
+for name in ("history_instant_key", "merge_my_activity_takeout_duplicates",
+             "rebuild_history_reconciliation", "refresh_exact_history_dates"):
+    assert getattr(core, name) is getattr(matcher, name), name
+assert server.rebuild_history_reconciliation is history.rebuild_history_reconciliation is matcher.rebuild_history_reconciliation
+assert server.refresh_exact_history_dates is matcher.refresh_exact_history_dates
+assert server.valid_timezone_name is core.valid_timezone_name is time_utils.valid_timezone_name
+assert core.local_date_for_utc_instant is matcher.local_date_for_utc_instant is time_utils.local_date_for_utc_instant
+"""
+        subprocess.run([sys.executable, "-B", "-c", code], check=True, timeout=15)
 
 
 class ActivityStorageTests(unittest.TestCase):

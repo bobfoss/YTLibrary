@@ -382,6 +382,10 @@ plugin in its own integration pass. Do not import sibling code into core tests.
   source](yt_library/sources/my_activity.py) parses and orders events without the CLI
   or storage. The CLI initializes the schema once; it and the queued account
   worker share normalization and [write-path tests](tests/test_activity_collection.py).
+  [Reconciliation](yt_library/history_reconciliation.py) matches and merges
+  evidence on the supplied connection without loading the application, account
+  or plugin host. [Calendar helpers](yt_library/time_utils.py) own the local
+  day and timezone validation used by imports, configuration and Admin.
   `playlist_dates.py` still imports core locally for web transport and logging.
   Move dependencies to actual owners, not a generic utilities package.
 - **Existing seams to keep:** `database.py:35,236` handles connection and

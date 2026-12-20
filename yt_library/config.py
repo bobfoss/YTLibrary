@@ -12,9 +12,10 @@ from copy import deepcopy
 from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, TypeVar
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import ZoneInfo
 
 from .network import validated_socks5_proxy_url
+from .time_utils import DEFAULT_DISPLAY_TIMEZONE, valid_timezone_name
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -177,15 +178,11 @@ def configured_display_timezone(config: dict[str, Any]) -> str:
     value = str(config.get("display_timezone") or "").strip()
     if not value:
         return ""
-    try:
-        ZoneInfo(value)
-    except (ZoneInfoNotFoundError, ValueError):
-        return "UTC"
-    return value
+    return value if valid_timezone_name(value) else DEFAULT_DISPLAY_TIMEZONE
 
 
 def effective_display_timezone(config: dict[str, Any]) -> str:
-    return configured_display_timezone(config) or "UTC"
+    return configured_display_timezone(config) or DEFAULT_DISPLAY_TIMEZONE
 
 
 def configured_week_start(config: dict[str, Any]) -> str:

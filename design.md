@@ -65,10 +65,11 @@ The compatibility CLI shim is `yt_library_manager.py`. Use these owners in
 | Acquisition, SQLite write adapters and queue planning | `core.py`, `youtube_data_api.py` |
 | My Activity response checks, events and pagination for CLI, worker and plugin sessions | `sources/my_activity.py` |
 | Takeout archive selection, playlist, subscription and watch-history readers | `sources/takeout.py` |
-| External media links, channel references and UTC helpers | `links.py`, `time_utils.py` |
+| External media links and channel references | `links.py` |
+| UTC instants, timezone validation and local calendar dates | `time_utils.py` |
 | Source priority, observation authority and canonical classification | `library/videos.py`, `library/channels.py`, `library/playlists.py`, `library/recovery.py`, `broadcasts.py` |
 | Membership identity and date enrichment | `playlist_membership.py`, `playlist_dates.py` |
-| History identities, merged occurrences and playback summaries | `history.py`, `history_projection.py` |
+| History identities, stored occurrence reconciliation and playback summaries | `history.py`, `history_reconciliation.py`, `history_projection.py` |
 | HTTP routing, search requests, read models, annotations and match evidence | `server.py`, `search_request.py`, `queries.py`, `annotations.py`, `search_hits.py` |
 | Dispatch, run persistence, network policy and pacing | `workers/`, `worker_runs.py`, `network.py`, `request_pacing.py` |
 | Optional integrations and package management | `plugins.py`, `plugin_storage.py`, `plugin_transport.py`, `plugin_history.py`, `plugin_packages.py`, `plugin_installation.py` |
