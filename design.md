@@ -2111,8 +2111,13 @@ savepoint to avoid key collisions. An ambiguous duplicate change preserves the
 prior membership and reports a scan error. Complete scans remove departed ordinary
 members; incomplete scans retain unexposed rows without marking them unavailable.
 Existing Takeout/unavailable retention remains separate from confirmed departures.
-Takeout imports share reconciliation; a Takeout import into an already scanned
-playlist enriches dates without replacing current membership.
+Both Takeout formats seed unscanned membership through reconciliation.
+Any scan record makes the export date evidence only for current membership:
+preserve order, repeated occurrences, retained rows and existing dates. Keep
+the historical video identities independent. Skip tombstones. Only the
+explicit extracted-folder command creates filename-derived playlist IDs.
+Commit headers with members; ZIP imports participate in the caller's
+transaction with History and subscriptions.
 
 `playlist_items.first_seen_at` records only newly observed memberships after a
 complete baseline. Existing undated members and initial baseline members remain

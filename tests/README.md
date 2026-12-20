@@ -85,6 +85,10 @@ Inject a failure during discovery scheduling, a metadata acknowledgement,
 member follow-up and date collection. Check which changes a second connection
 can see, not just the final run status. Include mixed batches and retries.
 
+Run [Takeout playlist tests](test_takeout_playlists.py) through both CLI
+commands. Compare unscanned seeds, dates after a scan, stale or unmatched
+rows, ambiguous occurrences, tombstones, rollback and connection lifetime.
+
 [Hosted storage (R7)](test_plugin_storage.py) activates a fake plugin with its
 own SQLite database. Use identical keys with different values across libraries,
 then change the working directory and reload. Check explicit paths, failed and
@@ -165,7 +169,7 @@ move. Paths are repository-relative with forward slashes.
 - **Goal:** at least 95% of executable statements **and** branches across
   production Python, aiming for 100% of reachable behavior. No broad
   architectural rewrite before the safety net is ready.
-- **Current floor:** 84.6% statements and 77.0% branches independently.
+- **Current floor:** 85.2% statements and 77.5% branches independently.
   Raise these as durable gains land. Do not lower them or drop untested files
   for a green result. [The checker](check_coverage.py) inventories root Python,
   the application and Python scripts recursively, including unimported files.

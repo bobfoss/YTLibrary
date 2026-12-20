@@ -331,8 +331,15 @@ git diff --check
 ```
 
 `import-history` reads all Takeout zips in the selected path, skips duplicate
-watch events, imports current playlists and subscriptions, then reconciles exact
-Takeout times with live-history ordinals.
+watch events, imports playlists and subscriptions, then reconciles exact
+Takeout times with live-history ordinals. It uses the latest archive with
+a playlist index and skips unrecognized playlist filenames.
+
+`import-takeout --takeout PATH` reads an extracted folder containing
+`playlists/playlists.csv`. It can seed unmatched files with filename-derived
+IDs. Both commands seed membership for playlists without a scan. After a
+scan, the export can supply missing dates for unambiguous matches but cannot
+replace the member list. A deleted playlist remains deleted.
 
 ### Personal activity and library dates
 
