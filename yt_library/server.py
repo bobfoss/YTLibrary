@@ -922,18 +922,19 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
         super().__init__(*args, directory=directory, **kwargs)
 
     def parse_request(self) -> bool:
-        """Check an optional document binding before dispatch, including file HEAD requests."""
+        """Require a single original library header for writes. Reads can be public."""
         if not super().parse_request():
             return False
         targets = self.headers.get_all(LIBRARY_ID_HEADER, [])
         path, _, query = self.path.partition("?")
+        write = self.command not in {"GET", "HEAD", "OPTIONS"}
         # EventSource and resource elements cannot set request headers.
-        if not path.startswith("/api/") or path in {"/api/admin/queue/events", "/api/admin/logs/events"}:
+        if not write and (not path.startswith("/api/") or path in {"/api/admin/queue/events", "/api/admin/logs/events"}):
             targets.extend(urllib.parse.parse_qs(query, keep_blank_values=True).get("_ytl", []))
-        if any(target != self.library_id for target in targets):
+        if (write and len(targets) != 1) or any(target != self.library_id for target in targets):
             self.close_connection = True
             self.send_json(
-                {"error": "The library changed. Reload the page before continuing."},
+                {"error": "Missing or incorrect X-YT-Library-Id. Reload the page before continuing."},
                 status=409, headers=(("X-YT-Library-Changed", "1"), ("Connection", "close")),
             )
             return False
@@ -2806,7 +2807,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
 
     def _start_bound_queue(self) -> None:
         service = self.service_status()
-        if self.headers.get(LIBRARY_ID_HEADER) != self.library_id or service["status"] != "running":
+        if service["status"] != "running":
             self.send_json({"error": "Queue target changed or is restarting"}, status=409)
             return
         self.send_json({"ok": True, "service": service, "dispatcher": self._start_worker_queue()})

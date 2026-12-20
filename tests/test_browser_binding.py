@@ -33,6 +33,30 @@ class DocumentBindingTests(unittest.TestCase):
                     self.assertLess(page.index("YT_LIBRARY_CONFIG="), page.index('src="/library-client.js"'))
                     self.assertLess(page.index('src="/library-client.js"'), page.index('src="/timezone.js"'))
 
+    def test_write_methods_require_one_header_before_all_dispatch_including_maintenance(self) -> None:
+        for method, route in (
+            ("POST", "/api/admin/queue/start"), ("POST", "/api/admin/queue/stop"),
+            ("POST", "/api/admin/service/restart"), ("POST", "/api/admin/plugin-packages"),
+            ("POST", "/api/admin/cookies/youtube"), ("POST", "/api/plugins/demo/save"),
+            ("PUT", f"/api/annotations/video/{VIDEO}"), ("DELETE", "/api/settings/timezone"),
+        ):
+            with self.subTest(route=route), patch.object(server.LibraryHandler, "do_" + method, autospec=True) as call:
+                call.side_effect = lambda handler: handler.send_json({"ok": True})
+                for suffix, headers in (
+                    ("", {}), ("?_ytl=" + self.current, {}), ("", {LIBRARY_ID_HEADER: ""}),
+                    ("", {LIBRARY_ID_HEADER: self.current, LIBRARY_ID_HEADER.lower(): self.current}),
+                    ("", {LIBRARY_ID_HEADER: self.current, LIBRARY_ID_HEADER.lower(): self.source}),
+                ):
+                    with self.cobalt.raw_request(route + suffix, method=method, body=b"{}", **headers) as response:
+                        self.assertEqual(response.status, 409)
+                        self.assertEqual(response.getheader("X-YT-Library-Changed"), "1")
+                        self.assertEqual(response.getheader("Cache-Control"), "no-store")
+                        self.assertTrue(response.will_close)
+                call.assert_not_called()
+                with self.cobalt.raw_request(route, method=method, **{LIBRARY_ID_HEADER.lower(): self.current}) as ok:
+                    self.assertEqual(ok.status, 200)
+                call.assert_called_once()
+
     def test_replacement_rejects_before_dispatch_including_maintenance_exceptions(self) -> None:
         for method, route in (
             ("GET", "/api/bootstrap"), ("GET", "/api/plugins/demo/load"),

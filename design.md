@@ -239,12 +239,17 @@ Keep external artwork, browser links and plugin API parameters unchanged.
 Tab Search retention is scoped to that ID; the local color theme is not
 library data. Never adopt another library's binding in a running document.
 
-The HTTP parser rejects mismatches before dispatch (409 and
-`X-YT-Library-Changed: 1`); reload deliberately to open the new library.
-Do not automatically replay failed edits or discard unsaved notes.
-Unbound public links and existing API clients continue to work. This
-protects updated documents on a matching server version; it is not access
-control or protection against an older listener that ignores the binding.
+Before dispatch the HTTP parser requires exactly one matching
+`X-YT-Library-Id` header on every POST, PUT and DELETE, including plugins,
+maintenance, queue stop and restart. A query parameter cannot bind a write.
+Reads and public links can omit the binding. Missing required headers,
+duplicates on a write or mismatches return 409 with
+`X-YT-Library-Changed: 1` and close the connection without processing the body.
+Use the original ID from the document or the verified service status. Do not
+automatically replay failed edits or discard unsaved notes; reload deliberately
+to open the new library. This is a breaking change for unbound writers. It
+does not provide access control or protect against an older listener that
+ignores the binding.
 
 For queued CLI work, require a running match at `/api/admin/service/status`,
 send `X-YT-Library-Id` to `POST /api/admin/queue/start-bound`, and check

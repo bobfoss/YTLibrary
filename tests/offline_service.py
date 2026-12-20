@@ -8,7 +8,7 @@ from typing import Any
 from unittest.mock import Mock
 
 from yt_library import server
-from yt_library.application.paths import LibraryPaths
+from yt_library.application.paths import LIBRARY_ID_HEADER, LibraryPaths
 from yt_library.config import load_config
 
 
@@ -29,6 +29,15 @@ class OfflineService(server.LibraryRuntime):
         self.request_restart = Mock(side_effect=AssertionError("Unexpected restart"))
 
     def request(
+        self, path: str, *, method: str = "GET", body: bytes = b"",
+        on_write: Callable[[bytes], None] | None = None, **headers: str,
+    ) -> HTTPResponse:
+        """A library-aware test client. Use raw_request to test actual wire headers."""
+        if method not in {"GET", "HEAD"} and not any(key.lower() == LIBRARY_ID_HEADER.lower() for key in headers):
+            headers[LIBRARY_ID_HEADER] = self.library_id
+        return self.raw_request(path, method=method, body=body, on_write=on_write, **headers)
+
+    def raw_request(
         self, path: str, *, method: str = "GET", body: bytes = b"",
         on_write: Callable[[bytes], None] | None = None, **headers: str,
     ) -> HTTPResponse:

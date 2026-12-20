@@ -313,6 +313,9 @@ Prefer event-driven tests over extracting functions or matching source text.
 the two synthetic databases. Change the listener target beneath a loaded tab
 in isolated QA: verify that edits, reads and streams cannot follow it, then
 reload and check the replacement library's own Search, notes and queue.
+`OfflineService.request` binds writes to its own library by default. Use
+`raw_request` to verify exact client headers, including omitted or duplicated
+values, and to check that a query-only binding cannot authorize a write.
 
 [Istanbul](browser/coverage.js) instruments whole served assets and gates the
 state module, library client and named integration scopes at 95% each for statements and

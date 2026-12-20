@@ -112,6 +112,15 @@ it nor an unbound saved flag authorizes starting the queue. After that upgrade,
 check the library and any holds in Admin, then choose **Start queue** if
 appropriate. The jobs remain in their original database.
 
+**API clients:** Before writing, read `service.libraryId` from
+`GET /api/admin/service/status` and confirm you are targeting the intended
+library. Keep that value for the operation and send it in a single
+`X-YT-Library-Id` header on every POST, PUT and DELETE. Older clients
+without this header must be updated. A 409 with `X-YT-Library-Changed: 1`
+means the request was refused before processing. Check the target again;
+never replay a write automatically against a different library. Reload old
+browser tabs after upgrading. Ordinary read links still work.
+
 `status -Json` reports the configured `LibraryId`, whether a live listener
 confirmed it (`LibraryVerified`), observed `QueueRunning`, and whether the
 controller would preserve a run request (`QueueShouldRun`). A manual pause or

@@ -318,7 +318,7 @@ class QueueTargetTests(unittest.TestCase):
         services = iter(targets)
         def reply():
             method, path = self.http.request.call_args.args
-            return next(services).request(path, method=method, **self.http.request.call_args.kwargs["headers"])
+            return next(services).raw_request(path, method=method, **self.http.request.call_args.kwargs["headers"])
         self.http.getresponse.side_effect = reply
 
     def command(self, *args: str) -> int:
@@ -332,7 +332,7 @@ class QueueTargetTests(unittest.TestCase):
         self.assertEqual(status["libraryId"], paths.routing_id())
         self.assertNotIn(self.root.name, repr(status))
         self.assertNotIn(paths.youtube_cookies.name, repr(status))
-        with self.amber.request(BOUND_QUEUE_START, method="POST") as response:
+        with self.amber.raw_request(BOUND_QUEUE_START, method="POST") as response:
             self.assertEqual(response.status, 409)
         headers = {LIBRARY_ID_HEADER: status["libraryId"]}
         with patch.object(server.LibraryHandler, "service_status", return_value={**status, "status": "restarting"}):
