@@ -126,14 +126,19 @@ def membership_is_complete(status: str, reported_count: int | None, exposed_coun
 
 def playlist_ownership(
     owner_channel_id: str, owner_name: str, existing: str, library_owner: tuple[str, str],
+    *, previous_owner_id: str = "",
 ) -> str:
     owner_channel_id = (owner_channel_id or "").strip()
     owner_name = (owner_name or "").strip().casefold()
     if not owner_channel_id and not owner_name:
         return existing if existing in {"mine", "others", "unknown"} else "unknown"
     library_channel_id, library_owner_name = library_owner
-    if (library_channel_id and owner_channel_id == library_channel_id) or (
-        library_owner_name and owner_name == library_owner_name
-    ):
-        return "mine"
-    return "others"
+    # A sparse refresh retains the stored ID. Handles and custom URL paths
+    # can describe the same channel as a UC ID, so compare like with like.
+    owner_id = owner_channel_id or previous_owner_id
+    if library_channel_id and owner_id:
+        if owner_id == library_channel_id:
+            return "mine"
+        if owner_id.startswith(("UC", "HC")) and library_channel_id.startswith(("UC", "HC")):
+            return "others"
+    return "mine" if library_owner_name and owner_name == library_owner_name else "others"

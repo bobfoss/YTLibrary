@@ -4455,21 +4455,19 @@ def dominant_playlist_owner_identity(
     return identity
 
 
-def playlist_ownership_for_owner(
-    conn: sqlite3.Connection,
-    owner_channel_id: str,
-    owner_name: str = "",
-    *,
-    existing: str = "unknown",
-    library_owner_identity: tuple[str, str] | None = None,
+def _observed_playlist_ownership(
+    conn: sqlite3.Connection, metadata: dict[str, Any], previous: sqlite3.Row | None,
+    *, library_owner_identity: tuple[str, str] | None = None,
 ) -> str:
+    owner_channel_id = str(metadata.get("owner_channel_id") or "").strip()
+    owner_name = str(metadata.get("owner") or "").strip()
     if library_owner_identity is None:
-        library_owner_identity = (
-            library_playlist_owner_identity(conn)
-            if (owner_channel_id or "").strip() or (owner_name or "").strip()
-            else ("", "")
-        )
-    return playlist_ownership(owner_channel_id, owner_name, existing, library_owner_identity)
+        library_owner_identity = library_playlist_owner_identity(conn) if owner_channel_id or owner_name else ("", "")
+    return playlist_ownership(
+        owner_channel_id, owner_name, library_owner=library_owner_identity,
+        existing=previous["ownership"] if previous else "unknown",
+        previous_owner_id=(previous["owner_channel_id"] or "") if previous else "",
+    )
 
 
 def playlist_is_tombstoned(conn: sqlite3.Connection, playlist_id: str) -> bool:
@@ -4620,7 +4618,7 @@ def save_discovered_playlists(
             )
         existing = conn.execute(
             """
-            SELECT ownership, video_count, youtube_updated_date
+            SELECT ownership, owner_channel_id, video_count, youtube_updated_date
             FROM playlists
             WHERE playlist_id = ?
             """,
@@ -4638,13 +4636,7 @@ def save_discovered_playlists(
             and video_count != int(existing["video_count"] or 0)
         ):
             change_candidate_ids.append(playlist_id)
-        ownership = playlist_ownership_for_owner(
-            conn,
-            owner_channel_id,
-            record.get("owner", ""),
-            existing=str(existing["ownership"] or "unknown") if existing else "unknown",
-            library_owner_identity=library_owner_identity,
-        )
+        ownership = _observed_playlist_ownership(conn, record, existing, library_owner_identity=library_owner_identity)
         youtube_updated_date = merge_youtube_playlist_updated_date(
             existing["youtube_updated_date"] if existing else "",
             record.get("youtube_updated_date"),
@@ -5995,7 +5987,7 @@ def _save_playlist_header(
     conn: sqlite3.Connection,
     playlist_id: str,
     header: PlaylistHeader,
-    existing_ownership: str,
+    ownership: str,
     now: str,
     *,
     status: str,
@@ -6008,9 +6000,6 @@ def _save_playlist_header(
             thumbnail_url=header.owner_thumbnail_url, thumbnail_path=header.owner_thumbnail_path,
             source="playlist_owner", updated_at=now,
         )
-    ownership = playlist_ownership_for_owner(
-        conn, header.owner_channel_id, header.owner, existing=existing_ownership,
-    )
     if header.collaborators is not None:
         conn.execute("DELETE FROM playlist_collaborators WHERE playlist_id=?", (playlist_id,))
         for item in header.collaborators:
@@ -6097,25 +6086,14 @@ def save_playlist_scan(
     now = utc_now()
     existing_playlist = conn.execute(
         """
-        SELECT ownership, library_missing_at, youtube_updated_date
+        SELECT ownership, owner_channel_id, library_missing_at, youtube_updated_date
         FROM playlists
         WHERE playlist_id = ?
         """,
         (playlist_id,),
     ).fetchone()
-    if (
-        status == "ok"
-        and playlist_metadata
-        and existing_playlist
-        and existing_playlist["library_missing_at"]
-        and playlist_ownership_for_owner(
-            conn,
-            str(playlist_metadata.get("owner_channel_id") or ""),
-            str(playlist_metadata.get("owner") or ""),
-            existing=str(existing_playlist["ownership"] or "unknown"),
-        )
-        == "others"
-    ):
+    ownership = _observed_playlist_ownership(conn, playlist_metadata, existing_playlist) if playlist_metadata else "unknown"
+    if status == "ok" and existing_playlist and existing_playlist["library_missing_at"] and ownership == "others":
         delete_playlist_and_orphaned_unwatched_videos(conn, playlist_id)
         return 0, 0
     _ensure_playlist_parent(
@@ -6163,8 +6141,7 @@ def save_playlist_scan(
             video_count=max(0, int(reported_count or 0)) or None,
         )
         _save_playlist_header(
-            conn, playlist_id, header, existing_playlist["ownership"] if existing_playlist else "unknown",
-            now, status=status, error=error, clear_missing=True,
+            conn, playlist_id, header, ownership, now, status=status, error=error, clear_missing=True,
         )
     if (
         status == "ok"
@@ -6182,7 +6159,7 @@ def save_playlist_metadata_observation(
     playlist_metadata: dict[str, Any],
 ) -> bool:
     existing_playlist = conn.execute(
-        "SELECT ownership, youtube_updated_date FROM playlists WHERE playlist_id = ?",
+        "SELECT ownership, owner_channel_id, youtube_updated_date FROM playlists WHERE playlist_id = ?",
         (playlist_id,),
     ).fetchone()
     if not existing_playlist:
@@ -6193,7 +6170,7 @@ def save_playlist_metadata_observation(
         video_count=count if playlist_metadata.get("has_video_count") else None,
     )
     return _save_playlist_header(
-        conn, playlist_id, header, existing_playlist["ownership"], utc_now(),
+        conn, playlist_id, header, _observed_playlist_ownership(conn, playlist_metadata, existing_playlist), utc_now(),
         status="ok", error="", clear_missing=False,
     )
 

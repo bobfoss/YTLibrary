@@ -2382,6 +2382,16 @@ Global search, History, channel lists, and standalone video details must not
 present an arbitrary selected membership's date as a video-level fact. The UI
 does not present membership observation as a video-level timestamp.
 
+Discovery, header refresh and full scans use the same ownership rule. When
+comparing two YouTube channel IDs, their exact match takes precedence over
+display names. A name-only update keeps the stored ID for that comparison.
+Use the normalized name as fallback when comparable IDs are not available,
+including a handle versus a channel ID. No new owner evidence preserves
+the existing classification. An absent owned playlist can be tombstoned;
+an absent foreign one must first go through verification. A full scan uses
+one ownership decision for that verification and its stored header.
+These are library-local observations, not proof of the signed-in account.
+
 Playlist observation time and playlist change time are distinct.
 `playlist_scans.scanned_at` records when the current playlist surface was last
 observed. A first successful scan establishes the comparison baseline, and a
