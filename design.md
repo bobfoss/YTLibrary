@@ -60,6 +60,7 @@ The compatibility CLI shim is `yt_library_manager.py`. Use these owners in
 | Responsibility | Implementation |
 | --- | --- |
 | Commands, library paths, settings and shared preference writes | `cli.py`, `application/paths.py`, `config.py` |
+| Thumbnail publication, stored routes and file resolution | `thumbnails.py` |
 | Fresh SQLite schema and in-place upgrades | `schema.sql`, `schema.py`, `database.py` |
 | Acquisition, SQLite write adapters and queue planning | `core.py`, `my_activity.py`, `youtube_data_api.py` |
 | Source priority, observation authority and canonical classification | `library/videos.py`, `library/channels.py`, `library/playlists.py`, `library/recovery.py`, `broadcasts.py` |
@@ -130,6 +131,14 @@ cached copy of the secret from startup. Direct channel jobs and channels
 discovered from a video use the same library's Archivarix cookie and proxy
 for optional fallback. A caller without that binding uses anonymous fallback,
 never a credential from the checkout or the YouTube session.
+
+Store cached artwork as a logical path, not a machine location. `thumbs/`
+names playlist covers, `video_thumbs/` names watch and channel artwork and
+`archivarix_thumbs/` names recovered artwork, including recovered avatars.
+Each prefix maps only to the corresponding configured cache. A previously
+stored checkout-relative folder is accepted if it is still the configured
+folder for this library. Never look in another library on a miss. An explicit
+CLI output folder must match the serving configuration to display its files.
 
 `service.libraryId` is an opaque comparison of the normalized config file
 and effective database locations. It is not an account ID, credential or
@@ -668,9 +677,8 @@ Removal uninstalls only code, never plugin databases/configuration or shared
 dependencies.
 Core does not open plugin databases. Serve explicit browser and plugin assets;
 the filesystem fallback for GET and HEAD accepts only regular raster images
-directly in checkout-relative configured or legacy thumbnail directories.
-Never serve directory listings, operation state or plugin data. This does
-not rebind existing media writers or rewrite saved thumbnail paths.
+directly in [configured thumbnail directories](#library-paths-and-cli-dispatch).
+Never serve directory listings, operation state or plugin data.
 
 A failed replacement may reinstall the prior wheel before activation; new
 dependencies are conservatively retained. No plugin database has been opened by

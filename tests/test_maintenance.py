@@ -175,12 +175,12 @@ class AssetRoutes(unittest.TestCase):
 
     def test_serve_cached_images_and_keep_conditional_requests(self) -> None:
         for name in ("thumbs/PLexample.png", "video_thumbs/example0001.jpg",
-                     "archivarix_thumbs/example0001.webp", "library/video_thumbs/example0001.jpg",
-                     "library/thumbs/PLexample.jpeg", "library/archivarix_thumbs/UCexample_channel.jpg"):
-            target = self.root / name
+                     "archivarix_thumbs/example0001.webp", "archivarix_thumbs/UCexample_channel.jpg"):
+            target = self.root / "library" / name
             target.parent.mkdir(exist_ok=True)
             target.write_bytes(name.encode())
             self.asset("/" + name + "?revision=1", name.encode())
+            self.asset("/library/" + name, name.encode())
         with self.service.request("/thumbs/PLexample.png") as response:
             modified = response.getheader("Last-Modified")
         with self.service.request("/thumbs/PLexample.png", **{"If-Modified-Since": modified}) as response:

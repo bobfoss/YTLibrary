@@ -145,9 +145,10 @@ class FeedTests(unittest.TestCase):
         ):
             core.discover_current_playlists(SimpleNamespace(
                 db=self.paths.database, thumbs=self.paths.thumbnail_dir, cookies=self.cookie,
-                browse_id="custom", include_system=False,
+                browse_id="custom", include_system=False, paths=self.paths,
             ))
         self.assertEqual(cache.call_args.args[1:3], ("UCexample", "owner"))
+        self.assertEqual(cache.call_args.args[3], self.paths.video_thumbnail_dir)
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM playlists").fetchone()[0], 2)
 
     def test_member_continuation_prefers_valid_executor_or_view_model_and_ignores_noise(self) -> None:

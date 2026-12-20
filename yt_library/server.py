@@ -24,6 +24,7 @@ from typing import Any, Callable, Iterable, Mapping
 
 from . import __version__
 from .application.paths import BOUND_QUEUE_START, QUEUE_ID_HEADER, LibraryPaths
+from .thumbnails import resolve_thumbnail
 from .annotations import attach_search_hits, attach_video_note_matches, save_entity_annotation, tag_suggestions
 from .plugin_installation import Installer, maintenance_pending
 from .plugin_packages import PackageError
@@ -3172,28 +3173,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
 
     def translate_path(self, path: str) -> str:
         """SimpleHTTPRequestHandler uses this for both file GET and HEAD. Empty means no file."""
-        relative = urllib.parse.unquote(urllib.parse.urlsplit(path).path).removeprefix("/")
-        folder, _, name = relative.rpartition("/")
-        if (not folder or "\\" in folder or ":" in folder or "\0" in folder
-                or any(part in {"", ".", ".."} for part in folder.split("/"))
-                or not re.fullmatch(r"[A-Za-z0-9_.-]+\.(?:jpe?g|png|webp|gif|avif)", name, re.IGNORECASE)):
-            return ""
-        directory = ROOT / folder
-        caches = (
-            ROOT / "thumbs", ROOT / "video_thumbs", ROOT / "archivarix_thumbs",
-            self.paths.thumbnail_dir, self.paths.video_thumbnail_dir, self.paths.archivarix_thumbnail_dir,
-        )
-        if directory not in caches:
-            return ""
-        try:
-            target = (directory / name).resolve(strict=True)
-            if (target.parent != directory.resolve() or not target.is_file()
-                    or target.is_relative_to((ROOT / ".plugin-manager").resolve())
-                    or target.is_relative_to(self.paths.plugin_data_directory.resolve())):
-                return ""
-        except (OSError, RuntimeError, ValueError):
-            return ""
-        return str(target)
+        return resolve_thumbnail(path, self.paths, ROOT)
 
     def log_message(self, format: str, *args: Any) -> None:
         sys.stderr.write("%s - %s\n" % (self.log_date_time_string(), format % args))

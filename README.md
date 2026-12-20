@@ -215,6 +215,14 @@ on its directory. Relative command-line overrides are based on the directory
 where you invoke the CLI, including cookie and thumbnail paths saved with a
 queued job. Overrides are not saved as preferences.
 
+Thumbnail folders can live outside the installation. Set `thumbnail_dir`
+for playlist covers, `video_thumbnail_dir` for videos and channel avatars,
+and `archivarix_thumbnail_dir` for recovered images. The browser uses the
+selected library's folders only. If you previously stored files in the
+installation defaults, point the settings to those folders or copy the
+images to the configured locations. An import with a different `--thumbs`
+folder does not change where the service looks for images.
+
 `scan-hidden` and `recover-missing-thumbnails` queue jobs in the selected
 database. They use the running service only when it confirms the same
 configuration file and database. If the listener refuses the connection,

@@ -9,8 +9,8 @@ import tempfile
 
 
 # Ratchet independently as characterization grows. These are floors, not targets.
-STATEMENT_FLOOR = 82.7
-BRANCH_FLOOR = 74.8
+STATEMENT_FLOOR = 83.7
+BRANCH_FLOOR = 75.7
 PROTECTED = {
     "yt_library/playlist_dates.py",
     "yt_library/annotations.py", "yt_library/config.py", "yt_library/history.py",
@@ -70,6 +70,11 @@ PROTECTED = {
     "yt_library/server.py::LibraryHandler.do_PUT", "yt_library/server.py::LibraryHandler.do_DELETE",
     "yt_library/server.py::LibraryHandler._handle_package_post", "yt_library/server.py::LibraryHandler.translate_path",
     "yt_library/server.py::LibraryHandler._handle_admin_get",
+    "yt_library/core.py::cache_thumbnail", "yt_library/core.py::cache_video_thumbnail",
+    "yt_library/core.py::cache_channel_thumbnail", "yt_library/core.py::cache_archivarix_thumbnail",
+    "yt_library/core.py::recover_archivarix_video", "yt_library/core.py::import_playlists",
+    "yt_library/core.py::fetch_watch_metadata", "yt_library/core.py::_cache_thumbnail",
+    "yt_library/core.py::_import_grouped_playlists", "yt_library/thumbnails.py",
     "yt_library/core.py::fetch_new_channel_metadata_if_needed", "yt_library/core.py::fetch_channel_metadata",
     "yt_library/core.py::video_metadata_channel_id", "yt_library/core.py::archivarix_channel_metadata",
     "yt_library/core.py::load_cookie_opener", "yt_library/core.py::channel_metadata_status",

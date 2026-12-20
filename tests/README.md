@@ -67,6 +67,11 @@ fallback to the selected library, including a custom credential location.
 Mock the transport, not the dispatcher. Check the failing subject, video
 commit boundary, remaining queue and retry behavior independently.
 
+[Thumbnail tests](test_thumbnails.py) follow the stored path back through
+GET and HEAD. Give two libraries the same file names but different bytes,
+keep a third copy in the checkout, and verify the selected folder wins
+even on a miss. Exercise recovery, cancellation and failed replacement.
+
 [Hosted storage (R7)](test_plugin_storage.py) activates a fake plugin with its
 own SQLite database. Use identical keys with different values across libraries,
 then change the working directory and reload. Check explicit paths, failed and
@@ -147,7 +152,7 @@ move. Paths are repository-relative with forward slashes.
 - **Goal:** at least 95% of executable statements **and** branches across
   production Python, aiming for 100% of reachable behavior. No broad
   architectural rewrite before the safety net is ready.
-- **Current floor:** 82.7% statements and 74.8% branches independently.
+- **Current floor:** 83.7% statements and 75.7% branches independently.
   Raise these as durable gains land. Do not lower them or drop untested files
   for a green result. [The checker](check_coverage.py) inventories root Python,
   the application and Python scripts recursively, including unimported files.

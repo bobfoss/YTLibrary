@@ -14,7 +14,6 @@ import http.server
 import importlib.metadata
 import io
 import json
-import mimetypes
 import re
 import shutil
 import sqlite3
@@ -28,13 +27,14 @@ import urllib.request
 import zipfile
 from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import date, datetime, timedelta, timezone
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from .thumbnails import ThumbnailKind, store_thumbnail
 from .config import (
     configured_proxy,
     effective_display_timezone,
@@ -121,7 +121,6 @@ if hasattr(sys.stderr, "reconfigure"):
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_THUMB_DIR = ROOT / "thumbs"
-DEFAULT_ARCHIVARIX_THUMB_DIR = ROOT / "archivarix_thumbs"
 DEFAULT_VIDEO_THUMB_DIR = ROOT / "video_thumbs"
 HISTORY_BATCH_SIZE = 1000
 RECENT_HISTORY_BATCH_SIZE = 200
@@ -2008,27 +2007,22 @@ def extract_playlist_metadata(
     return metadata
 
 
-def thumbnail_extension(content_type: str, url: str) -> str:
-    guessed = mimetypes.guess_extension(content_type) if content_type else None
-    if guessed:
-        return ".jpg" if guessed == ".jpe" else guessed
-    suffix = Path(urllib.parse.urlparse(url).path).suffix.lower()
-    return suffix if suffix in {".jpg", ".jpeg", ".png", ".webp"} else ".jpg"
-
-
-def local_asset_path(path: Path) -> str:
-    resolved = path.resolve()
-    for asset_dir in (
-        DEFAULT_THUMB_DIR,
-        DEFAULT_VIDEO_THUMB_DIR,
-        DEFAULT_ARCHIVARIX_THUMB_DIR,
-    ):
-        try:
-            relative = resolved.relative_to(asset_dir.resolve())
-        except ValueError:
-            continue
-        return str(Path(asset_dir.name) / relative).replace("\\", "/")
-    return str(resolved.relative_to(ROOT)).replace("\\", "/")
+def _cache_thumbnail(
+    opener: urllib.request.OpenerDirector,
+    directory: Path,
+    kind: ThumbnailKind,
+    stem: str,
+    url: str,
+    referer: str,
+    timeout: int = 30,
+) -> str:
+    if not stem or not url:
+        return ""
+    try:
+        body, content_type = request_bytes(opener, url, timeout=timeout, referer=referer)
+    except Exception:
+        return ""
+    return store_thumbnail(directory, kind, stem, body, content_type, url)
 
 
 def cache_thumbnail(
@@ -2037,22 +2031,10 @@ def cache_thumbnail(
     thumbnail_url: str,
     thumb_dir: Path,
 ) -> str:
-    if not thumbnail_url:
-        return ""
-    thumb_dir.mkdir(parents=True, exist_ok=True)
-    try:
-        body, content_type = request_bytes(
-            opener,
-            thumbnail_url,
-            timeout=30,
-            referer=f"https://www.youtube.com/playlist?list={playlist_id}",
-        )
-    except Exception:
-        return ""
-    ext = thumbnail_extension(content_type, thumbnail_url)
-    target = thumb_dir / f"{safe_name(playlist_id)}{ext}"
-    target.write_bytes(body)
-    return local_asset_path(target)
+    return _cache_thumbnail(
+        opener, thumb_dir, ThumbnailKind.PLAYLIST, playlist_id, thumbnail_url,
+        f"https://www.youtube.com/playlist?list={playlist_id}",
+    )
 
 
 def cache_video_thumbnail(
@@ -2061,22 +2043,10 @@ def cache_video_thumbnail(
     thumbnail_url: str,
     thumb_dir: Path,
 ) -> str:
-    if not video_id or not thumbnail_url:
-        return ""
-    thumb_dir.mkdir(parents=True, exist_ok=True)
-    try:
-        body, content_type = request_bytes(
-            opener,
-            thumbnail_url,
-            timeout=30,
-            referer=f"https://www.youtube.com/watch?v={video_id}",
-        )
-    except Exception:
-        return ""
-    ext = thumbnail_extension(content_type, thumbnail_url)
-    target = thumb_dir / f"{safe_name(video_id)}{ext}"
-    target.write_bytes(body)
-    return local_asset_path(target)
+    return _cache_thumbnail(
+        opener, thumb_dir, ThumbnailKind.VIDEO, video_id, thumbnail_url,
+        f"https://www.youtube.com/watch?v={video_id}",
+    )
 
 
 def cache_channel_thumbnail(
@@ -2086,27 +2056,13 @@ def cache_channel_thumbnail(
     thumb_dir: Path,
     referer_url: str = "",
     timeout: int = 30,
+    *,
+    kind: ThumbnailKind = ThumbnailKind.VIDEO,
 ) -> str:
-    if not subject_id or not thumbnail_url:
-        return ""
-    thumb_dir.mkdir(parents=True, exist_ok=True)
-    try:
-        body, content_type = request_bytes(
-            opener,
-            thumbnail_url,
-            timeout=timeout,
-            referer=referer_url or f"https://www.youtube.com/watch?v={subject_id}",
-        )
-    except Exception:
-        return ""
-    ext = thumbnail_extension(content_type, thumbnail_url)
-    target = thumb_dir / f"{safe_name(subject_id)}_channel{ext}"
-    target.write_bytes(body)
-    return local_asset_path(target)
-
-
-def safe_name(value: str) -> str:
-    return re.sub(r"[^A-Za-z0-9_.-]+", "_", value)
+    return _cache_thumbnail(
+        opener, thumb_dir, kind, f"{subject_id}_channel" if subject_id else "", thumbnail_url,
+        referer_url or f"https://www.youtube.com/watch?v={subject_id}", timeout,
+    )
 
 
 def format_duration(seconds: Any) -> str:
@@ -2379,7 +2335,6 @@ def cache_archivarix_thumbnail(
 ) -> str:
     if not video_id:
         return ""
-    thumb_dir.mkdir(parents=True, exist_ok=True)
     opener = opener or network_opener()
     sources = [
         f"https://tube.archivarix.net/media/thumbnails/{video_id[:2]}/{video_id[2:4]}/{video_id}.jpg",
@@ -2403,12 +2358,7 @@ def cache_archivarix_thumbnail(
                 break
         except Exception:
             continue
-    if not body:
-        return ""
-    ext = thumbnail_extension(content_type, thumbnail_url)
-    target = thumb_dir / f"{safe_name(video_id)}{ext}"
-    target.write_bytes(body)
-    return local_asset_path(target)
+    return store_thumbnail(thumb_dir, ThumbnailKind.ARCHIVE, video_id, body, content_type, thumbnail_url)
 
 
 def continuation_token(data: dict[str, Any]) -> str:
@@ -4701,21 +4651,18 @@ def scan_playlist_videos(
 
 
 def import_playlists(args: argparse.Namespace) -> None:
-    db_path = Path(args.db)
+    with closing(connect(Path(args.db))) as conn:
+        _import_grouped_playlists(conn, args)
+    print(f"Wrote {args.db}")
+
+
+def _import_grouped_playlists(conn: sqlite3.Connection, args: argparse.Namespace) -> None:
     thumb_dir = Path(args.thumbs)
     proxy_url = configured_proxy(getattr(args, "config_data", {}))
     timezone_name = effective_display_timezone(getattr(args, "config_data", {}))
     _, groups, memberships = load_pockettube(Path(args.pockettube))
-    all_playlist_ids = []
-    seen: set[str] = set()
-    for playlist_ids in memberships.values():
-        for playlist_id in playlist_ids:
-            if playlist_id not in seen:
-                all_playlist_ids.append(playlist_id)
-                seen.add(playlist_id)
-
+    all_playlist_ids = dict.fromkeys(item for ids in memberships.values() for item in ids)
     opener = load_cookie_opener(Path(args.cookies), proxy_url)
-    conn = connect(db_path)
     with conn:
         conn.execute("DELETE FROM group_playlists")
         conn.execute("DELETE FROM groups")
@@ -4767,7 +4714,7 @@ def import_playlists(args: argparse.Namespace) -> None:
                     opener,
                     owner_channel_id,
                     metadata.get("owner_thumbnail_url", ""),
-                    DEFAULT_VIDEO_THUMB_DIR,
+                    args.paths.video_thumbnail_dir,
                     referer_url=url,
                 )
             if owner_channel_id:
@@ -4844,7 +4791,6 @@ def import_playlists(args: argparse.Namespace) -> None:
                     """,
                     (group_key, playlist_id, position),
                 )
-    print(f"Wrote {db_path}")
 
 
 def youtube_web_context(
@@ -5713,7 +5659,7 @@ def discover_current_playlists(args: argparse.Namespace) -> None:
                 opener,
                 owner_channel_id,
                 record.get("owner_thumbnail_url", ""),
-                DEFAULT_VIDEO_THUMB_DIR,
+                args.paths.video_thumbnail_dir,
                 referer_url=record["url"],
             )
         enriched_records.append(record)
@@ -6205,6 +6151,7 @@ def recover_archivarix_video(
                 channel_thumbnail_url,
                 thumb_dir,
                 timeout=channel_thumbnail_timeout,
+                kind=ThumbnailKind.ARCHIVE,
             )
     return video, thumbnail_url, thumbnail_path, status, error
 
