@@ -11,7 +11,7 @@ from unittest.mock import patch
 from tests.library_fixture import create_library
 from tests.offline_service import OfflineService
 from tests.plugin_fixture import StatePlugin, entry
-from tests.test_cookie_files import netscape_cookie
+from tests.session_fixture import netscape_cookie
 from tests.test_youtube_identity import CHANNEL, SECOND, page
 from yt_library.config import load_config, save_config
 

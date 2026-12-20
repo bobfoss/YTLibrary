@@ -10,6 +10,7 @@ import zipfile
 from collections import Counter
 from pathlib import Path
 
+from tests.activity_fixture import activity_page, activity_payload, activity_record, bootstrap_page
 from yt_library import core
 from yt_library.my_activity import (
     MyActivityError,
@@ -21,54 +22,6 @@ from yt_library.my_activity import (
     parse_my_activity_subscription_events,
     parse_my_activity_watch_events,
 )
-
-
-def activity_record(
-    timestamp_us: int,
-    token: str,
-    title: str,
-    action: str,
-    url: str,
-) -> list[object]:
-    return [
-        None,
-        None,
-        None,
-        None,
-        timestamp_us,
-        token,
-        None,
-        None,
-        None,
-        [title, None, action, url],
-    ]
-
-
-def activity_page(*records: list[object]) -> str:
-    payload = [list(records), "opaque-continuation", [1785376234, 140162000]]
-    return (
-        "<html><script>AF_initDataCallback({key:'ds:5',data:"
-        + json.dumps(payload)
-        + ",sideChannel:{}});</script></html>"
-    )
-
-
-def bootstrap_page(*records: list[object]) -> str:
-    return (
-        "<html><script>AF_dataServiceRequests={'ds:5':{id:'rpc-id',"
-        'request:[[null,["youtube"]],null,100,null,[]]}};'
-        'WIZ_global_data={"FdrFJe":"session-id","cfb2h":"build-label",'
-        '"SNlM0e":"xsrf-token"};</script>'
-        + activity_page(*records)
-        + "</html>"
-    )
-
-
-def activity_payload(
-    records: list[list[object]],
-    continuation: str = "",
-) -> list[object]:
-    return [records, continuation, [1785376234, 140162000]]
 
 
 class MyActivityTests(unittest.TestCase):

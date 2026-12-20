@@ -6,6 +6,7 @@ from io import BytesIO
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+from tests.session_fixture import netscape_cookie
 from yt_library import core, server
 from yt_library.application.paths import LibraryPaths
 from yt_library.config import load_config
@@ -15,13 +16,6 @@ from yt_library.cookie_files import (
     cookie_file_status,
     replace_cookie_file,
 )
-
-
-def netscape_cookie(domain: str, expires: int = 4102444800) -> bytes:
-    return (
-        "# Netscape HTTP Cookie File\n"
-        f".{domain}\tTRUE\t/\tTRUE\t{expires}\tSID\tsecret-value\n"
-    ).encode("utf-8")
 
 
 class CookieFileTests(unittest.TestCase):

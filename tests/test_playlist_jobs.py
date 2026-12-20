@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from tests.library_fixture import CHANNEL, PLAYLIST, VIDEO, create_library
-from tests.test_cookie_files import netscape_cookie
+from tests.session_fixture import netscape_cookie
 from yt_library import core, workers
 from yt_library.network import ProxyUnavailableError
 from yt_library.request_pacing import QueueRateLimitStop

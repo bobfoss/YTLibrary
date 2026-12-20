@@ -7,7 +7,7 @@ import unittest
 import urllib.error
 from unittest.mock import patch
 
-from tests.test_cookie_files import netscape_cookie
+from tests.session_fixture import netscape_cookie
 from yt_library import core, my_activity
 from yt_library.cookie_files import cookie_file_status
 from yt_library.network import ProxyUnavailableError

@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from tests.library_fixture import PLAYLIST, VIDEO, create_library
-from tests.test_cookie_files import netscape_cookie
+from tests.session_fixture import netscape_cookie
 from yt_library import core, workers
 from yt_library.application.paths import LibraryPaths
 from yt_library.config import load_config

@@ -1,8 +1,6 @@
 """Host transport tests with real session construction and offline response streams."""
 
 from contextlib import closing
-from email.message import Message
-from io import BytesIO
 import json
 from pathlib import Path
 import subprocess
@@ -15,8 +13,8 @@ import urllib.request
 from tests.library_fixture import VIDEO, create_library
 from tests.offline_service import OfflineService
 from tests.plugin_fixture import StatePlugin, entry
-from tests.test_cookie_files import netscape_cookie
-from tests.test_my_activity import activity_record, bootstrap_page
+from tests.activity_fixture import activity_record, bootstrap_page
+from tests.session_fixture import Response, netscape_cookie
 from yt_library import core, my_activity, network, plugin_transport, plugins
 from yt_library.config import load_config, save_config
 
@@ -24,24 +22,6 @@ from yt_library.config import load_config, save_config
 YT = "https://www.youtube.com"
 MUSIC = "https://music.youtube.com"
 ACTIVITY = "https://myactivity.google.com"
-
-
-class Response(BytesIO):
-    status = 200
-
-    def __init__(self, body: str | bytes, url: str = YT) -> None:
-        super().__init__(body.encode() if isinstance(body, str) else body)
-        self.headers = Message()
-        self.headers["Content-Type"] = "text/html; charset=utf-8"
-        self.url = url
-        self.read_sizes = []
-
-    def geturl(self) -> str:
-        return self.url
-
-    def read(self, size: int = -1) -> bytes:
-        self.read_sizes.append(size)
-        return super().read(size)
 
 
 def watch_page(title: str = "Demo") -> str:

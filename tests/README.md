@@ -126,6 +126,13 @@ Compare sign-out evidence through [History](test_feed_discovery.py) and
 [playlist fallback](test_playlist_jobs.py). Verify queue identity through
 rejection and retry, and handle an inconclusive check without a cookie hold.
 
+Use [session streams](session_fixture.py) and [synthetic activity pages](activity_fixture.py)
+to compare [the CLI and the account job](test_activity_collection.py).
+Check stored evidence, event ordering and overlap, not just the printed totals.
+Preserve worker-only metadata scheduling and CLI-only saved HTML support.
+[Malformed inputs and paging guards](test_activity_inputs.py) cover changed
+response shapes, stable identities, repeated tokens and no-progress pages.
+
 [Feed discovery](test_feed_discovery.py) exercises raw synthetic page sequences
 through the real worker and CLI write paths. Compare stored rows, tombstones,
 queue retention and logs on cancellation, malformed or repeated continuations,
@@ -262,7 +269,7 @@ move. Paths are repository-relative with forward slashes.
 - **Goal:** at least 95% of executable statements **and** branches across
   production Python, aiming for 100% of reachable behavior. No broad
   architectural rewrite before the safety net is ready.
-- **Current floor:** 88.9% statements and 81.9% branches independently.
+- **Current floor:** 89.5% statements and 82.7% branches independently.
   Raise these as durable gains land. Do not lower them or drop untested files
   for a green result. [The checker](check_coverage.py) inventories root Python,
   the application and Python scripts recursively, including unimported files.

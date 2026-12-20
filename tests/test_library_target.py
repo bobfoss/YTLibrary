@@ -17,7 +17,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from tests.library_fixture import create_library
-from tests.test_cookie_files import netscape_cookie
+from tests.session_fixture import netscape_cookie
 from tests.offline_service import OfflineService
 from yt_library import cli, config as settings, core, plugin_installation, server, workers
 from yt_library.application.paths import BOUND_QUEUE_START, LIBRARY_ID_HEADER, LibraryPaths

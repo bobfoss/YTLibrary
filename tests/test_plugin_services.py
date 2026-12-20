@@ -125,7 +125,7 @@ class PluginServiceTests(unittest.TestCase):
                 session.browse(browse_id="example")
 
     def test_activity_watch_projection_paginates_without_exposing_session_secrets(self):
-        from tests.test_my_activity import bootstrap_page, activity_record
+        from tests.activity_fixture import bootstrap_page, activity_record
         session = object.__new__(PluginMyActivitySession)
         bootstrap = bootstrap_page(activity_record(1_785_376_234_140_162, "token", "Song", "Watched", "https://music.youtube.com/watch?v=abcdefghijk"))
         terminal = json.dumps([["wrb.fr", "rpc-id", json.dumps([None, None]), None]])
