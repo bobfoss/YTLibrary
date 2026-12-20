@@ -9,8 +9,8 @@ import tempfile
 
 
 # Ratchet independently as characterization grows. These are floors, not targets.
-STATEMENT_FLOOR = 91.8
-BRANCH_FLOOR = 85.7
+STATEMENT_FLOOR = 92.3
+BRANCH_FLOOR = 86.3
 PROTECTED = {
     "yt_library/playlist_dates.py",
     "yt_library/links.py",
@@ -118,6 +118,10 @@ PROTECTED = {
     "yt_library/server.py::LibraryHandler.do_PUT", "yt_library/server.py::LibraryHandler.do_DELETE",
     "yt_library/server.py::LibraryHandler._handle_package_post", "yt_library/server.py::LibraryHandler.translate_path",
     "yt_library/server.py::LibraryHandler._handle_admin_get",
+    "yt_library/core.py::scan_playlist_ytdlp", "yt_library/core.py::playlist_metadata_from_ytdlp_info",
+    "yt_library/core.py::YouTubeBotChallenge", "yt_library/core.py::youtube_bot_challenge_message",
+    "yt_library/core.py::youtube_ytdlp_access_error", "yt_library/core.py::youtube_ytdlp_probe_diagnostics",
+    "yt_library/core.py::probe_youtube_authentication_ytdlp", "yt_library/plugins.py::PluginWorkerRuntime.run_youtube_ytdlp",
     "yt_library/core.py::playlist_video_renderers", "yt_library/core.py::playlist_panel_video_renderers",
     "yt_library/core.py::scan_playlist_videos", "yt_library/core.py::scan_playlist_videos.add_video",
     "yt_library/core.py::video_lockup_renderers", "yt_library/core.py::shorts_lockup_renderers",

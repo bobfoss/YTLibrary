@@ -144,6 +144,12 @@ Compare sign-out evidence through [History](test_feed_discovery.py) and
 [playlist fallback](test_playlist_jobs.py). Verify queue identity through
 rejection and retry, and handle an inconclusive check without a cookie hold.
 
+Exercise [all three yt-dlp entry points](test_ytdlp.py) with the same fake
+extractor. Check pacing and disposable cookie copies even on cancellation,
+host-owned proxy and plugin options, playlist row semantics, and the
+probe's bounded diagnostic output. No yt-dlp installation is required for
+the fake; retain the [dispatcher checks](test_plugins.py) for queue stops.
+
 Use [session streams](session_fixture.py) and [synthetic activity pages](activity_fixture.py)
 to compare [the CLI and the account job](test_activity_collection.py).
 Check stored evidence, event ordering and overlap, not just the printed totals.
@@ -324,7 +330,7 @@ move. Paths are repository-relative with forward slashes.
 - **Goal:** at least 95% of executable statements **and** branches across
   production Python, aiming for 100% of reachable behavior. No broad
   architectural rewrite before the safety net is ready.
-- **Current floor:** 91.8% statements and 85.7% branches independently.
+- **Current floor:** 92.3% statements and 86.3% branches independently.
   Raise these as durable gains land. Do not lower them or drop untested files
   for a green result. [The checker](check_coverage.py) inventories root Python,
   the application and Python scripts recursively, including unimported files.
