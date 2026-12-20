@@ -2096,6 +2096,11 @@ Source parsers provide evidence for one best-known current state:
   does not replace newer confirmed membership merely because it was imported later.
 - My Activity supplies exact watch and subscription records. Reconcile matching
   live and exported events instead of counting the same occurrence twice.
+  The reader validates record identity for page progress independently from
+  event identity (kind, subject and exact timestamp). Use `activity_events`
+  across pages: keep the last evidence per event and sort newest first, then
+  by descending event ID. The CLI owns saved-page input and reporting; the
+  account worker schedules metadata only for newly observed watches.
 - Opt-in YouTube Data API access supplies playlist dates and occurrence IDs.
   A broad subscription and playlist snapshot requires explicit collection.
 - Liked videos supplies positive like evidence during initialization and

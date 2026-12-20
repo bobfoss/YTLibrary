@@ -10,6 +10,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Iterable, Sequence
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -74,6 +75,7 @@ class MyActivityWatchEvent:
     title: str
     url: str
     source: str = "google_my_activity"
+
 
 @dataclass(frozen=True)
 class MyActivitySubscriptionEvent:
@@ -209,34 +211,33 @@ def _normalized_text(value: str) -> str:
     return value
 
 
-def _watch_event_from_record(record: list[Any]) -> MyActivityWatchEvent | None:
+def _record_action(record: list[Any]) -> tuple[int, list[str]] | None:
     if len(record) <= 9:
         return None
-    timestamp_us = record[4]
-    token = record[5]
-    action = record[9]
+    timestamp_us, action = record[4], record[9]
     if (
         isinstance(timestamp_us, bool)
         or not isinstance(timestamp_us, int)
         or not (_MIN_ACTIVITY_TIMESTAMP_US <= timestamp_us <= _MAX_ACTIVITY_TIMESTAMP_US)
-        or not isinstance(token, str)
-        or not token
         or not isinstance(action, list)
     ):
         return None
+    return timestamp_us, list(_string_leaves(action))
 
-    values = list(_string_leaves(action))
+
+def _action_target(
+    values: list[str], extract: Callable[[str], str],
+) -> tuple[str, str]:
+    for value in values:
+        if value.startswith(("https://", "http://")) and (subject := extract(value)):
+            return value, subject
+    return "", ""
+
+
+def _watch_event(timestamp_us: int, values: list[str]) -> MyActivityWatchEvent | None:
     if not any(value.casefold() == "watched" for value in values):
         return None
-    url = next(
-        (
-            value
-            for value in values
-            if value.startswith(("https://", "http://")) and _youtube_video_id(value)
-        ),
-        "",
-    )
-    video_id = _youtube_video_id(url)
+    url, video_id = _action_target(values, _youtube_video_id)
     if not video_id:
         return None
     title = next(
@@ -257,25 +258,7 @@ def _watch_event_from_record(record: list[Any]) -> MyActivityWatchEvent | None:
     )
 
 
-def _subscription_event_from_record(
-    record: list[Any],
-) -> MyActivitySubscriptionEvent | None:
-    if len(record) <= 9:
-        return None
-    timestamp_us = record[4]
-    token = record[5]
-    action = record[9]
-    if (
-        isinstance(timestamp_us, bool)
-        or not isinstance(timestamp_us, int)
-        or not (_MIN_ACTIVITY_TIMESTAMP_US <= timestamp_us <= _MAX_ACTIVITY_TIMESTAMP_US)
-        or not isinstance(token, str)
-        or not token
-        or not isinstance(action, list)
-    ):
-        return None
-
-    values = list(_string_leaves(action))
+def _subscription_event(timestamp_us: int, values: list[str]) -> MyActivitySubscriptionEvent | None:
     action_values = {
         value.casefold().rstrip(":")
         for value in values
@@ -286,15 +269,7 @@ def _subscription_event_from_record(
         for value in action_values
     ):
         return None
-    url = next(
-        (
-            value
-            for value in values
-            if value.startswith(("https://", "http://")) and _youtube_channel_id(value)
-        ),
-        "",
-    )
-    channel_id = _youtube_channel_id(url)
+    url, channel_id = _action_target(values, _youtube_channel_id)
     if not channel_id:
         return None
     title = next(
@@ -314,6 +289,28 @@ def _subscription_event_from_record(
         subscribed_at=subscribed_at,
         title=_normalized_text(title),
         url=_normalized_text(url),
+    )
+
+
+def _ordered_events(
+    watches: Iterable[MyActivityWatchEvent],
+    subscriptions: Iterable[MyActivitySubscriptionEvent],
+) -> tuple[list[MyActivityWatchEvent], list[MyActivitySubscriptionEvent]]:
+    """Later evidence for the same occurrence wins; use stable newest-first ordering."""
+    by_watch = {event.event_id: event for event in watches}
+    by_subscription = {event.event_id: event for event in subscriptions}
+    return (
+        sorted(by_watch.values(), key=lambda event: (event.watched_at, event.event_id), reverse=True),
+        sorted(by_subscription.values(), key=lambda event: (event.subscribed_at, event.event_id), reverse=True),
+    )
+
+
+def activity_events(
+    pages: Sequence[MyActivityPage],
+) -> tuple[list[MyActivityWatchEvent], list[MyActivitySubscriptionEvent]]:
+    return _ordered_events(
+        (event for page in pages for event in page.events),
+        (event for page in pages for event in page.subscription_events),
     )
 
 
@@ -351,46 +348,41 @@ def _activity_page_from_payload(payload: Any) -> MyActivityPage:
             "My Activity returned activity rows with missing or duplicate stable tokens"
         )
 
-    events: dict[str, MyActivityWatchEvent] = {}
-    subscription_events: dict[str, MyActivitySubscriptionEvent] = {}
+    watches = []
+    subscriptions = []
     for record in records:
-        event = _watch_event_from_record(record)
-        if event:
-            events[event.event_id] = event
-        subscription_event = _subscription_event_from_record(record)
-        if subscription_event:
-            subscription_events[subscription_event.event_id] = subscription_event
+        action = _record_action(record)
+        if action is None:
+            continue
+        if event := _watch_event(*action):
+            watches.append(event)
+        if subscription := _subscription_event(*action):
+            subscriptions.append(subscription)
+
+    events, subscription_events = _ordered_events(watches, subscriptions)
     return MyActivityPage(
-        events=sorted(
-            events.values(),
-            key=lambda event: (event.watched_at, event.event_id),
-            reverse=True,
-        ),
-        subscription_events=sorted(
-            subscription_events.values(),
-            key=lambda event: (event.subscribed_at, event.event_id),
-            reverse=True,
-        ),
+        events=events,
+        subscription_events=subscription_events,
         continuation_token=payload[1] or "",
         activity_records=len(records),
         record_ids=record_ids,
     )
 
 
-def _activity_callback(
+def parse_saved_activity_page(
     page_text: str,
     *,
-    require_watch_events: bool = True,
-) -> tuple[str, MyActivityPage]:
+    require_watch_events: bool = False,
+) -> MyActivityPage:
     found_callback = False
-    for key, payload in _callback_entries(page_text):
+    for _, payload in _callback_entries(page_text):
         found_callback = True
         try:
             page = _activity_page_from_payload(payload)
         except MyActivityError:
             continue
         if page.record_ids and (page.events or not require_watch_events):
-            return key, page
+            return page
     if not found_callback:
         raise MyActivityError(
             "No My Activity bootstrap payload was found; the cookies may be expired "
@@ -406,8 +398,7 @@ def _activity_callback(
 def parse_my_activity_watch_events(page_text: str) -> list[MyActivityWatchEvent]:
     """Parse exact watched-event records from My Activity bootstrap callbacks."""
 
-    _, page = _activity_callback(page_text)
-    return page.events
+    return parse_saved_activity_page(page_text, require_watch_events=True).events
 
 
 def parse_my_activity_subscription_events(
@@ -415,8 +406,7 @@ def parse_my_activity_subscription_events(
 ) -> list[MyActivitySubscriptionEvent]:
     """Parse exact channel-subscription records from My Activity callbacks."""
 
-    _, page = _activity_callback(page_text, require_watch_events=False)
-    return page.subscription_events
+    return parse_saved_activity_page(page_text).subscription_events
 
 
 def _data_service_request(page_text: str, data_key: str) -> tuple[str, list[Any]]:
@@ -733,111 +723,3 @@ def fetch_my_activity_pages(
     )
     _save_refreshed_cookies(http_session)
     return pages
-
-
-def collect_my_activity(args: Any) -> dict[str, Any]:
-    max_pages = int(getattr(args, "max_pages", 1))
-    if max_pages < 1:
-        raise SystemExit("--max-pages must be at least 1")
-    html_path = Path(args.html) if getattr(args, "html", "") else None
-    if html_path:
-        if max_pages != 1:
-            raise SystemExit("--html supports only --max-pages 1")
-        if not html_path.is_file():
-            raise SystemExit(f"My Activity HTML file not found: {html_path}")
-        page_text = html_path.read_text(encoding="utf-8", errors="replace")
-        try:
-            _, page = _activity_callback(page_text, require_watch_events=False)
-        except (MyActivityError, OSError, RuntimeError, ValueError) as exc:
-            raise SystemExit(str(exc)) from exc
-        pages = [page]
-    else:
-        try:
-            from .config import configured_proxy
-
-            pages = fetch_my_activity_pages(
-                Path(args.cookies),
-                max_pages=max_pages,
-                proxy_url=configured_proxy(getattr(args, "config_data", {})),
-            )
-        except (MyActivityError, OSError, RuntimeError, ValueError) as exc:
-            raise SystemExit(str(exc)) from exc
-    watch_events_by_id = {
-            event.event_id: event
-            for page in pages
-            for event in page.events
-        }
-    subscription_events_by_id = {
-        event.event_id: event
-        for page in pages
-        for event in page.subscription_events
-    }
-    watch_events = sorted(
-        watch_events_by_id.values(),
-        key=lambda event: (event.watched_at, event.event_id),
-        reverse=True,
-    )
-    subscription_events = sorted(
-        subscription_events_by_id.values(),
-        key=lambda event: (event.subscribed_at, event.event_id),
-        reverse=True,
-    )
-    if not watch_events and not subscription_events:
-        raise SystemExit(
-            "The fetched My Activity pages contained no relevant YouTube events"
-        )
-
-    from .config import effective_display_timezone
-    from .core import connect, migrate_database, save_my_activity_events
-
-    db_path = Path(args.db)
-    migrate_database(db_path)
-    conn = connect(db_path)
-    try:
-        with conn:
-            stats = save_my_activity_events(
-                conn,
-                watch_events,
-                subscription_events,
-                effective_display_timezone(getattr(args, "config_data", {})),
-            )
-    finally:
-        conn.close()
-
-    overlap = (
-        "first collection"
-        if stats["first_collection"]
-        else f"{stats['overlap_events']} overlapping events"
-    )
-    print(
-        f"Collected {stats['watch_inserted']} new exact watch events and "
-        f"{stats['subscription_inserted']} new subscription events in {db_path}; "
-        f"{len(pages)} page(s) contained {sum(page.activity_records for page in pages)} "
-        f"activity records, {stats['watch_events']} watched events, and "
-        f"{stats['subscription_events']} subscription events "
-        f"({overlap})."
-    )
-    continuation_remaining = bool(pages[-1].continuation_token)
-    stats.update(
-        {
-            "pages_fetched": len(pages),
-            "activity_records": sum(page.activity_records for page in pages),
-            "continuation_remaining": continuation_remaining,
-            "coverage_gap": bool(
-                not stats["first_collection"] and not stats["overlap_events"]
-            ),
-        }
-    )
-    if stats["coverage_gap"]:
-        print(
-            "Warning: this collection did not overlap stored My Activity events; "
-            "a collection gap may exist. Received events were preserved."
-        )
-    if continuation_remaining:
-        print(
-            "Older activity remains available. Increase --max-pages for a deeper "
-            "bounded backfill."
-        )
-    else:
-        print("Reached the end of the available My Activity history.")
-    return stats

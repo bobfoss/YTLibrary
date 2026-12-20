@@ -15,7 +15,7 @@ from ..core import (
     remove_worker_queue_entry,
     save_my_activity_events,
 )
-from ..my_activity import fetch_my_activity_pages, MyActivityError
+from ..my_activity import MyActivityError, activity_events, fetch_my_activity_pages
 from ..network import proxy_unavailable_error, ProxyUnavailableError
 from ..request_pacing import QueueRateLimitStop, stop_on_http_429
 
@@ -57,20 +57,7 @@ def run_optional_account_sync(
                 max_pages=25,
                 proxy_url=proxy_url,
             )
-            watch_events = sorted(
-                {event.event_id: event for page in pages for event in page.events}.values(),
-                key=lambda event: (event.watched_at, event.event_id),
-                reverse=True,
-            )
-            subscription_events = sorted(
-                {
-                    event.event_id: event
-                    for page in pages
-                    for event in page.subscription_events
-                }.values(),
-                key=lambda event: (event.subscribed_at, event.event_id),
-                reverse=True,
-            )
+            watch_events, subscription_events = activity_events(pages)
             conn = connect(db_path)
             try:
                 with conn:

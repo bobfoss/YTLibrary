@@ -4,6 +4,8 @@ from contextlib import closing, redirect_stdout
 from io import StringIO
 import json
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -94,7 +96,12 @@ class ActivityCollectionTests(unittest.TestCase):
         target = self.root / "cli.sqlite3"
         replies = collection() + collection()
         self.opener.open.side_effect = replies
-        report = self.command("--db", str(target))
+        with (
+            patch.object(cli, "migrate_database", wraps=core.migrate_database) as migrate,
+            patch.object(core, "migrate_database", side_effect=AssertionError("Duplicate migration")),
+        ):
+            report = self.command("--db", str(target))
+        migrate.assert_called_once_with(target)
         self.assertIn("3 new exact watch events and 3 new subscription events", report)
         self.assertIn("2 page(s) contained 8 activity records", report)
         self.assertIn("first collection", report)
@@ -133,6 +140,20 @@ class ActivityCollectionTests(unittest.TestCase):
         self.assertIn("collection gap", newer)
         self.assertEqual(self.opener.open.call_count, 2)
         self.assertEqual([len(rows) for rows in self.evidence(self.paths.database)], [1, 1, 1])
+
+    def test_saved_page_input_errors_are_command_errors(self) -> None:
+        source = self.root / "locked.html"
+        source.touch()
+        read = Path.read_text
+
+        def locked(path: Path, *args, **kwargs) -> str:
+            if path == source:
+                raise PermissionError("cannot read saved page")
+            return read(path, *args, **kwargs)
+
+        with patch.object(Path, "read_text", new=locked), self.assertRaisesRegex(SystemExit, "cannot read saved page"):
+            self.command("--html", str(source), "--max-pages", "1")
+        self.opener.open.assert_not_called()
 
     def test_command_input_errors_do_not_persist_partial_results(self) -> None:
         source = self.root / "saved.html"
@@ -194,3 +215,17 @@ class ActivityCollectionTests(unittest.TestCase):
             self.assertEqual(self.cookie.read_bytes(), before)
             self.assertTrue(all(r.closed for r in responses if isinstance(r, Response)))
         self.assertEqual(self.evidence(self.paths.database), [[], [], []])
+
+
+class ActivityReaderImportTests(unittest.TestCase):
+    def test_parsing_a_saved_page_is_independent_of_cli_and_storage(self) -> None:
+        code = """
+import sys
+from yt_library import my_activity
+from tests.activity_fixture import activity_page, activity_record
+row = activity_record(1785376234140162, 'one', 'Video', 'Watched', 'https://youtu.be/abcdefghijk')
+assert len(my_activity.parse_saved_activity_page(activity_page(row)).events) == 1
+for name in ('cli', 'core', 'database', 'server', 'workers', 'plugins'):
+    assert 'yt_library.' + name not in sys.modules, name
+"""
+        subprocess.run([sys.executable, "-B", "-c", code], check=True, timeout=15)

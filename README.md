@@ -406,7 +406,7 @@ duplicating the same watch. Retain Takeout until the My Activity continuation
 backfill reaches the end of the available history.
 
 A saved signed-in page can be tested without a network request using
-`--html path\to\my-activity.html`; saved HTML supports only one page.
+`--html path\to\my-activity.html --max-pages 1`; saved HTML supports only one page.
 
 The YouTube Data API supplies the authoritative current subscription snapshot
 and its subscription `publishedAt` dates, plus owned-playlist creation dates and

@@ -329,7 +329,7 @@ the next change, not a list of independent layers to rewrite.
 | Initialize, Update, Rebuild | `server.py:1068,2789,2865` and scheduler `:873` → `core.py:10199,10252,10410–10450` → `plugins.py:1975`, persistent queue → `workers/dispatcher.py` → Admin `server.py:1260` | Update origin reaches hooks; Initialize alone includes LL in these plans. Rebuild replaces selected automatic work. Assert commit before start, rollback before dispatch, interruption and resume. |
 | Manual and batch metadata | `server.py:1088,2810` → worker `workers/metadata.py` → `core.py:4476,703,565` → detail `queries.py:1677` | No invented watch progress. Validate positive, inconclusive and negative evidence, newly discovered channel and plugin callbacks, no duplicate work on retry. |
 | Playlist scans | `server.py:1135`, `cli.py:253` → `workers/playlists.py` → `core.py:7890,8268,8373` → `playlist_membership.py:28`, `playlist_dates.py:194` → `queries.py:496,754` | Header-only vs enumeration; preserve order, duplicate occurrences, authoritative visibility and missing slot evidence. Test short/ambiguous scans, cancellation, R1 and R2. |
-| History | `core.py:11465`, `my_activity.py:744`, `workers/history.py` → `core.py:7244,7681` → `history_projection.py:31,60,223` → `queries.py:4388,4562` | Match one-to-one; exact UTC, date-only and undated are different. Preserve repeated watches, zero ordinals, heatmap offsets and independent provider history. |
+| History | `cli.collect_my_activity`, `workers/account.py`, `workers/history.py` → `core.save_my_activity_events`, `history_projection.py` → `queries.py` | Match one-to-one; exact UTC, date-only and undated are different. Preserve repeated watches, zero ordinals, heatmap offsets and independent provider history. |
 | Clips and recovery | `server.py:2813`, `cli.py:296` → `workers/clips.py`, `workers/recovery.py` → `core.py:6264,6509` → `queries.py:1677,4334` | Clip identity differs from source. Verify automatic vs explicit, terminal suppression, thumbnail-only, authoritative media absence and later YouTube changes. |
 | Search, channel and playlist scope | `templates/index.js:5508,5525,5770` → `server.py:1535,1596,1796` → `queries.py:754,2540,3106` → `server.py:314` and browser cards | Group matching playables before paging; do not collapse watches or playlist positions. Exercise R9, including stable facets and provider failure. |
 | Notes, tags and details | `server.py:3183,2185` → `annotations.py:136` → FTS and links → `server.py:1683`, `annotations.py:208,253` | Test invalid input, edit, clear, search, reload, old note markup and segmented hits. Preserve removal and rollback safeguards (R1/R3). |
@@ -370,14 +370,13 @@ plugin in its own integration pass. Do not import sibling code into core tests.
   `TYPE_CHECKING`, not a runtime dependency. Stream reconfiguration at
   `core.py:88` is an import side effect; test CLI/redirected output before
   moving process setup to the entry point.
-- **Real back-edges:** `plugins.py:1492` loads transport which imports a
-  private host context manager at `plugin_transport.py:82,104`. Preserve
-  auth propagation and worker cancellation by passing the bounded session
-  policy or extracting the existing context manager to a neutral module.
-  `playlist_dates.py:29,203` and `my_activity.py:823` import core locally.
-  Move shared time normalization, typed source errors and import orchestration
-  to actual owners before rearranging those imports. Do not create a generic
-  utilities package to disguise coupling.
+- **Dependency direction:** [Transport](yt_library/plugin_transport.py) owns
+  session policy and no longer imports the plugin host. The [My Activity
+  source](yt_library/my_activity.py) parses and orders events without the CLI
+  or storage. The CLI initializes the schema once; it and the queued account
+  worker share normalization and [write-path tests](tests/test_activity_collection.py).
+  `playlist_dates.py` still imports core locally for web transport and logging.
+  Move dependencies to actual owners, not a generic utilities package.
 - **Existing seams to keep:** `database.py:35,236` handles connection and
   migration, `worker_runs.py:110` validates lifecycle writes,
   `playlist_membership.py:28` reconciles occurrences, `history_projection.py:125`

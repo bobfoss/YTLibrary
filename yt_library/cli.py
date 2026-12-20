@@ -18,6 +18,7 @@ from .application.service_target import ServiceTarget
 from .config import (
     config_int,
     configured_proxy,
+    effective_display_timezone,
     ensure_config_file,
     load_config,
 )
@@ -32,10 +33,11 @@ from .core import (
     migrate_database,
     placeholder_recovery_candidate_rows,
     recover_archivarix_thumbnails,
+    save_my_activity_events,
     save_youtube_data_api_snapshot,
     worker_queue_rows_by_id,
 )
-from .my_activity import collect_my_activity
+from .my_activity import activity_events, fetch_my_activity_pages, parse_saved_activity_page
 from .plugin_installation import Installer
 from .request_pacing import configure_request_pacing, pace_outbound_request
 from .sources.takeout import TakeoutSourceError
@@ -366,6 +368,72 @@ def authorize_youtube(args: argparse.Namespace) -> None:
     except YouTubeDataApiError as exc:
         raise SystemExit(str(exc)) from exc
     print(f"Saved YouTube Data API OAuth token to {token_path}")
+
+
+def collect_my_activity(args: argparse.Namespace) -> dict[str, Any]:
+    if args.max_pages < 1:
+        raise SystemExit("--max-pages must be at least 1")
+    try:
+        if args.html:
+            if args.max_pages != 1:
+                raise SystemExit("--html supports only --max-pages 1")
+            if not args.html.is_file():
+                raise SystemExit(f"My Activity HTML file not found: {args.html}")
+            pages = [parse_saved_activity_page(args.html.read_text(encoding="utf-8", errors="replace"))]
+        else:
+            pages = fetch_my_activity_pages(
+                args.cookies, max_pages=args.max_pages, proxy_url=configured_proxy(args.config_data),
+            )
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise SystemExit(str(exc)) from exc
+
+    watch_events, subscription_events = activity_events(pages)
+    if not watch_events and not subscription_events:
+        raise SystemExit("The fetched My Activity pages contained no relevant YouTube events")
+
+    with closing(connect(args.db)) as conn, conn:
+        stats = save_my_activity_events(
+            conn, watch_events, subscription_events, effective_display_timezone(args.config_data),
+        )
+
+    records = sum(page.activity_records for page in pages)
+    overlap = (
+        "first collection"
+        if stats["first_collection"]
+        else f"{stats['overlap_events']} overlapping events"
+    )
+    print(
+        f"Collected {stats['watch_inserted']} new exact watch events and "
+        f"{stats['subscription_inserted']} new subscription events in {args.db}; "
+        f"{len(pages)} page(s) contained {records} "
+        f"activity records, {stats['watch_events']} watched events, and "
+        f"{stats['subscription_events']} subscription events "
+        f"({overlap})."
+    )
+    continuation_remaining = bool(pages[-1].continuation_token)
+    stats.update(
+        {
+            "pages_fetched": len(pages),
+            "activity_records": records,
+            "continuation_remaining": continuation_remaining,
+            "coverage_gap": bool(
+                not stats["first_collection"] and not stats["overlap_events"]
+            ),
+        }
+    )
+    if stats["coverage_gap"]:
+        print(
+            "Warning: this collection did not overlap stored My Activity events; "
+            "a collection gap may exist. Received events were preserved."
+        )
+    if continuation_remaining:
+        print(
+            "Older activity remains available. Increase --max-pages for a deeper "
+            "bounded backfill."
+        )
+    else:
+        print("Reached the end of the available My Activity history.")
+    return stats
 
 
 def collect_youtube_data_api(args: argparse.Namespace) -> dict[str, int]:
