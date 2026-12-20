@@ -88,7 +88,8 @@ class ClipWorker(_ThreadWorkerLifecycle):
         video_thumb_dir = video_thumb_dir or db_path.parent / ThumbnailKind.VIDEO
         conn = connect(db_path)
         try:
-            if not cookie_file.is_file():
+            has_cookies = cookie_file.is_file()
+            if not has_cookies:
                 with conn:
                     record_cookie_auth_status(
                         conn,
@@ -96,7 +97,7 @@ class ClipWorker(_ThreadWorkerLifecycle):
                         "missing",
                         "YouTube cookie file is not configured.",
                     )
-            if cookie_file.exists():
+            else:
                 session = youtube_session_status(
                     cookie_file,
                     verify_remote=False,
@@ -157,7 +158,15 @@ class ClipWorker(_ThreadWorkerLifecycle):
                 return
 
             opener = load_cookie_opener(cookie_file, proxy_url)
-            metadata = fetch_clip_metadata(opener, clip_id)
+            metadata = fetch_clip_metadata(opener, clip_id, require_authenticated=has_cookies)
+            if self._stop.is_set():
+                return
+            if metadata.get("fetch_status") in {"error", "unavailable"}:
+                with conn:
+                    save_clip_metadata(conn, metadata, fetched=True)
+                    remove_worker_queue_entry(conn, queue_id)
+                    log_worker_event(conn, run_id, "clip warn", metadata["fetch_error"], clip_id)
+                return
             source_video_id = str(metadata.get("source_video_id") or "").strip()
             source_thumbnail_url = str(metadata.get("source_thumbnail_url") or "").strip()
             if source_video_id and source_thumbnail_url:
@@ -187,22 +196,23 @@ class ClipWorker(_ThreadWorkerLifecycle):
                     video_thumb_dir,
                     referer_url=f"https://www.youtube.com/clip/{clip_id}",
                 )
+            if self._stop.is_set():
+                return
             with conn:
-                if cookie_file.is_file():
+                if has_cookies and metadata.get("availability") != "unknown":
                     record_cookie_auth_status(
                         conn,
                         "youtube",
                         "valid",
                         "Authenticated YouTube clip request accepted.",
                     )
-                existing = conn.execute(
-                    "SELECT source_video_id FROM clips WHERE clip_id = ?",
-                    (clip_id,),
-                ).fetchone()
-                if not source_video_id and existing:
-                    metadata["source_video_id"] = existing["source_video_id"] or ""
-                    source_video_id = str(metadata["source_video_id"] or "")
                 save_clip_metadata(conn, metadata, fetched=True)
+                # The stored link can drive follow-ups, not identify fields from this response.
+                if not source_video_id:
+                    source_video_id = conn.execute(
+                        "SELECT COALESCE(source_video_id, '') FROM clips WHERE clip_id = ?",
+                        (clip_id,),
+                    ).fetchone()[0]
                 if plugin_manager is not None and source_video_id:
                     plugin_manager.enqueue_hook(
                         conn,
@@ -269,21 +279,9 @@ class ClipWorker(_ThreadWorkerLifecycle):
                 return
             with conn:
                 if clip_id:
-                    existing = conn.execute(
-                        "SELECT source_video_id FROM clips WHERE clip_id = ?",
-                        (clip_id,),
-                    ).fetchone()
                     save_clip_metadata(
                         conn,
-                        {
-                            "clip_id": clip_id,
-                            "source_video_id": (
-                                existing["source_video_id"] or "" if existing else ""
-                            ),
-                            "availability": "unavailable",
-                            "fetch_status": "error",
-                            "fetch_error": str(exc),
-                        },
+                        {"clip_id": clip_id, "fetch_status": "error", "fetch_error": str(exc)},
                         fetched=True,
                     )
                 remove_worker_queue_entry(conn, queue_id)

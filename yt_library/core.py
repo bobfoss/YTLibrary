@@ -92,6 +92,7 @@ from .library.channels import (
     merge_channel_metadata,
     normalize_channel_notification_level,
 )
+from .library.clips import clip_page_availability
 from .library.playlists import (
     PLAYLIST_MATCH_TYPE_NOTES as PLAYLIST_MATCH_TYPE_NOTES,
     playlist_match_type_label as playlist_match_type_label,
@@ -4075,15 +4076,40 @@ def parse_clip_page(
     config = _clip_config(player_response) or _clip_config(initial_data)
     details = player_response.get("videoDetails")
     details = details if isinstance(details, dict) else {}
-    microformat = player_response.get("microformat", {}).get("playerMicroformatRenderer", {})
-    microformat = microformat if isinstance(microformat, dict) else {}
+    microformat = _first_youtube_renderer(player_response.get("microformat"), "playerMicroformatRenderer")
     playability = player_response.get("playabilityStatus")
     playability = playability if isinstance(playability, dict) else {}
     source_video_id = str(details.get("videoId") or "").strip()
+    observed_id = str(config.get("postId") or "").strip()
+    availability = clip_page_availability(
+        clip_id,
+        observed_id=observed_id,
+        has_attribution=bool(attribution),
+        source_video_id=source_video_id,
+        status=str(playability.get("status") or ""),
+        reason=text_from_runs(playability.get("reason")),
+    )
+    if availability == "unknown" and observed_id == clip_id and attribution:
+        return {
+            "clip_id": clip_id,
+            "title": text_from_runs(attribution.get("title")).strip(),
+            "start_ms": int(config.get("startTimeMs") or 0),
+            "end_ms": int(config.get("endTimeMs") or 0),
+            "availability": availability,
+            "fetch_status": "ok",
+            "fetch_error": "",
+        }
+    if availability != "active":
+        return {
+            "clip_id": clip_id,
+            "availability": availability,
+            "fetch_status": "unavailable" if availability == "unavailable" else "error",
+            "fetch_error": "Clip unavailable" if availability == "unavailable" else "Clip metadata inconclusive",
+        }
     source = WatchAvailability.from_metadata({
         "video_id": source_video_id,
         **_watch_access_fields(initial_data, playability, microformat, details),
-    }) if source_video_id else WatchAvailability("", None)
+    })
     owner_title, owner_channel_id, owner_channel_url = _channel_from_runs(
         attribution.get("author")
         or attribution.get("authorText")
@@ -4118,7 +4144,6 @@ def parse_clip_page(
         source_thumbnail.get("thumbnails", []) if isinstance(source_thumbnail, dict) else []
     )
     view_count_text, clipped_at_text = _clip_created_metadata(attribution)
-    availability = "active" if attribution and source_video_id else "unavailable"
     return {
         "clip_id": clip_id,
         "title": text_from_runs(attribution.get("title") or {}).strip(),
@@ -4153,8 +4178,8 @@ def parse_clip_page(
         "clipped_at_text": clipped_at_text,
         "thumbnail_url": pick_thumbnail(source_thumbnails),
         "availability": availability,
-        "fetch_status": "ok" if availability == "active" else "unavailable",
-        "fetch_error": "" if availability == "active" else "Clip metadata unavailable",
+        "fetch_status": "ok",
+        "fetch_error": "",
     }
 
 
@@ -4196,10 +4221,14 @@ def fetch_current_youtube_clips(
 def fetch_clip_metadata(
     opener: urllib.request.OpenerDirector,
     clip_id: str,
+    *,
+    require_authenticated: bool = False,
 ) -> dict[str, Any]:
     clip_id = extract_clip_id(clip_id) or clip_id.strip()
     url = f"https://www.youtube.com/clip/{urllib.parse.quote(clip_id)}"
     page = request_text(opener, url)
+    if require_authenticated and youtube_page_login_state(page) is False:
+        raise youtube_authentication_error(page, "clip page")
     return parse_clip_page(
         extract_json_assignment(page, "ytInitialData"),
         extract_json_assignment(page, "ytInitialPlayerResponse"),

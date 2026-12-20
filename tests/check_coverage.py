@@ -167,6 +167,7 @@ PROTECTED = {
     "yt_library/core.py::fetch_current_youtube_clips", "yt_library/core.py::parse_clip_grid_renderer",
     "yt_library/core.py::_clip_ownership", "yt_library/core.py::_clip_view_count",
     "yt_library/core.py::parse_clip_page", "yt_library/core.py::fetch_clip_metadata",
+    "yt_library/library/clips.py",
     "yt_library/core.py::save_clip_metadata", "yt_library/core.py::save_discovered_clips",
     "yt_library/core.py::_clip_created_metadata", "yt_library/core.py::_channel_from_runs",
     "yt_library/core.py::watch_playability_availability", "yt_library/core.py::extract_watch_metadata",

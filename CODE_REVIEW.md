@@ -336,6 +336,7 @@ checks when evaluating that boundary; see [remaining work](TODO.md).
 | P36 | Playlist, plugin and diagnostic yt-dlp setup was duplicated. A newly created cookie file could be blamed for an earlier anonymous request. | [Cross-entry tests](tests/test_ytdlp.py) exercise a single disposable session per call, host options, cookie replacement, retry differences, stop and error handling. |
 | P37 | Clip discovery could publish partial order and queue scans after a repeated token or Stop. | [Discovery tests](tests/test_feed_discovery.py) exercise the shared History, playlist and Clip pagination guards, embedded Clip data, malformed pages, sign-out, retry and final-page cancellation. |
 | P38 | With no player verdict, watch titles implied playable and Clip sources implied unavailable. Bare error codes and accessible membership badges also diverged. | [Paired player fixtures](tests/test_clip_observations.py) check direct and Clip-source reads, preserve unknown observations and verify both badge formats against stored detail rows. |
+| P39 | A Clip timeout or unrelated page marked it unavailable, touched a previously linked video and could start more work. | [Worker tests](tests/test_clip_jobs.py) and [page fixtures](tests/test_clip_observations.py) separate inconclusive, explicit removal, restoration, ID mismatch, sparse identity, authentication failure and cancellation. Compare the entire source row before and after. |
 
 ## Workflow inventory
 

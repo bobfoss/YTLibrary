@@ -92,20 +92,11 @@ class ClipJobTests(unittest.TestCase):
         self.assertEqual([r["video_id"] for r in core.metadata_queue_rows(self.db)], [VIDEO])
         self.images.assert_not_called()
 
-    def test_fetch_failure_keeps_subject_and_source_but_consumes_the_attempt(self) -> None:
+    def test_failed_discovery_preserves_clips_but_consumes_the_attempt(self) -> None:
         self.feed.side_effect = TimeoutError("offline")
         self.run_job(self.enqueue(""))
         self.assertEqual(core.worker_queue_count(self.db), 0)
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM clips").fetchone()[0], 1)
-        self.fetch.side_effect = TimeoutError("offline")
-        for clip_id, source in ((CLIP, VIDEO), (NEW_CLIP, "")):
-            with self.subTest(clip_id=clip_id):
-                self.run_job(self.enqueue(clip_id))
-                self.assertEqual(tuple(self.db.execute(
-                    "SELECT COALESCE(source_video_id,''), fetch_status, fetch_error FROM clips WHERE clip_id=?",
-                    (clip_id,),
-                ).fetchone()), (source, "error", "offline"))
-                self.assertEqual(core.worker_queue_count(self.db), 0)
         self.manager.enqueue_hook.assert_not_called()
 
     def test_local_authentication_failure_does_not_start_request_or_consume_job(self) -> None:
@@ -150,3 +141,114 @@ class ClipJobTests(unittest.TestCase):
             VIDEO + ".png", "UCowner_channel.png", "UCsource_channel.png",
         })
         self.assertEqual([r["video_id"] for r in core.metadata_queue_rows(self.db)], [VIDEO])
+
+    def test_scan_error_records_only_the_attempt_never_a_source_observation(self) -> None:
+        self.fetch.side_effect = TimeoutError("interrupted")
+        with self.db:
+            self.db.execute("UPDATE clips SET note='keep me', last_seen_at='2026-01-01T00:00:00Z' WHERE clip_id=?", (CLIP,))
+        source = self.db.execute("SELECT * FROM videos WHERE video_id=?", (VIDEO,)).fetchone()
+        for clip_id, expected in ((CLIP, "active"), (NEW_CLIP, "unknown")):
+            with self.subTest(clip=clip_id):
+                self.run_job(self.enqueue(clip_id))
+                row = self.db.execute("SELECT * FROM clips WHERE clip_id=?", (clip_id,)).fetchone()
+                self.assertEqual((row["availability"], row["fetch_status"], row["fetch_error"]),
+                                 (expected, "error", "interrupted"))
+                self.assertTrue(row["fetched_at"])
+                self.assertEqual(row["source_video_id"], VIDEO if clip_id == CLIP else None)
+                self.assertEqual(self.db.execute("SELECT * FROM videos WHERE video_id=?", (VIDEO,)).fetchone(), source)
+                self.assertEqual(core.worker_queue_count(self.db), 0)
+        self.assertEqual(tuple(self.db.execute(
+            "SELECT source_video_id,title,note,last_seen_at FROM clips WHERE clip_id=?", (CLIP,),
+        ).fetchone()), (VIDEO, "Amber excerpt", "keep me", "2026-01-01T00:00:00Z"))
+        self.manager.enqueue_hook.assert_not_called()
+
+    def test_sparse_clip_does_not_apply_unidentified_evidence_to_a_known_source(self) -> None:
+        self.fetch.return_value = {
+            "clip_id": CLIP, "title": "Updated", "source_title": "Wrong title", "source_reaction": "DISLIKE",
+            "source_is_playable": 0, "source_availability": "unavailable",
+        }
+        source = self.db.execute("SELECT * FROM videos WHERE video_id=?", (VIDEO,)).fetchone()
+        self.run_job(self.enqueue())
+        self.assertEqual(self.db.execute("SELECT * FROM videos WHERE video_id=?", (VIDEO,)).fetchone(), source)
+        self.assertEqual([r["video_id"] for r in core.metadata_queue_rows(self.db)], [VIDEO])
+        self.assertEqual(self.manager.enqueue_hook.call_args.args[2]["source_video_id"], [VIDEO])
+        self.assertEqual(tuple(self.db.execute("SELECT title, source_video_id FROM clips").fetchone()), ("Updated", VIDEO))
+
+    def test_stop_during_metadata_or_artwork_keeps_scan_without_publishing(self) -> None:
+        row = self.enqueue()
+        before = self.db.execute("SELECT * FROM clips").fetchall()
+        metadata = {"clip_id": CLIP, "title": "Changed", "source_video_id": VIDEO,
+                    "source_thumbnail_url": "https://example.test/cover"}
+        for when in ("metadata", "artwork"):
+            with self.subTest(when=when):
+                self.worker._stop.clear()
+                self.images.reset_mock()
+
+                def stop(*args, **kwargs):
+                    self.worker._stop.set()
+                    return metadata.copy() if when == "metadata" else (b"test", "image/png")
+
+                self.fetch.side_effect = stop if when == "metadata" else None
+                self.fetch.return_value = metadata.copy()
+                self.images.side_effect = stop
+                self.run_job(row)
+                self.assertEqual(self.images.call_count, int(when == "artwork"))
+                self.assertEqual(self.db.execute("SELECT * FROM clips").fetchall(), before)
+                self.assertEqual([r["queue_id"] for r in core.worker_queue_rows(self.db)], [row["queue_id"]])
+                self.manager.enqueue_hook.assert_not_called()
+
+    def test_failed_or_removed_clip_cannot_start_followups_or_confirm_authentication(self) -> None:
+        self.paths.youtube_cookies.touch()
+        self.fetch.side_effect = core.fetch_clip_metadata
+        with self.db:
+            core.record_cookie_auth_status(self.db, "youtube", "missing")
+        original_auth = core.cookie_auth_statuses(self.db)["youtube"]
+        source = self.db.execute("SELECT * FROM videos WHERE video_id=?", (VIDEO,)).fetchone()
+        for page, availability, status in (
+            ("<title>YouTube</title>", "active", "error"),
+            ('var ytInitialPlayerResponse = {"playabilityStatus": {"status": "ERROR",'
+             ' "reason": "This clip is unavailable"}};', "unavailable", "unavailable"),
+            ("", "unavailable", "error"),
+        ):
+            with self.subTest(status=status, availability=availability), patch.object(core, "request_text", return_value=page):
+                self.run_job(self.enqueue())
+                self.assertEqual(tuple(self.db.execute(
+                    "SELECT availability,fetch_status,source_video_id FROM clips WHERE clip_id=?", (CLIP,),
+                ).fetchone()), (availability, status, VIDEO))
+                self.assertEqual(core.cookie_auth_statuses(self.db)["youtube"], original_auth)
+                self.assertEqual(self.db.execute("SELECT * FROM videos WHERE video_id=?", (VIDEO,)).fetchone(), source)
+                self.assertEqual(core.worker_queue_count(self.db), 0)
+                self.assertEqual(self.db.execute(
+                    "SELECT level FROM metadata_worker_log ORDER BY id DESC LIMIT 1",
+                ).fetchone()[0], "clip warn")
+                self.manager.enqueue_hook.assert_not_called()
+
+    def test_explicit_signout_with_configured_cookies_retains_the_clip(self) -> None:
+        self.paths.youtube_cookies.touch()
+        self.fetch.side_effect = core.fetch_clip_metadata
+        row = self.enqueue()
+        before = self.db.execute("SELECT * FROM clips").fetchall()
+        with patch.object(core, "request_text", return_value='{"LOGGED_IN":false}'):
+            self.run_job(row)
+        self.assertTrue(self.worker.blocked_reason())
+        self.assertTrue(core.external_service_block(self.db, "youtube")["blocked"])
+        self.assertEqual([r["queue_id"] for r in core.worker_queue_rows(self.db)], [row["queue_id"]])
+        self.assertEqual(self.db.execute("SELECT * FROM clips").fetchall(), before)
+
+    def test_matching_clip_without_source_can_update_bounds_but_cannot_modify_video(self) -> None:
+        self.paths.youtube_cookies.touch()
+        self.fetch.side_effect = core.fetch_clip_metadata
+        source = self.db.execute("SELECT * FROM videos WHERE video_id=?", (VIDEO,)).fetchone()
+        page = (
+            'var ytInitialData = {"clipAttributionRenderer": {"title": "Retitled"},'
+            ' "clipConfig": {"postId": "' + CLIP + '", "startTimeMs": "50", "endTimeMs": "60"}};'
+            'var ytInitialPlayerResponse = {"playabilityStatus": {"status": "ERROR", "reason": "Video unavailable"}};'
+        )
+        with patch.object(core, "request_text", return_value=page):
+            self.run_job(self.enqueue())
+        self.assertEqual(tuple(self.db.execute(
+            "SELECT title,start_ms,end_ms,source_video_id,availability FROM clips WHERE clip_id=?", (CLIP,),
+        ).fetchone()), ("Retitled", 50, 60, VIDEO, "active"))
+        self.assertEqual(self.db.execute("SELECT * FROM videos WHERE video_id=?", (VIDEO,)).fetchone(), source)
+        self.assertEqual([r["video_id"] for r in core.metadata_queue_rows(self.db)], [VIDEO])
+        self.manager.enqueue_hook.assert_called_once()

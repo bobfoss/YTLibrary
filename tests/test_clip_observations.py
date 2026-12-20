@@ -123,8 +123,13 @@ class ClipObservationTests(unittest.TestCase):
     def test_unidentified_clip_source_does_not_carry_a_playability_verdict(self) -> None:
         player = {"playabilityStatus": {"status": "UNPLAYABLE", "reason": "Video was removed"}}
         record = core.parse_clip_page(clip_data(), player, CLIP)
-        self.assertEqual((record["source_video_id"], record["source_availability"], record["source_is_playable"]),
-                         ("", "", None))
+        self.assertEqual(record["availability"], "unknown")
+        self.assertFalse(any(key.startswith("source_") for key in record))
+        with self.db:
+            core.save_clip_metadata(self.db, record, fetched=True)
+        item = self.detail()
+        self.assertEqual((item["title"], item["start_ms"], item["source_video_id"], item["availability"]),
+                         ("Example Clip", 8100, VIDEO, "active"))
 
     def test_active_member_badge_wins_on_both_paths_and_can_clear(self) -> None:
         player = {"videoDetails": {"videoId": VIDEO}, "playabilityStatus": {"status": "OK"}}
@@ -141,3 +146,40 @@ class ClipObservationTests(unittest.TestCase):
                     core.save_clip_metadata(self.db, core.parse_clip_page(data, player, CLIP), fetched=True)
                 item = self.detail()
                 self.assertEqual((item["source_availability"], item["source_is_playable"]), (expected, 1))
+
+    def test_partial_or_mismatched_pages_cannot_replace_the_requested_clip_or_source(self) -> None:
+        player = {"videoDetails": {"videoId": "example0003"}, "playabilityStatus": {"status": "OK"}}
+        other = {"postId": "UgkxWrongClip", "startTimeMs": 12}
+        for data, response in (
+            ({}, {}), ({}, player),
+            (clip_data(), {**player, "clipConfig": other}),
+            ({**clip_data(), "clipConfig": other}, player),
+            ({}, {"playabilityStatus": {"status": "ERROR", "reason": "Video unavailable"}}),
+        ):
+            with self.subTest(data=data, player=response):
+                record = core.parse_clip_page(data, response, CLIP)
+                self.assertEqual((record["availability"], record["fetch_status"]), ("unknown", "error"))
+                with self.db:
+                    core.save_clip_metadata(self.db, record, fetched=True)
+                item = self.detail()
+                self.assertEqual((item["title"], item["availability"], item["source_video_id"], item["start_ms"]),
+                                 ("Amber excerpt", "active", VIDEO, 5000))
+                self.assertEqual(self.db.execute(
+                    "SELECT availability FROM videos WHERE video_id='example0003'",
+                ).fetchone()[0], "unavailable")
+
+    def test_explicit_clip_loss_and_restoration_leave_source_independent(self) -> None:
+        for reason in ("Clip unavailable", "This clip is no longer available."):
+            with self.subTest(reason=reason):
+                title = self.detail()["title"]
+                missing = {"playabilityStatus": {"status": "ERROR", "reason": reason}}
+                with self.db:
+                    core.save_clip_metadata(self.db, core.parse_clip_page({}, missing, CLIP), fetched=True)
+                item = self.detail()
+                self.assertEqual((item["availability"], item["fetch_status"], item["source_availability"]),
+                                 ("unavailable", "unavailable", "public"))
+                self.assertEqual((item["source_video_id"], item["title"]), (VIDEO, title))
+                with self.db:
+                    player = {"videoDetails": {"videoId": VIDEO}}
+                    core.save_clip_metadata(self.db, core.parse_clip_page(clip_data(), player, CLIP), fetched=True)
+                self.assertEqual(self.detail()["availability"], "active")
