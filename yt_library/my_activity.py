@@ -5,10 +5,7 @@ from __future__ import annotations
 import hashlib
 import http.cookiejar
 import json
-import os
 import re
-import tempfile
-import threading
 import time
 import urllib.error
 import urllib.parse
@@ -19,6 +16,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
+from .cookie_files import (
+    CookieFileError, CookieFileVersion, cookie_version, load_netscape_jar, save_rotated_cookies,
+)
 from .network import socks5_proxy_handlers
 from .request_pacing import open_with_request_pacing
 
@@ -34,7 +34,6 @@ _WIZ_GLOBAL_PATTERN = re.compile(r"\bWIZ_global_data\s*=\s*")
 _REQUEST_PATTERN = re.compile(r"\brequest\s*:\s*")
 _MIN_ACTIVITY_TIMESTAMP_US = 946_684_800_000_000
 _MAX_ACTIVITY_TIMESTAMP_US = 4_102_444_800_000_000
-_COOKIE_SAVE_LOCK = threading.Lock()
 
 
 class MyActivityError(RuntimeError):
@@ -64,7 +63,7 @@ class MyActivityHttpSession:
     opener: Any
     cookie_jar: http.cookiejar.MozillaCookieJar
     cookie_path: Path
-    original_mtime_ns: int
+    original_version: CookieFileVersion
 
 
 @dataclass(frozen=True)
@@ -548,10 +547,12 @@ def _my_activity_opener(
 ) -> MyActivityHttpSession:
     if not cookie_path.is_file():
         raise MyActivityError(f"My Activity cookie file not found: {cookie_path}")
-    cookie_jar = http.cookiejar.MozillaCookieJar(str(cookie_path))
     try:
-        cookie_jar.load(ignore_discard=True, ignore_expires=False)
-    except (http.cookiejar.LoadError, OSError) as exc:
+        version = cookie_version(cookie_path)
+        cookie_jar = load_netscape_jar(cookie_path, include_expired=False)
+        if version != cookie_version(cookie_path):
+            raise MyActivityError("My Activity cookies changed while loading; retry with the current export")
+    except (CookieFileError, OSError) as exc:
         raise MyActivityError(
             f"Could not load Netscape-format My Activity cookies from {cookie_path}: {exc}"
         ) from exc
@@ -570,38 +571,14 @@ def _my_activity_opener(
         ),
         cookie_jar=cookie_jar,
         cookie_path=cookie_path,
-        original_mtime_ns=cookie_path.stat().st_mtime_ns,
+        original_version=version,
     )
 
 
 def _save_refreshed_cookies(session: MyActivityHttpSession) -> bool:
     """Persist server-issued cookie rotation without overwriting a newer Admin upload."""
 
-    with _COOKIE_SAVE_LOCK:
-        try:
-            if session.cookie_path.stat().st_mtime_ns != session.original_mtime_ns:
-                return False
-        except OSError:
-            return False
-        handle = tempfile.NamedTemporaryFile(
-            prefix=f".{session.cookie_path.name}.",
-            suffix=".tmp",
-            dir=session.cookie_path.parent,
-            delete=False,
-        )
-        temp_path = Path(handle.name)
-        handle.close()
-        try:
-            session.cookie_jar.save(
-                str(temp_path),
-                ignore_discard=True,
-                ignore_expires=False,
-            )
-            os.replace(temp_path, session.cookie_path)
-        finally:
-            if temp_path.exists():
-                temp_path.unlink()
-        return True
+    return save_rotated_cookies(session.cookie_jar, session.cookie_path, session.original_version)
 
 
 def _request_headers() -> dict[str, str]:

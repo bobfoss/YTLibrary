@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import re
 import threading
 import time
@@ -10,6 +9,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+from .cookie_files import cookie_content_digest
 from .core import (
     extract_json_assignment, load_cookie_jar, request_bytes, walk,
     youtube_page_is_authenticated,
@@ -42,7 +42,7 @@ def account_channel_id(initial_data: dict[str, Any]) -> str:
 
 def cookie_observation_key(cookie_file: Path, proxy_url: str) -> tuple[str, str, bytes]:
     """Invalidate in-memory observations on a path, proxy or cookie-content change."""
-    return str(cookie_file.resolve()), proxy_url, hashlib.sha256(cookie_file.read_bytes()).digest()
+    return str(cookie_file.resolve()), proxy_url, cookie_content_digest(cookie_file)
 
 
 class YoutubeAccountIdentity:

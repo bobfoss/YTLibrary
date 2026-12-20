@@ -116,6 +116,11 @@ not block a second dispatcher. Every module in [workers](../yt_library/workers/)
 is protected at 100% statements and branches. Mock collaborators at their
 lookup site, including both job modules for a mixed queue.
 
+[Cookie validation](test_cookie_files.py) and [My Activity rotation](test_activity_rotation.py)
+use only synthetic files. Interleave a real Admin upload with worker staging
+and plugin sessions. Check unchanged timestamps, parse-time replacements,
+concurrent rotations, deleted files and cleanup after failure.
+
 [Feed discovery](test_feed_discovery.py) exercises raw synthetic page sequences
 through the real worker and CLI write paths. Compare stored rows, tombstones,
 queue retention and logs on cancellation, malformed or repeated continuations,
@@ -252,7 +257,7 @@ move. Paths are repository-relative with forward slashes.
 - **Goal:** at least 95% of executable statements **and** branches across
   production Python, aiming for 100% of reachable behavior. No broad
   architectural rewrite before the safety net is ready.
-- **Current floor:** 88.4% statements and 81.5% branches independently.
+- **Current floor:** 88.7% statements and 81.7% branches independently.
   Raise these as durable gains land. Do not lower them or drop untested files
   for a green result. [The checker](check_coverage.py) inventories root Python,
   the application and Python scripts recursively, including unimported files.

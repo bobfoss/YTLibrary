@@ -9,8 +9,8 @@ import tempfile
 
 
 # Ratchet independently as characterization grows. These are floors, not targets.
-STATEMENT_FLOOR = 88.4
-BRANCH_FLOOR = 81.5
+STATEMENT_FLOOR = 88.7
+BRANCH_FLOOR = 81.7
 PROTECTED = {
     "yt_library/playlist_dates.py",
     "yt_library/links.py",
@@ -55,6 +55,8 @@ PROTECTED = {
     "yt_library/plugins.py::PluginWorkerRuntime.log", "yt_library/plugins.py::PluginWorkerRuntime._interrupt_access_failure",
     "yt_library/plugin_transport.py", "yt_library/core.py::request_bytes",
     "yt_library/network.py::read_response_bytes",
+    "yt_library/cookie_files.py", "yt_library/my_activity.py::_my_activity_opener",
+    "yt_library/my_activity.py::_save_refreshed_cookies",
     "yt_library/core.py::request_youtubei_json",
     "yt_library/plugins.py::PluginManager.enqueue_process", "yt_library/plugins.py::PluginManager.enqueue_hook",
     "yt_library/plugins.py::PluginWorkerRuntime.enqueue_process", "yt_library/plugins.py::_normalize_plugin_task",

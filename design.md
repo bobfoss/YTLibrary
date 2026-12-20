@@ -161,6 +161,13 @@ discovered from a video use the same library's Archivarix cookie and proxy
 for optional fallback. A caller without that binding uses anonymous fallback,
 never a credential from the checkout or the YouTube session.
 
+Admin and My Activity publish through [the same file owner](yt_library/cookie_files.py).
+Capture the export revision around parsing, including identity, timestamp and
+contents. Stage a rotated jar outside the publication lock. Recheck its
+revision at replacement; a newer upload or rotation wins, and a removed
+export stays absent. This coordinates writers within the host, not external
+processes. Never include a malformed cookie row in a diagnostic.
+
 Different database filenames alone do not isolate two configurations.
 Before concurrent tests, use the [offline storage comparison](tests/README.md#offline-libraries).
 It reports overlapping configured locations, including SQLite sidecars,
