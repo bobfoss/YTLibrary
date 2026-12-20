@@ -7,6 +7,18 @@ import re
 import urllib.parse
 
 
+def is_youtube_clip_id(value: str) -> bool:
+    candidate = (value or "").strip().rstrip(",")
+    return len(candidate) != 11 and bool(
+        re.fullmatch(r"Ugk[A-Za-z0-9_-]+", candidate)
+    )
+
+
+def reject_clip_id_as_video(video_id: str) -> None:
+    if is_youtube_clip_id(video_id):
+        raise ValueError("YouTube clip IDs cannot be stored or queued as video IDs")
+
+
 def youtube_channel_id_from_url(value: str) -> str:
     value = (value or "").strip()
     if not value:

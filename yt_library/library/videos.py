@@ -7,7 +7,7 @@ from dataclasses import dataclass
 import re
 from typing import Any
 
-from ..broadcasts import effective_broadcast_status
+from .broadcasts import effective_broadcast_status
 from .playlists import PLAYLIST_MATCH_TYPE_NOTES
 
 

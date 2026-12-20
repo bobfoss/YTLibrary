@@ -24,7 +24,6 @@ from .search_request import (
     EntityFilters, ProviderMatches, SearchEvidence, SearchPage, SearchRequest, SearchScope, VideoFilters,
     bounded_partial_min_percent as _bounded_partial_min_percent,
 )
-from .broadcasts import display_broadcast_status_sql, effective_broadcast_status
 from .history_projection import (
     WATCH_SUMMARY_SQL, apply_history_metadata, history_video_metadata, listen_summaries, prepare_history,
     prepare_search_history,
@@ -35,6 +34,7 @@ from .history import (
     history_time_quality_label,
     history_time_quality_note,
 )
+from .library.broadcasts import display_broadcast_status_sql, effective_broadcast_status
 from .library.playlists import playlist_match_type_label, playlist_match_type_note
 from .library.videos import (
     video_availability_category as _video_availability_category,

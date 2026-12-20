@@ -25,13 +25,14 @@ from typing import Any, Iterable, NoReturn
 from . import plugin_transport
 from .database import connect
 from .core import YouTubeAuthenticationError, record_queue_rate_limit, record_youtube_access_failure
-from .broadcasts import effective_broadcast_status_sql
 from .history_projection import provider_history_event_id
+from .library.broadcasts import effective_broadcast_status_sql
 from .network import ytdlp_proxy_options
 from .plugin_storage import hosted_plugin_settings
 from .plugin_transport import PluginYoutubeSession as PluginYoutubeSession, YOUTUBE_VIDEO_ID
 from .request_pacing import QueueRateLimitStop, reports_http_429, request_paced_youtube_dl, stop_on_http_429
 from .search_hits import normalize_search_hit
+from .storage.entities import upsert_video
 from .time_utils import utc_now
 from .worker_runs import WorkerRunRecorder
 
@@ -409,7 +410,7 @@ class PluginWorkerRuntime:
 
     def discover_videos(self, videos: Iterable[Mapping[str, Any]]) -> int:
         """Add explicit discovered identities and queue metadata only for new videos."""
-        from .core import enqueue_metadata_item, upsert_video
+        from .core import enqueue_metadata_item
 
         rows = list(videos)
         if len(rows) > 1000:

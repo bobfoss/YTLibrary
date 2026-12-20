@@ -62,12 +62,14 @@ The compatibility CLI shim is `yt_library_manager.py`. Use these owners in
 | Commands, library paths, settings and shared preference writes | `cli.py`, `application/paths.py`, `config.py` |
 | Thumbnail publication, stored routes and file resolution | `thumbnails.py` |
 | Fresh SQLite schema and in-place upgrades | `schema.sql`, `schema.py`, `database.py` |
-| Acquisition, SQLite write adapters and queue planning | `core.py`, `youtube_data_api.py` |
+| Acquisition, integration writes and queue planning | `core.py`, `youtube_data_api.py` |
+| Canonical video and channel SQLite writes | `storage/entities.py` |
 | My Activity response checks, events and pagination for CLI, worker and plugin sessions | `sources/my_activity.py` |
 | Takeout archive selection, playlist, subscription and watch-history readers | `sources/takeout.py` |
 | External media links and channel references | `links.py` |
 | UTC instants, timezone validation and local calendar dates | `time_utils.py` |
-| Source priority, observation authority and canonical classification | `library/videos.py`, `library/channels.py`, `library/playlists.py`, `library/recovery.py`, `broadcasts.py` |
+| Source priority, observation authority and canonical classification | `library/videos.py`, `library/channels.py`, `library/playlists.py`, `library/recovery.py`, `library/broadcasts.py` |
+| Time and configuration dependent broadcast scheduling | `broadcasts.py` |
 | Membership identity and date enrichment | `playlist_membership.py`, `playlist_dates.py` |
 | History identities, stored occurrence reconciliation and playback summaries | `history.py`, `history_reconciliation.py`, `history_projection.py` |
 | HTTP routing, search requests, read models, annotations and match evidence | `server.py`, `search_request.py`, `queries.py`, `annotations.py`, `search_hits.py` |
@@ -76,8 +78,8 @@ The compatibility CLI shim is `yt_library_manager.py`. Use these owners in
 | Browser, Admin and shared rendering | `templates/`; see [shared presentation](#shared-presentation) |
 
 Read models import labels, canonical classifiers and link helpers from their
-owners. Keep `queries.py` independent of the acquisition, database bootstrap
-and worker modules. Takeout readers may reuse those pure helpers, but never
+owners. Keep `queries.py` independent of configuration, acquisition,
+database bootstrap, writers and workers. Takeout readers may reuse pure helpers, but never
 decide where to persist evidence. Report an incomplete archive or missing
 watch source as `TakeoutSourceError`; the CLI owns process exit and Admin
 owns the HTTP response. Commit imported evidence together. Admin records
@@ -2202,7 +2204,7 @@ both directions.
 Keep source decisions in `yt_library/library/`. Pass observations, current
 values and any required timestamp in; do not open a database, fetch data or
 choose a library there. For example, `merge_video` returns only the columns
-owned by the source merge. The writer in `core.py` resolves references and
+owned by the source merge. The writer in `storage/entities.py` resolves references and
 applies those values on the caller's connection without committing. The
 caller owns the transaction, including related rows and any queue outcome.
 

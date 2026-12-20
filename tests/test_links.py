@@ -13,7 +13,8 @@ class LinkTests(unittest.TestCase):
 import sys
 from yt_library import queries
 assert queries.youtube_video_url("abc").endswith("?v=abc")
-assert not {"yt_library.core", "yt_library.workers", "yt_library.server", "yt_library.database"} & sys.modules.keys()
+for layer in ("core", "workers", "server", "database", "network", "broadcasts", "config", "storage"):
+    assert "yt_library." + layer not in sys.modules, layer
 """
         result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=15)
         self.assertEqual(result.returncode, 0, result.stderr)

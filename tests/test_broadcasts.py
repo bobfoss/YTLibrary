@@ -1,5 +1,7 @@
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+import sqlite3
 import tempfile
 import unittest
 
@@ -10,6 +12,7 @@ from yt_library.broadcasts import (
     effective_broadcast_status,
 )
 from yt_library.config import configured_broadcast_polling, normalize_config
+from yt_library.library import broadcasts
 from yt_library.plugins import PluginPlanningContext, _library_videos_by_id
 from tests.support import migrated_connection
 
@@ -38,6 +41,9 @@ class BroadcastPollingTests(unittest.TestCase):
         self.assertEqual(self.interval("upcoming", "2026-10-04T20:00:00Z"), 6)
         self.assertEqual(self.interval(), 1)
         self.assertEqual(self.interval(start="bad"), 1)
+        self.assertEqual(self.interval(start="invalid timestamp"), 1)
+        self.assertEqual(self.interval(start="2020-01-01T10:00:00"), 1)
+        self.assertEqual(self.interval(start="2020-01-01T10:00:00Z", watch="invalid timestamp"), 24)
         self.assertEqual(self.interval(start="2026-11-01T00:00:00Z"), 1)
 
     def test_date_only_recent_watch_uses_display_timezone(self):
@@ -140,6 +146,19 @@ class BroadcastPollingTests(unittest.TestCase):
 
 
 class BroadcastAvailabilityTests(unittest.TestCase):
+    def test_storage_and_sql_share_broadcast_observation_semantics(self) -> None:
+        self.assertIs(effective_broadcast_status, broadcasts.effective_broadcast_status)
+        with closing(sqlite3.connect(":memory:")) as conn:
+            sql = f"""SELECT {broadcasts.effective_broadcast_status_sql()}
+                      FROM (SELECT ? AS broadcast_status, ? AS availability, ? AS is_playable) v"""
+            for availability in ("public", "unlisted", "unknown", "subscriber_only", "removed",
+                                 "deleted", "unavailable", "private", "premium_only", "needs_auth", None):
+                for playable in (None, 0, 1):
+                    for status in ("upcoming", "live", "ended", None):
+                        with self.subTest(availability=availability, playable=playable, status=status):
+                            self.assertEqual(conn.execute(sql, (status, availability, playable)).fetchone()[0],
+                                             effective_broadcast_status(status, availability, playable))
+
     def test_available_private_and_unobserved_are_not_cleared(self):
         self.assertEqual(effective_broadcast_status("live", "private", 1), "live")
         self.assertEqual(effective_broadcast_status("live", "unknown", None), "live")

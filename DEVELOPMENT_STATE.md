@@ -20,7 +20,7 @@ layout is not the current implementation map.
   bootstrap and in-place upgrades. See [release history](CHANGELOG.md).
 - [Field ownership](design.md#source-authority-and-derived-state) matters more
   than write order. Look in `yt_library/library/` for observation and merge
-  rules, `core.py` for the SQLite writers and the calling workflow for commit
+  rules, `storage/entities.py` for video and channel writes, and the calling workflow for commit
   or rollback. YouTube owns current video availability. Playlist retention
   and Archivarix recovery are independent evidence. A missing reaction or
   inconclusive channel page preserves the prior observation; an explicit

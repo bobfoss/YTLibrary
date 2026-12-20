@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import closing
 import tempfile
 import threading
 import unittest
@@ -162,6 +163,27 @@ class PluginServiceTests(unittest.TestCase):
             conn.close()
             with self.assertRaises(ValueError):
                 runtime.discover_videos([{"video_id": "https://example.com"}])
+
+    def test_video_discovery_checks_the_batch_before_committing_any_rows(self) -> None:
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "library.sqlite3"
+        conn = self.enterContext(closing(migrated_connection(path)))
+        runtime = PluginWorkerRuntime(
+            path, run_id="run", queue_id=1, plugin_id="sample", worker_id="fetch",
+            subject_id="item", stop_event=threading.Event(),
+        )
+        row = {"video_id": "abcdefghijk", "title": "x" * 2001}
+        with self.assertRaisesRegex(ValueError, "At most 1000"):
+            runtime.discover_videos(row for _ in range(1001))
+        with self.assertRaisesRegex(ValueError, "valid YouTube IDs"):
+            runtime.discover_videos([row, {"video_id": "bad"}])
+        with patch.object(core, "enqueue_metadata_item", side_effect=RuntimeError("queue unavailable")):
+            with self.assertRaisesRegex(RuntimeError, "queue unavailable"):
+                runtime.discover_videos([row])
+        self.assertEqual(conn.execute("SELECT COUNT(*) FROM videos").fetchone()[0], 0)
+        self.assertEqual(conn.execute("SELECT COUNT(*) FROM worker_queue").fetchone()[0], 0)
+        self.assertEqual(runtime.discover_videos(row for _ in range(1000)), 1)
+        self.assertEqual(conn.execute("SELECT title FROM videos").fetchone()[0], "x" * 2000)
+        self.assertEqual(conn.execute("SELECT COUNT(*) FROM worker_queue").fetchone()[0], 1)
 
     def test_highlighted_session_factory_and_same_plugin_followup(self):
         with tempfile.TemporaryDirectory() as temp:

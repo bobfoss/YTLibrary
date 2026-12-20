@@ -387,6 +387,9 @@ plugin in its own integration pass. Do not import sibling code into core tests.
   evidence on the supplied connection without loading the application, account
   or plugin host. [Calendar helpers](yt_library/time_utils.py) own the local
   day and timezone validation used by imports, configuration and Admin.
+  [Video and channel writers](yt_library/storage/entities.py) only need the
+  caller's connection. Both writers and queries can use [broadcast rules](yt_library/library/broadcasts.py)
+  without importing the polling schedule, configuration or network stack.
   `playlist_dates.py` still imports core locally for web transport and logging.
   Move dependencies to actual owners, not a generic utilities package.
 - **Existing seams to keep:** `database.py:35,236` handles connection and
@@ -466,6 +469,7 @@ create empty packages or rename everything now.
 ```text
 yt_library/
     application/  runtime.py  configuration.py  paths.py
+    storage/      entities.py
     library/      videos.py  channels.py  playlists.py  recovery.py  clips.py  history.py  annotations.py
     sources/      youtube.py  my_activity.py  takeout.py  archivarix.py  youtube_data_api.py
     queries/      search.py  filters.py  collections.py  history.py  details.py
