@@ -12,6 +12,7 @@ from tests.library_fixture import CHANNEL, CLIP, PLAYLIST, VIDEO, create_library
 from tests.test_plugins import FakeEntryPoint, FakePlugin
 from yt_library import annotations, core, queries, server, workers
 from yt_library.annotations import annotation_for_entity, save_entity_annotation
+from yt_library.application.paths import LibraryPaths
 from yt_library.config import ConfigStore, config_path, load_config
 from yt_library.database import connect
 from yt_library.plugins import PluginManager
@@ -147,10 +148,7 @@ class LibraryIsolationTests(unittest.TestCase):
             patch.object(server.WORKER_QUEUE_DISPATCHER, "start") as start,
             self.assertRaisesRegex(RuntimeError, "synthetic failure"),
         ):
-            server.enqueue_library_update(
-                self.first, config_path(self.amber, "youtube_cookies"),
-                config_path(self.amber, "video_thumbnail_dir"), self.amber,
-            )
+            server.enqueue_library_update(LibraryPaths.from_config(self.amber), self.amber)
         start.assert_not_called()
         with closing(connect(self.first)) as conn:
             self.assertEqual(core.worker_queue_count(conn), 0)

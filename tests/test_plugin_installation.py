@@ -11,6 +11,7 @@ from unittest.mock import Mock, patch
 
 from tests import test_plugin_packages
 from yt_library import plugin_installation as installation, plugin_packages as packages, server
+from yt_library.application.paths import LibraryPaths
 from yt_library.config import load_config
 
 
@@ -201,6 +202,7 @@ class InstallationTests(unittest.TestCase):
 
     def test_runtime_package_files_are_not_statically_served(self):
         handler = self.handler({})
+        handler.paths = LibraryPaths.from_config(load_config(server.ROOT / "missing-test-config.json"))
         for path in ("/.plugin-manager/operation.json", "/plugin-data/example/config.json", "/a/../.plugin-manager/operation.json"):
             self.assertIn(".not-a-served-plugin-resource", handler.translate_path(path))
 

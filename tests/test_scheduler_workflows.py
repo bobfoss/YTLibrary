@@ -8,7 +8,8 @@ from unittest.mock import Mock, patch
 
 from tests.library_fixture import create_library
 from yt_library import server
-from yt_library.config import config_path, load_config
+from yt_library.application.paths import LibraryPaths
+from yt_library.config import load_config
 
 
 class SchedulerTests(unittest.TestCase):
@@ -17,10 +18,7 @@ class SchedulerTests(unittest.TestCase):
         self.config = load_config(create_library(root / "scheduler"))
         self.config.update(update_frequency="hourly", archivarix_auto_retry=True)
         self.scheduler = server.UpdateScheduler()
-        self.args = (
-            config_path(self.config, "database"), config_path(self.config, "youtube_cookies"),
-            config_path(self.config, "video_thumbnail_dir"), self.config,
-        )
+        self.args = (LibraryPaths.from_config(self.config), self.config)
         self.thread = self.enterContext(patch.object(server.threading, "Thread"))
         self.scheduler.start(*self.args)
         self.addCleanup(self.scheduler.stop)

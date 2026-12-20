@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import Mock
 
 from yt_library import core, server
+from yt_library.application.paths import LibraryPaths
 from yt_library.config import load_config
 from yt_library.cookie_files import (
     COOKIE_CONFIG,
@@ -103,6 +104,7 @@ class CookieFileTests(unittest.TestCase):
             handler.path = "/api/admin/cookies/google"
             handler.db_path = db_path
             handler.config_data = config
+            handler.paths = LibraryPaths.from_config(config)
             handler.headers = {
                 "Content-Type": "text/plain; charset=utf-8",
                 "Content-Length": str(len(content)),
@@ -167,6 +169,7 @@ class CookieFileTests(unittest.TestCase):
             handler.path = "/api/admin/cookies/google"
             handler.db_path = db_path
             handler.config_data = config
+            handler.paths = LibraryPaths.from_config(config)
             handler.headers = {
                 "Content-Type": "text/plain; charset=utf-8",
                 "Content-Length": str(len(content)),

@@ -13,7 +13,8 @@ from unittest.mock import ANY, Mock, patch
 
 from tests.library_fixture import CHANNEL, CLIP, PLAYLIST, VIDEO, create_library
 from yt_library import annotations, core, server, workers
-from yt_library.config import ConfigStore, config_path, load_config
+from yt_library.application.paths import LibraryPaths
+from yt_library.config import ConfigStore, load_config
 from yt_library.plugins import PluginManager
 
 
@@ -21,7 +22,8 @@ class OfflineService:
     def __init__(self, config_file: Path) -> None:
         self.config = load_config(config_file)
         self.store = ConfigStore(self.config)
-        self.database = config_path(self.config, "database")
+        self.paths = LibraryPaths.from_config(self.config)
+        self.database = self.paths.database
         self.plugins = PluginManager(self.config, db_path=self.database, entry_points=[])
 
     def request(self, path: str, *, method: str = "GET", body: bytes = b"", **headers: str) -> HTTPResponse:
@@ -37,10 +39,8 @@ class OfflineService:
         with patch.object(server.LibraryHandler, "log_message"):
             server.LibraryHandler(
                 request, ("127.0.0.1", 12000), Mock(), directory=str(self.database.parent),
-                db_path=self.database, config_data=self.config, config_store=self.store,
-                cookie_file=config_path(self.config, "youtube_cookies"),
-                video_thumbs=config_path(self.config, "video_thumbnail_dir"),
-                takeout_dir=config_path(self.config, "takeout_dir"), plugin_manager=self.plugins,
+                paths=self.paths, library_id=self.paths.queue_identity(),
+                config_data=self.config, config_store=self.store, plugin_manager=self.plugins,
                 service_started_at="2026-07-02T12:00:00Z", restart_pending=lambda: False,
                 request_restart=Mock(side_effect=AssertionError("Unexpected restart")),
             )
@@ -188,10 +188,7 @@ class LibraryRouteTests(unittest.TestCase):
                         self.assertEqual(result["queue"]["source"], origin)
                     else:
                         with patch.object(server.threading, "Thread"):
-                            scheduler.start(
-                                service.database, config_path(cfg, "youtube_cookies"),
-                                config_path(cfg, "video_thumbnail_dir"), cfg, service.plugins,
-                            )
+                            scheduler.start(service.paths, cfg, service.plugins)
                         scheduler._next_run_at = datetime(2000, 1, 1, tzinfo=timezone.utc)
                         with patch.object(scheduler._stop, "is_set", side_effect=[False, True]):
                             scheduler._run()
@@ -202,8 +199,7 @@ class LibraryRouteTests(unittest.TestCase):
                 self.assertEqual(status["lastResult"]["source"], origin)
                 self.assertGreater(status["lastResult"]["inserted"], 0)
                 self.assertEqual(seen, [(
-                    service.database, config_path(cfg, "youtube_cookies"), config_path(cfg, "video_thumbnail_dir"),
-                    cfg, service.plugins, status["lastResult"]["inserted"],
+                    *service.paths.worker_args(cfg), service.plugins, status["lastResult"]["inserted"],
                 )])
 
     def run_due_update(self) -> None:
@@ -215,10 +211,7 @@ class LibraryRouteTests(unittest.TestCase):
         self.enterContext(patch.object(server, "WORKER_QUEUE_DISPATCHER", dispatcher))
         self.launch = self.enterContext(patch.object(dispatcher, "_start_background", return_value={"started": True}))
         with patch.object(server.threading, "Thread"):
-            scheduler.start(
-                self.amber.database, config_path(cfg, "youtube_cookies"),
-                config_path(cfg, "video_thumbnail_dir"), cfg, self.amber.plugins,
-            )
+            scheduler.start(self.amber.paths, cfg, self.amber.plugins)
         self.addCleanup(scheduler.stop)
         scheduler._next_run_at = datetime(2000, 1, 1, tzinfo=timezone.utc)
         with patch.object(scheduler._stop, "is_set", side_effect=[False, True]):
@@ -303,7 +296,7 @@ class LibraryRouteTests(unittest.TestCase):
 
     def test_retry_race_does_not_resume_queue_but_explicit_retry_still_can(self) -> None:
         cfg = self.cobalt.config
-        args = (self.cobalt.database, config_path(cfg, "youtube_cookies"), config_path(cfg, "video_thumbnail_dir"), cfg)
+        args = (self.cobalt.paths, cfg)
         with (
             patch.object(server, "archivarix_auto_retry_due", return_value=True),
             patch.object(server, "WORKER_QUEUE_DISPATCHER") as dispatcher,
@@ -316,7 +309,7 @@ class LibraryRouteTests(unittest.TestCase):
             self.assertTrue(manual["retried"])
             self.assertFalse(manual["cleared"])
             dispatcher.allow_archivarix_retry.assert_called_once_with()
-            dispatcher.start.assert_called_once_with(*args)
+            dispatcher.start.assert_called_once_with(*self.cobalt.paths.worker_args(cfg))
 
     def test_time_based_retry_clears_only_an_older_archivarix_hold(self) -> None:
         for service in (self.amber, self.cobalt):
@@ -330,14 +323,12 @@ class LibraryRouteTests(unittest.TestCase):
             for service in (self.cobalt, self.amber, self.amber):
                 cfg = service.config
                 result = server.retry_archivarix_queue(
-                    service.database, config_path(cfg, "youtube_cookies"), config_path(cfg, "video_thumbnail_dir"),
-                    cfg, plugin_manager=service.plugins, automatic=True,
+                    service.paths, cfg, plugin_manager=service.plugins, automatic=True,
                 )
                 self.assertEqual(result["retried"], result["cleared"])
             dispatcher.allow_archivarix_retry.assert_called_once_with()
             dispatcher.start.assert_called_once_with(
-                self.amber.database, config_path(self.amber.config, "youtube_cookies"),
-                config_path(self.amber.config, "video_thumbnail_dir"), self.amber.config, self.amber.plugins,
+                *self.amber.paths.worker_args(self.amber.config), self.amber.plugins,
             )
         for service in (self.amber, self.cobalt):
             status = self.api(service, "/api/admin/runtime/status")

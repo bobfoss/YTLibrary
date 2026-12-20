@@ -113,6 +113,9 @@ core to implement. Availability depends on the installed package and settings.
   Use the project virtual environment and `scripts\service.ps1`, including
   under the optional Windows service host. Recheck the listener, queue intent,
   backlog and holds rather than assuming a restart should start all work.
+- [Library paths and CLI dispatch](design.md#library-paths-and-cli-dispatch)
+  bind the scheduler and queue to the selected library. A reachable service
+  with an unknown or different identity is not an offline service.
 - [Initialize, Update and Rebuild](design.md#worker-model) share one planner.
   Update promotes its batch ahead of older backlog. It does not poll Liked
   videos or rescan ordinary playlists just because time passed. New history

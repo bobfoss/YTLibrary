@@ -1,0 +1,259 @@
+"""Exercise construction and target selection without a network listener."""
+
+from contextlib import chdir, closing, redirect_stdout
+from dataclasses import FrozenInstanceError, replace
+from io import StringIO
+import json
+from pathlib import Path
+import sqlite3
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from tests.library_fixture import create_library
+from tests.test_cookie_files import netscape_cookie
+from tests.test_library_routes import OfflineService
+from yt_library import cli, core, server, workers
+from yt_library.application.paths import BOUND_QUEUE_START, QUEUE_ID_HEADER, LibraryPaths
+from yt_library.config import config_path, load_config
+
+
+class ServiceEntryTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.config_file = create_library(self.root / "amber")
+        self.enterContext(redirect_stdout(StringIO()))
+        self.enterContext(patch.object(cli, "configure_request_pacing"))
+        self.enterContext(patch.object(server, "configure_request_pacing"))
+        self.http = self.enterContext(patch.object(server.http.server, "ThreadingHTTPServer"))
+        self.scheduler = self.enterContext(patch.object(server, "UPDATE_SCHEDULER"))
+        self.plugins = self.enterContext(patch.object(server, "PluginManager"))
+        self.installer = self.enterContext(patch.object(server, "Installer"))
+        self.replacement = self.enterContext(patch.object(server, "launch_service_replacement"))
+
+    def test_implicit_serve_shares_config_relative_paths_and_closes_on_interrupt(self) -> None:
+        self.http.return_value.serve_forever.side_effect = KeyboardInterrupt
+        with patch.object(server, "ROOT", self.config_file.parent):
+            self.assertEqual(cli.main(["--config", str(self.config_file)]), 0)
+        address, _ = self.http.call_args.args
+        self.assertEqual(address, ("127.0.0.1", 18765))
+        paths, settings, manager = self.scheduler.start.call_args.args
+        db, cookie, thumbs = paths.database, paths.youtube_cookies, paths.video_thumbnail_dir
+        self.assertEqual((db, cookie, thumbs), tuple(
+            config_path(settings, key) for key in ("database", "youtube_cookies", "video_thumbnail_dir")
+        ))
+        self.assertEqual(self.plugins.call_args.kwargs["my_activity_cookie_file"],
+                         self.config_file.parent / "my_activity_cookies.txt")
+        self.assertIs(manager, self.plugins.return_value)
+        self.assertTrue(self.installer.return_value.running_config_matches_controller)
+        self.scheduler.stop.assert_called_once()
+        manager.shutdown.assert_called_once()
+        self.http.return_value.server_close.assert_called_once()
+        self.replacement.assert_not_called()
+
+    def test_serve_binds_overrides_once_for_http_plugins_and_scheduler(self) -> None:
+        db, cookie, thumbs, takeout = (self.root / name for name in ("other.db", "yt.txt", "images", "imports"))
+        with patch.object(server, "LibraryHandler") as handler, patch.object(server.threading, "Thread") as thread:
+            def run() -> None:
+                self.http.call_args.args[1]()
+                options = handler.call_args.kwargs
+                self.assertFalse(options["restart_pending"]())
+                self.assertTrue(options["request_restart"]())
+                self.assertTrue(options["restart_pending"]())
+                self.assertFalse(options["request_restart"]())
+                with patch.object(server.time, "sleep"):
+                    thread.call_args.kwargs["target"]()
+            self.http.return_value.serve_forever.side_effect = run
+            cli.main(["--config", str(self.config_file), "serve", "--db", str(db), "--cookies", str(cookie),
+                      "--video-thumbs", str(thumbs), "--takeout", str(takeout), "--port", "18768"])
+        self.assertEqual(self.http.call_args.args[0], ("127.0.0.1", 18768))
+        self.assertEqual(self.plugins.call_args.kwargs["db_path"], db)
+        self.assertEqual(self.plugins.call_args.kwargs["youtube_cookie_file"], cookie)
+        options = handler.call_args.kwargs
+        paths = options["paths"]
+        self.assertIs(self.scheduler.start.call_args.args[0], paths)
+        self.assertEqual((paths.database, paths.youtube_cookies, paths.video_thumbnail_dir,
+                          paths.takeout_dir), (db, cookie, thumbs, takeout))
+        self.assertEqual(options["library_id"], paths.queue_identity())
+        self.assertIs(options["config_store"].config, self.scheduler.start.call_args.args[1])
+        self.assertFalse(self.installer.return_value.running_config_matches_controller)
+        self.assertEqual(load_config(self.config_file)["database"], "yt_library.sqlite3")
+        self.http.return_value.shutdown.assert_called_once()
+        self.replacement.assert_called_once()
+
+    def test_schema_failure_does_not_start_a_listener_or_workers(self) -> None:
+        with (
+            patch.object(server, "clear_external_service_block", side_effect=sqlite3.OperationalError("broken")),
+            self.assertRaisesRegex(SystemExit, "Database schema migration failed"),
+        ):
+            cli.main(["--config", str(self.config_file), "serve"])
+        self.http.assert_not_called()
+        self.scheduler.start.assert_not_called()
+
+
+class QueueTargetTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.amber = OfflineService(create_library(self.root / "amber"))
+        self.cobalt = OfflineService(create_library(self.root / "cobalt", alternate=True))
+        self.addCleanup(self.amber.plugins.shutdown)
+        self.addCleanup(self.cobalt.plugins.shutdown)
+        self.enterContext(patch.object(cli, "configure_request_pacing"))
+        self.enterContext(redirect_stdout(StringIO()))
+        self.local = self.enterContext(patch.object(cli, "WorkerQueueDispatcher"))
+        self.start = self.enterContext(patch.object(server.WORKER_QUEUE_DISPATCHER, "start",
+                                                   return_value={"started": True}))
+        self.http = self.enterContext(patch.object(cli, "HTTPConnection")).return_value
+        self.connection = self.enterContext(closing(core.connect(self.amber.database)))
+
+    def route(self, *targets: OfflineService) -> None:
+        services = iter(targets)
+        def reply():
+            method, path = self.http.request.call_args.args
+            return next(services).request(path, method=method, **self.http.request.call_args.kwargs["headers"])
+        self.http.getresponse.side_effect = reply
+
+    def command(self, *args: str) -> int:
+        return cli.main(["--config", str(self.amber.paths.config_file), *args])
+
+    def test_bound_start_requires_expected_library_and_never_resumes_holds(self) -> None:
+        paths = self.amber.paths
+        with self.amber.request("/api/admin/service/status") as response:
+            status = json.load(response)["service"]
+        self.assertEqual(status["libraryId"], paths.queue_identity())
+        self.assertNotIn(self.root.name, repr(status))
+        self.assertNotIn(paths.youtube_cookies.name, repr(status))
+        with self.amber.request(BOUND_QUEUE_START, method="POST") as response:
+            self.assertEqual(response.status, 409)
+        headers = {QUEUE_ID_HEADER: status["libraryId"]}
+        with patch.object(server.LibraryHandler, "service_status", return_value={**status, "status": "restarting"}):
+            with self.amber.request(BOUND_QUEUE_START, method="POST", **headers) as response:
+                self.assertEqual(response.status, 409)
+        self.start.assert_not_called()
+        with self.amber.request(BOUND_QUEUE_START + "?resume_holds=1", method="POST", **headers) as response:
+            self.assertEqual(response.status, 200)
+            self.assertEqual(json.load(response)["service"]["libraryId"], paths.queue_identity())
+        self.start.assert_called_once()
+        self.assertNotIn("resume_holds", self.start.call_args.kwargs)
+
+    def test_successful_commands_persist_invocation_relative_job_inputs(self) -> None:
+        with chdir(self.root):
+            for command, options, expected in (
+                ("scan-hidden", ["--cookies", "session.txt"], {"cookie_file": "session.txt"}),
+                ("recover-missing-thumbnails", ["--archivarix-cookies", "archive.txt", "--thumbs", "image files"],
+                 {"cookie_file": "archive.txt", "thumbnail_dir": "image files"}),
+            ):
+                def consume(*args) -> dict:
+                    with self.connection:
+                        job, = core.worker_queue_rows(self.connection)
+                        payload = json.loads(job["payload_json"])
+                        for key, value in expected.items():
+                            self.assertEqual(Path(payload[key]), self.root / value)
+                        core.remove_worker_queue_entry(self.connection, job["queue_id"])
+                    return {"started": True}
+                self.start.side_effect = consume
+                self.route(self.amber, self.amber)
+                self.assertEqual(self.command(command, *options), 0)
+        self.assertEqual(self.start.call_count, 2)
+        self.local.assert_not_called()
+
+    def test_both_commands_refuse_another_library_on_the_same_listener(self) -> None:
+        for command in ("scan-hidden", "recover-missing-thumbnails"):
+            self.route(self.cobalt)
+            with self.assertRaisesRegex(SystemExit, "different library"):
+                self.command(command)
+        self.local.assert_not_called()
+        self.start.assert_not_called()
+        self.assertEqual([c.args[0] for c in self.http.request.call_args_list], ["GET", "GET"])
+        self.assertEqual({row["worker_type"] for row in core.worker_queue_rows(self.connection)},
+                         {"playlist", "placeholder"})
+        self.assertEqual(core.admin_runtime_status(self.cobalt.database)["workerQueueCount"], 0)
+
+    def test_explicit_alternate_database_dispatches_only_selected_rows_locally(self) -> None:
+        runner = self.local.return_value
+        runner.start.return_value = {"started": False, "message": "Fixture stopped."}
+        with chdir(self.root), self.assertRaisesRegex(SystemExit, r"Fixture stopped\. Queued tasks were retained"):
+            self.command("scan-hidden", "--db", "cobalt/yt_library.sqlite3", "--cookies", "explicit.txt")
+        self.http.request.assert_not_called()
+        self.start.assert_not_called()
+        db, cookie, thumbs, settings = runner.start.call_args.args
+        self.assertEqual(db, self.cobalt.database)
+        self.assertEqual(config_path(settings, "database"), db)
+        self.assertEqual(cookie, self.amber.paths.youtube_cookies)
+        self.assertEqual(thumbs, self.amber.paths.video_thumbnail_dir)
+        self.assertEqual(core.worker_queue_count(self.connection), 0)
+        with closing(core.connect(self.cobalt.database)) as conn:
+            row, = core.worker_queue_rows(conn)
+            self.assertEqual(set(runner.start.call_args.kwargs["queue_ids"]), {row["queue_id"]})
+            self.assertEqual(json.loads(row["payload_json"])["cookie_file"], str(self.root / "explicit.txt"))
+
+    def test_identity_tracks_config_and_database_not_preferences_or_credentials(self) -> None:
+        paths = self.amber.paths
+        identifier = paths.queue_identity()
+        self.assertNotEqual(replace(paths, database=self.cobalt.database).queue_identity(), identifier)
+        self.assertNotEqual(replace(paths, config_file=self.cobalt.paths.config_file).queue_identity(), identifier)
+        alias = paths.database.parent / "takeout" / ".." / paths.database.name
+        self.assertEqual(replace(paths, database=alias).queue_identity(), identifier)
+        with self.assertRaises(FrozenInstanceError):
+            paths.database = self.cobalt.database
+        self.amber.store.update(lambda settings: settings.update(page_size=50))
+        reloaded = load_config(paths.config_file)
+        self.assertEqual(reloaded["page_size"], 50)
+        self.assertEqual(LibraryPaths.from_config(reloaded), paths)
+        self.assertEqual(LibraryPaths.from_config(reloaded).queue_identity(), identifier)
+        self.assertNotIn(identifier, json.dumps(reloaded))
+
+    def test_admin_rotates_the_bound_cookie_without_moving_or_persisting_the_override(self) -> None:
+        default = self.amber.paths.youtube_cookies
+        override = self.root / "session.txt"
+        self.amber.paths = replace(self.amber.paths, youtube_cookies=override)
+        before = self.amber.paths.queue_identity()
+        for value in (b"one", b"replacement"):
+            content = netscape_cookie("youtube.com").replace(b"secret-value", value)
+            with self.amber.request("/api/admin/cookies/youtube", method="POST", body=content,
+                                    **{"Content-Type": "text/plain", "X-YT-Library-Admin": "1"}) as response:
+                self.assertEqual(response.status, 200)
+                self.assertTrue(json.load(response)["status"]["valid"])
+            self.assertEqual(override.read_bytes(), content)
+            self.assertFalse(default.exists())
+            with self.amber.request("/api/admin/cookies/status") as response:
+                self.assertTrue(json.load(response)["cookies"]["youtube"]["valid"])
+            self.assertEqual(self.amber.paths.queue_identity(), before)
+        reloaded = load_config(self.amber.paths.config_file)
+        self.assertEqual(config_path(reloaded, "youtube_cookies"), default)
+
+    def test_worker_launch_pins_paths_but_observes_cookie_rotation(self) -> None:
+        paths = self.amber.paths
+        paths.youtube_cookies.write_bytes(b"first")
+        live = self.amber.config
+        live.update(archivarix_retry_attempts=7)
+        dispatcher = workers.WorkerQueueDispatcher()
+        with patch.object(workers.threading, "Thread") as thread:
+            dispatcher.start(*paths.worker_args(live))
+        _, db, cookie, thumbs, _, archive_cookie, archive_dir, *rest = thread.call_args.kwargs["args"]
+        settings = rest[-2]
+        live.update(self.cobalt.config)
+        self.assertEqual((db, cookie, thumbs), (paths.database, paths.youtube_cookies, paths.video_thumbnail_dir))
+        self.assertEqual((archive_cookie, archive_dir), (paths.archivarix_cookies, paths.archivarix_thumbnail_dir))
+        self.assertEqual(settings["archivarix_retry_attempts"], 7)
+        self.assertEqual(LibraryPaths.from_config(settings), paths)
+        with patch.object(workers, "probe_youtube_authentication_ytdlp", side_effect=["old", "new"]) as check:
+            self.assertEqual(workers.cached_youtube_authentication_probe(cookie), "old")
+            self.assertEqual(workers.cached_youtube_authentication_probe(cookie), "old")
+            paths.youtube_cookies.write_bytes(b"changed")
+            self.assertEqual(workers.cached_youtube_authentication_probe(cookie), "new")
+            self.assertEqual(check.call_count, 2)
+
+    def test_listener_swaps_before_start_and_during_poll(self) -> None:
+        self.route(self.amber, self.cobalt)
+        with self.assertRaisesRegex(SystemExit, "HTTP 409"):
+            self.command("scan-hidden")
+        self.start.assert_not_called()
+        self.route(self.amber, self.amber, self.cobalt)
+        with self.assertRaisesRegex(SystemExit, "different library"):
+            self.command("scan-hidden")
+        self.start.assert_called_once()
+        self.assertEqual(self.start.call_args.args[0], self.amber.database)
+        self.local.assert_not_called()
+        self.assertEqual(core.worker_queue_count(self.connection), 1)
+        self.assertEqual(core.admin_runtime_status(self.cobalt.database)["workerQueueCount"], 0)

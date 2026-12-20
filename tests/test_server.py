@@ -8,14 +8,21 @@ import unittest
 import urllib.error
 import urllib.parse
 import urllib.request
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import Mock, call, patch
 
 from yt_library import __version__, core, server, workers
+from yt_library.application.paths import LibraryPaths
 from yt_library.config import ConfigStore, load_config
 
 from tests.support import migrated_connection
+
+
+def worker_paths(db: Path, cookie: Path, thumbs: Path) -> LibraryPaths:
+    config = load_config(db.parent / "missing-test-config.json")
+    return replace(LibraryPaths.from_config(config), database=db, youtube_cookies=cookie, video_thumbnail_dir=thumbs)
 
 
 class AdminServerTests(unittest.TestCase):
@@ -203,6 +210,7 @@ class AdminServerTests(unittest.TestCase):
             handler.request_restart = Mock(return_value=True)
             handler.restart_pending = lambda: handler.request_restart.called
             handler.service_started_at = "2026-08-04T08:00:00Z"
+            handler.library_id = "test-library"
             handler.send_json = Mock()
 
             handler._handle_admin_action_post(
@@ -1158,8 +1166,10 @@ class AdminServerTests(unittest.TestCase):
 
     def test_oauth_status_uses_only_the_configured_token_and_enabled_flag(self) -> None:
         handler = object.__new__(server.LibraryHandler)
-        handler.config_data = {"youtube_oauth_token": str(Path("configured-token.json").resolve()),
-                               "youtube_data_api_enabled": True}
+        handler.config_data = load_config(Path("missing-test-config.json"))
+        handler.config_data.update(youtube_oauth_token=str(Path("configured-token.json").resolve()),
+                                   youtube_data_api_enabled=True)
+        handler.paths = LibraryPaths.from_config(handler.config_data)
         with patch("yt_library.youtube_data_api.youtube_oauth_status", return_value={"status": "ready"}) as status:
             self.assertEqual(handler.youtube_oauth_status(), {"status": "ready"})
             status.assert_called_once_with(Path("configured-token.json").resolve(), enabled=True)
@@ -1168,6 +1178,7 @@ class AdminServerTests(unittest.TestCase):
         handler = object.__new__(server.LibraryHandler)
         handler.restart_pending = Mock(return_value=False)
         handler.service_started_at = "2026-08-21T12:00:00Z"
+        handler.library_id = "test-library"
 
         with patch(
             "yt_library.server.utc_timestamp",
@@ -2010,6 +2021,7 @@ class AdminServerTests(unittest.TestCase):
             handler.db_path = db_path
             handler.config_data = config
             handler.service_started_at = "2026-07-28T12:00:00Z"
+            handler.library_id = "test-library"
             handler.restart_pending = lambda: request_restart.called
             handler.request_restart = request_restart
             handler.send_json = Mock()
@@ -2201,13 +2213,8 @@ class AdminServerTests(unittest.TestCase):
                     return_value={"started": True},
                 ) as start,
             ):
-                result = server.retry_archivarix_queue(
-                    db_path,
-                    cookie_file,
-                    video_thumbs,
-                    config,
-                    automatic=True,
-                )
+                paths = worker_paths(db_path, cookie_file, video_thumbs)
+                result = server.retry_archivarix_queue(paths, config, automatic=True)
 
             conn = core.connect(db_path)
             try:
@@ -2224,7 +2231,7 @@ class AdminServerTests(unittest.TestCase):
         self.assertEqual(log["level"], "queue info")
         self.assertIn("new UTC day", log["message"])
         allow_retry.assert_called_once_with()
-        start.assert_called_once_with(db_path, cookie_file, video_thumbs, config)
+        start.assert_called_once_with(*paths.worker_args(config))
 
     def test_update_schedule_endpoint_saves_and_updates_live_scheduler(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -2259,8 +2266,7 @@ class AdminServerTests(unittest.TestCase):
         handler = object.__new__(server.LibraryHandler)
         handler.path = "/api/admin/update/start"
         handler.db_path = Path("library.sqlite3")
-        handler.cookie_file = Path("youtube-cookies.txt")
-        handler.video_thumbs = Path("video-thumbs")
+        handler.paths = worker_paths(handler.db_path, Path("youtube-cookies.txt"), Path("video-thumbs"))
         handler.config_data = {}
         handler.send_json = Mock()
         update_result = {
@@ -2291,7 +2297,7 @@ class AdminServerTests(unittest.TestCase):
 
     def test_recent_broadcast_poll_runs_with_regular_updates_off(self) -> None:
         scheduler = server.UpdateScheduler()
-        scheduler._db_path = Path("unused.sqlite3")
+        scheduler._paths = LibraryPaths.from_config(load_config(Path("missing-test-config.json")))
         scheduler._config_data = {"update_frequency": "off", "archivarix_auto_retry": False}
         scheduler._plugin_manager = Mock()
         waits = iter((False, False, True))
@@ -2307,7 +2313,7 @@ class AdminServerTests(unittest.TestCase):
             patch.object(server, "enqueue_library_update") as update,
         ):
             scheduler._run()
-        self.assertEqual(retry.call_args_list, [call(scheduler._db_path, scheduler._plugin_manager)] * 2)
+        self.assertEqual(retry.call_args_list, [call(scheduler._paths.database, scheduler._plugin_manager)] * 2)
         update.assert_not_called()
 
     def test_update_scheduler_records_scheduled_result(self) -> None:
@@ -2381,13 +2387,8 @@ class AdminServerTests(unittest.TestCase):
                 "start",
                 return_value={"started": True},
             ) as start_dispatcher:
-                result = server.enqueue_library_update(
-                    db_path,
-                    cookie_file,
-                    video_thumbs,
-                    config,
-                    scheduled=True,
-                )
+                paths = worker_paths(db_path, cookie_file, video_thumbs)
+                result = server.enqueue_library_update(paths, config, scheduled=True)
 
             conn = core.connect(db_path)
             try:
@@ -2422,12 +2423,7 @@ class AdminServerTests(unittest.TestCase):
         )
         self.assertEqual(tuple(log)[0], "queue info")
         self.assertIn("Scheduled update queued", tuple(log)[1])
-        start_dispatcher.assert_called_once_with(
-            db_path,
-            cookie_file,
-            video_thumbs,
-            config,
-        )
+        start_dispatcher.assert_called_once_with(*paths.worker_args(config))
 
     def test_proxy_retry_clears_hold_and_starts_dispatcher(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -2447,8 +2443,7 @@ class AdminServerTests(unittest.TestCase):
             handler = object.__new__(server.LibraryHandler)
             handler.path = "/api/admin/proxy/retry"
             handler.db_path = db_path
-            handler.cookie_file = Path(temp_dir) / "youtube-cookies.txt"
-            handler.video_thumbs = Path(temp_dir) / "video-thumbs"
+            handler.paths = worker_paths(handler.db_path, Path(temp_dir) / "youtube-cookies.txt", Path(temp_dir) / "video-thumbs")
             handler.config_data = load_config(Path(temp_dir) / "config.json")
             handler.send_json = Mock()
 
@@ -2478,12 +2473,7 @@ class AdminServerTests(unittest.TestCase):
                 handler.do_POST()
 
             self.assertEqual(blocked_when_started, [True])
-            start.assert_called_once_with(
-                db_path,
-                handler.cookie_file,
-                handler.video_thumbs,
-                handler.config_data,
-            )
+            start.assert_called_once_with(*handler.paths.worker_args(handler.config_data))
             conn = core.connect(db_path)
             try:
                 self.assertFalse(core.external_service_block(conn, "proxy")["blocked"])
@@ -2535,8 +2525,7 @@ class AdminServerTests(unittest.TestCase):
         scheduler._last_error_kind = "update"
         handler = object.__new__(server.LibraryHandler)
         handler.db_path = Path("library.sqlite3")
-        handler.cookie_file = Path("youtube-cookies.txt")
-        handler.video_thumbs = Path("video-thumbs")
+        handler.paths = worker_paths(handler.db_path, Path("youtube-cookies.txt"), Path("video-thumbs"))
         handler.config_data = {}
 
         with patch.object(
@@ -2572,8 +2561,7 @@ class AdminServerTests(unittest.TestCase):
                 "?kind=video_visibility&limit=1"
             )
             handler.db_path = db_path
-            handler.cookie_file = Path(temp_dir) / "cookies.txt"
-            handler.video_thumbs = Path(temp_dir) / "video_thumbs"
+            handler.paths = worker_paths(handler.db_path, Path(temp_dir) / "cookies.txt", Path(temp_dir) / "video_thumbs")
             handler.config_data = {}
             handler.send_json = Mock()
 
@@ -2611,8 +2599,7 @@ class AdminServerTests(unittest.TestCase):
             handler = object.__new__(server.LibraryHandler)
             handler.path = "/api/admin/initialize"
             handler.db_path = db_path
-            handler.cookie_file = Path(temp_dir) / "cookies.txt"
-            handler.video_thumbs = Path(temp_dir) / "video_thumbs"
+            handler.paths = worker_paths(handler.db_path, Path(temp_dir) / "cookies.txt", Path(temp_dir) / "video_thumbs")
             handler.config_data = {}
             handler.send_json = Mock()
 
@@ -2640,12 +2627,7 @@ class AdminServerTests(unittest.TestCase):
             subjects,
             {"account:sync", "clip:discover", "history:verify", "playlist:scan:LL"},
         )
-        start_dispatcher.assert_called_once_with(
-            db_path,
-            handler.cookie_file,
-            handler.video_thumbs,
-            handler.config_data,
-        )
+        start_dispatcher.assert_called_once_with(*handler.paths.worker_args(handler.config_data))
 
     def test_rebuild_endpoint_preserves_plugin_work_and_does_not_start_queue(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -2717,8 +2699,7 @@ class AdminServerTests(unittest.TestCase):
             handler = object.__new__(server.LibraryHandler)
             handler.path = "/api/admin/live-history/start"
             handler.db_path = db_path
-            handler.cookie_file = Path(temp_dir) / "cookies.txt"
-            handler.video_thumbs = Path(temp_dir) / "video_thumbs"
+            handler.paths = worker_paths(handler.db_path, Path(temp_dir) / "cookies.txt", Path(temp_dir) / "video_thumbs")
             handler.config_data = {}
             handler.send_json = Mock()
 
@@ -2748,12 +2729,7 @@ class AdminServerTests(unittest.TestCase):
                 ("history:recent", "Fetch history"),
             },
         )
-        start_dispatcher.assert_called_once_with(
-            db_path,
-            handler.cookie_file,
-            handler.video_thumbs,
-            handler.config_data,
-        )
+        start_dispatcher.assert_called_once_with(*handler.paths.worker_args(handler.config_data))
 
     def test_playlist_reconcile_endpoint_records_the_completed_run(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

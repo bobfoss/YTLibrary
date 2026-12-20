@@ -3,6 +3,7 @@
 import argparse
 from contextlib import closing, redirect_stdout
 from io import BytesIO, StringIO
+import json
 from pathlib import Path
 import runpy
 import sqlite3
@@ -10,13 +11,31 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
-from urllib.error import URLError
 
 from tests.library_fixture import PLAYLIST, VIDEO, create_library
 from yt_library import cli, core
+from yt_library.application.paths import BOUND_QUEUE_START, QUEUE_ID_HEADER, LibraryPaths
 from yt_library.config import config_path, load_config
 from yt_library.worker_runs import WorkerRunRecorder
 from yt_library.youtube_data_api import YouTubeAccountSnapshot, YouTubeDataApiError
+
+
+def response(body: bytes, status: int = 200) -> BytesIO:
+    reply = BytesIO(body)
+    reply.status = status
+    return reply
+
+
+def service_reply(paths: LibraryPaths, **data) -> BytesIO:
+    service = {"status": "running", "libraryId": paths.queue_identity()}
+    return response(json.dumps({"service": service, **data}).encode())
+
+
+def running_batch(paths: LibraryPaths) -> list[BytesIO]:
+    return [
+        service_reply(paths), service_reply(paths, dispatcher={"started": True}),
+        service_reply(paths, workerQueueRunning=True),
+    ]
 
 
 class PlaylistCompletionTests(unittest.TestCase):
@@ -61,25 +80,23 @@ class PlaylistCompletionTests(unittest.TestCase):
                 for queue_id in jobs.values():
                     self.assertTrue(core.remove_worker_queue_entry(conn, queue_id))
 
-        responses = [
-            BytesIO(b'{"service":{"status":"running"}}'), BytesIO(b'{"dispatcher":{"started":true}}'),
-            BytesIO(b'{"workerQueueRunning":true}'),
-        ]
         with (
-            patch("urllib.request.urlopen", side_effect=responses if runner == "service" else URLError("offline")) as http,
+            patch.object(cli, "HTTPConnection") as http,
             patch.object(cli, "WorkerQueueDispatcher", autospec=True) as local,
             patch.object(cli, "configure_request_pacing"),
             patch.object(cli.time, "sleep", side_effect=consume_scans) as wait,
             redirect_stdout(StringIO()) as output,
         ):
+            http.return_value.getresponse.side_effect = (
+                running_batch(LibraryPaths.from_config(config)) if runner == "service" else ConnectionRefusedError
+            )
             local.return_value.start.return_value = {"started": True}
             local.return_value.is_alive.return_value = True
             self.assertEqual(cli.main(["--config", config["_config_path"], "scan-hidden"]), 0)
         wait.assert_called_once()
         if runner == "service":
             local.assert_not_called()
-            request = http.call_args_list[1].args[0]
-            self.assertEqual((request.get_method(), request.selector), ("POST", "/api/admin/queue/start"))
+            self.assertEqual(http.return_value.request.call_args_list[1].args, ("POST", BOUND_QUEUE_START))
         self.assertEqual(output.getvalue().splitlines()[-5:], [
             "[001/004] 1 unavailable / 4 videos - Amber collection",
             "[002/004] incomplete scan - Bad scan",
@@ -96,10 +113,13 @@ class BatchTests(unittest.TestCase):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.cfg = load_config(create_library(root / "library"))
         self.db = config_path(self.cfg, "database")
-        self.args = argparse.Namespace(db=str(self.db), config_data=self.cfg)
+        self.paths = LibraryPaths.from_config(self.cfg)
+        self.args = argparse.Namespace(db=str(self.db), config_data=self.cfg, paths=self.paths)
         self.conn = self.enterContext(closing(core.connect(self.db)))
         self.enterContext(redirect_stdout(StringIO()))
-        self.http = self.enterContext(patch("urllib.request.urlopen", side_effect=AssertionError("unexpected HTTP")))
+        self.connection = self.enterContext(patch.object(cli, "HTTPConnection"))
+        self.http = self.connection.return_value.getresponse
+        self.http.side_effect = AssertionError("unexpected HTTP")
         self.sleep = self.enterContext(patch.object(cli.time, "sleep", side_effect=AssertionError("unexpected wait")))
 
     def target(self, *, playlist: bool = False) -> dict:
@@ -116,33 +136,42 @@ class BatchTests(unittest.TestCase):
         with self.conn:
             core.remove_worker_queue_entry(self.conn, target["queue_id"])
 
-    def test_skip_service_for_db_override_empty_batch_or_unresolvable_path(self) -> None:
+    def test_empty_batch_and_alternate_db_skip_service_but_unresolved_paths_fail(self) -> None:
         self.assertEqual(cli._run_queued_cli_batch(self.args, []), {"completed": 0, "failed": 0})
         self.args.db = str(self.db.with_name("alternate.sqlite3"))
-        self.assertEqual(cli._active_service_base_url(self.args), "")
-        with patch.object(Path, "resolve", side_effect=OSError):
-            self.assertEqual(cli._active_service_base_url(self.args), "")
-        self.http.assert_not_called()
+        self.assertIsNone(cli._queue_service(self.args))
+        with patch.object(Path, "resolve", side_effect=OSError), self.assertRaisesRegex(SystemExit, "resolve"):
+            cli._queue_service(self.args)
+        self.connection.assert_not_called()
 
-    def test_service_discovery_normalizes_wildcard_and_ipv6_binds_and_requires_running(self) -> None:
-        for host, expected in (("0.0.0.0", "127.0.0.1"), ("::1", "[::1]")):
+    def test_service_discovery_normalizes_wildcard_and_ipv6_binds(self) -> None:
+        for host, expected in (("0.0.0.0", "127.0.0.1"), ("::1", "[::1]"), ("[::1]", "[::1]")):
             self.cfg["host"] = host
-            for body in (b"[]", b'{"service":{"status":"restarting"}}',
-                         b'{"service":{"status":"running"}}'):
-                self.http.side_effect = [BytesIO(body)]
-                url = f"http://{expected}:18765"
-                self.assertEqual(cli._active_service_base_url(self.args), url if b"running" in body else "")
-                self.assertEqual(self.http.call_args.args[0].full_url, url + "/api/admin/service/status")
-        self.http.side_effect = URLError("offline")
-        self.assertEqual(cli._active_service_base_url(self.args), "")
+            self.http.side_effect = [service_reply(self.paths)]
+            self.assertEqual(cli._queue_service(self.args).address, f"{expected}:18765")
+            self.connection.assert_called_with(f"{expected}:18765", timeout=5.0)
+            self.assertEqual(self.connection.return_value.request.call_args.args, ("GET", "/api/admin/service/status"))
+        self.http.side_effect = ConnectionRefusedError
+        self.assertIsNone(cli._queue_service(self.args))
 
-    def test_malformed_service_response_does_not_launch_another_dispatcher(self) -> None:
+    def test_uncertain_service_cannot_launch_another_dispatcher(self) -> None:
         target = self.target()
-        self.http.side_effect = [BytesIO(b"invalid response")]
-        with patch.object(cli, "WorkerQueueDispatcher") as local, self.assertRaises((ValueError, SystemExit)):
-            cli._run_queued_cli_batch(self.args, [target])
-        local.assert_not_called()
-        self.assertEqual(core.worker_queue_count(self.conn), 1)
+        for reply in [
+            response(b"[]"), response(b"invalid response"), response(b"\xff"), response(b'{"service":null}'),
+            response(b'{"service":{"status":"running"}}'), response(b"{}", 302), response(b"{}", 503),
+            service_reply(self.paths, service={"status": "restarting", "libraryId": self.paths.queue_identity()}),
+            TimeoutError(), ConnectionResetError(), cli.HTTPException("bad response"),
+        ]:
+            self.http.side_effect = [reply]
+            with (
+                self.subTest(reply=reply),
+                patch.object(cli, "WorkerQueueDispatcher") as local,
+                self.assertRaisesRegex(SystemExit, "Queued tasks were retained"),
+            ):
+                cli._run_queued_cli_batch(self.args, [target])
+            local.assert_not_called()
+            self.assertEqual(core.worker_queue_count(self.conn), 1)
+        self.assertTrue(all(c.args[0] == "GET" for c in self.connection.return_value.request.call_args_list))
 
     def test_scan_hidden_uses_selected_config_for_unlimited_local_queue(self) -> None:
         with (
@@ -160,7 +189,7 @@ class BatchTests(unittest.TestCase):
     def test_local_dispatch_receives_only_requested_ids_and_stops_on_interrupt(self) -> None:
         target = self.target()
         other = self.target(playlist=True)
-        self.http.side_effect = URLError("offline")
+        self.http.side_effect = ConnectionRefusedError
         with patch.object(cli, "WorkerQueueDispatcher", autospec=True) as factory:
             dispatcher = factory.return_value
             dispatcher.start.return_value = {"started": True}
@@ -181,7 +210,7 @@ class BatchTests(unittest.TestCase):
 
     def test_local_start_failure_and_stopped_worker_preserve_pending_work(self) -> None:
         target = self.target()
-        self.http.side_effect = URLError("offline")
+        self.http.side_effect = ConnectionRefusedError
         with patch.object(cli, "WorkerQueueDispatcher", autospec=True) as factory:
             dispatcher = factory.return_value
             dispatcher.start.return_value = {"started": False, "message": "paused"}
@@ -200,14 +229,13 @@ class BatchTests(unittest.TestCase):
 
     def test_remote_start_failure_never_falls_back_to_a_second_dispatcher(self) -> None:
         target = self.target()
-        for response, reason in (
-            (None, "could not be started"), ({"dispatcher": {"blocked": True, "message": "hold"}}, "hold"),
+        for reply, reason in (
+            (ConnectionRefusedError(), "Lost"), (response(b"{}", 409), "409"),
+            (service_reply(self.paths), "Invalid queue start"),
+            (service_reply(self.paths, dispatcher={"started": False, "blocked": True, "message": "hold"}), "hold"),
         ):
-            with (
-                patch.object(cli, "_request_service_json", side_effect=[{"service": {"status": "running"}}, response]),
-                patch.object(cli, "WorkerQueueDispatcher") as local,
-                self.assertRaisesRegex(SystemExit, reason),
-            ):
+            self.http.side_effect = [service_reply(self.paths), reply]
+            with patch.object(cli, "WorkerQueueDispatcher") as local, self.assertRaisesRegex(SystemExit, reason):
                 cli._run_queued_cli_batch(self.args, [target])
             local.assert_not_called()
             self.assertEqual(core.worker_queue_count(self.conn), 1)
@@ -219,29 +247,27 @@ class BatchTests(unittest.TestCase):
             recorder.start("retry", queue_id=recovery["queue_id"], message="starting")
             recorder.finish("retry", status="error", message="failed scan")
         self.sleep.side_effect = lambda _: self.consume(recovery)
-        self.http.side_effect = [
-            BytesIO(b'{"service":{"status":"running"}}'), BytesIO(b'{"dispatcher":{"started":true}}'),
-            BytesIO(b'{"workerQueueRunning":true}'),
-        ]
+        self.http.side_effect = running_batch(self.paths)
         with redirect_stdout(StringIO()) as output:
             result = cli._run_queued_cli_batch(self.args, [recovery])
         self.assertEqual(result, {"completed": 1, "failed": 1})
         self.assertIn("failed scan", output.getvalue())
-        start = self.http.call_args_list[1].args[0]
-        self.assertEqual(start.get_method(), "POST")
-        self.assertEqual(start.selector, "/api/admin/queue/start")
+        start = self.connection.return_value.request.call_args_list[1]
+        self.assertEqual(start.args, ("POST", BOUND_QUEUE_START))
+        self.assertEqual(start.kwargs["headers"][QUEUE_ID_HEADER], self.paths.queue_identity())
 
     def test_remote_poll_retains_jobs_after_stop_or_interrupt(self) -> None:
         target = self.target(playlist=True)
-        for poll, message in ((None, "stopped"), (KeyboardInterrupt, "Interrupted")):
-            with (
-                patch.object(cli, "_request_service_json", side_effect=[
-                    {"service": {"status": "running"}}, {"dispatcher": {}}, poll,
-                ]) as service,
-                self.assertRaisesRegex(SystemExit, message),
-            ):
+        for poll, message in (
+            (service_reply(self.paths, workerQueueRunning=False), "stopped"),
+            (service_reply(self.paths, workerQueueRunning="false"), "Invalid queue status"),
+            (KeyboardInterrupt(), "Interrupted"),
+        ):
+            self.http.side_effect = [
+                service_reply(self.paths), service_reply(self.paths, dispatcher={"started": False}), poll,
+            ]
+            with self.assertRaisesRegex(SystemExit, message):
                 cli._run_queued_cli_batch(self.args, [target])
-            self.assertEqual(service.call_count, 3)
             self.assertEqual(core.worker_queue_count(self.conn), 1)
 
     def test_interrupt_reports_only_consumed_playlists_and_retains_pending_work(self) -> None:
@@ -257,10 +283,7 @@ class BatchTests(unittest.TestCase):
                 completed.update(subject_id="PLdone", label="Finished")
                 self.consume(completed)
                 self.sleep.side_effect = KeyboardInterrupt
-                self.http.side_effect = [
-                    BytesIO(b'{"service":{"status":"running"}}'), BytesIO(b'{"dispatcher":{"started":true}}'),
-                    BytesIO(b'{"workerQueueRunning":true}'),
-                ] if runner == "service" else URLError("offline")
+                self.http.side_effect = running_batch(self.paths) if runner == "service" else ConnectionRefusedError
                 with patch.object(cli, "WorkerQueueDispatcher", autospec=True) as local, redirect_stdout(StringIO()) as out:
                     local.return_value.start.return_value = {"started": True}
                     local.return_value.is_alive.return_value = True

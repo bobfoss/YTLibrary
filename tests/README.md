@@ -40,6 +40,14 @@ and [scheduled starts (R4)](test_scheduler_workflows.py). The HTTP tests
 also exercise request rollback and check that Admin reports the right
 cause, counts and retry behavior when a scheduled start is blocked.
 
+[Target selection (R6)](test_library_target.py) connects the real CLI to
+the in-memory HTTP handler, including listener swaps between discovery,
+start and polling. [Transport tests](test_cli_workflows.py) distinguish a
+refused connection from a timeout or an unverifiable response. For live QA
+use a separate loopback listener and synthetic databases with a persistent
+YouTube hold in each before queueing work. Verify both libraries, including
+the one that must not be started.
+
 ## Coverage contract
 
 Install [development requirements](../requirements-dev.txt) in this checkout.

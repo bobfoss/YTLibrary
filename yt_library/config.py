@@ -715,7 +715,7 @@ def load_config(config_path: Path | str | None = None) -> dict[str, Any]:
         if "use_proxy" not in loaded and str(loaded.get("proxy") or "").strip():
             config["use_proxy"] = True
     normalize_config(config)
-    config["_config_path"] = str(path)
+    config["_config_path"] = str(path.absolute())
     return config
 
 

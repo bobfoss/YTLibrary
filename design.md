@@ -59,7 +59,7 @@ The compatibility CLI shim is `yt_library_manager.py`. Use these owners in
 
 | Responsibility | Implementation |
 | --- | --- |
-| Commands, settings and shared preference writes | `cli.py`, `config.py` |
+| Commands, library paths, settings and shared preference writes | `cli.py`, `application/paths.py`, `config.py` |
 | Fresh SQLite schema and in-place upgrades | `schema.sql`, `schema.py`, `database.py` |
 | Acquisition, source merges, canonical classification and queue planning | `core.py`, `broadcasts.py`, `my_activity.py`, `youtube_data_api.py` |
 | Membership identity and date enrichment | `playlist_membership.py`, `playlist_dates.py` |
@@ -114,6 +114,38 @@ feed's authoritative order within those coarse date buckets; manually scanned
 clips that are not present in the account feed have no feed ordinal.
 
 The main browser is also view-driven. `/api/bootstrap` returns only navigation structure and aggregate counts; playlist, video, channel, and detail endpoints fetch the current view's rows from SQLite with server-side filtering, sorting, and pagination. The browser caches completed request keys for navigation within the session and preserves the currently rendered view while a new page is loading. It does not download a whole-library metadata snapshot during startup.
+
+### Library paths and CLI dispatch
+
+`LibraryPaths` is an immutable set of locations, not a global selection.
+Resolve config entries relative to the config file and command arguments
+relative to the calling directory. Bind service overrides before constructing
+the plugin host, HTTP handlers and scheduler. Admin cookie checks and uploads
+use the same paths as the running workers. Keep `ConfigStore` responsible
+for live preferences; copy the current settings with bound paths at dispatch
+without writing overrides back to disk. Job-specific overrides travel with
+the queued row. A worker reads the credential at its bound location, not a
+cached copy of the secret from startup.
+
+`service.libraryId` is an opaque comparison of the normalized config file
+and effective database locations. It is not an account ID, credential or
+authorization check. It is stable across preference writes, credential
+rotation and restarts at the same locations. It does not identify a database
+replacement at the same path. No path or credential is part of the status
+identifier's wire format.
+
+For queued CLI work, require a running match at `/api/admin/service/status`,
+send `X-YT-Library-Id` to `POST /api/admin/queue/start-bound`, and check
+identity again on the start response and `/api/admin/runtime/status` polls.
+The separate endpoint prevents an older service from ignoring a precondition
+on the ordinary Admin start route. It cannot resume holds. Only a refused
+initial connection permits local fallback; an explicitly different database
+is local-only by design. Do not switch runners mid-batch.
+
+The process shares one outbound pacing budget. The short-lived diagnostic
+authentication probe is keyed by cookie path, file metadata and proxy; it
+does not establish account identity. The plugin host's account lookup
+separately validates cookie content and rejects a mid-request replacement.
 
 ### Browser routes and search context
 

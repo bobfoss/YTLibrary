@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
 from . import __version__
+from .application.paths import BOUND_QUEUE_START, QUEUE_ID_HEADER, LibraryPaths
 from .annotations import attach_search_hits, attach_video_note_matches, save_entity_annotation, tag_suggestions
 from .plugin_installation import Installer, maintenance_pending
 from .plugin_packages import PackageError
@@ -604,15 +605,13 @@ def utc_timestamp(value: datetime) -> str:
 
 
 def enqueue_library_update(
-    db_path: Path,
-    cookie_file: Path,
-    video_thumbs: Path,
+    paths: LibraryPaths,
     config_data: dict[str, Any],
     *,
     scheduled: bool = False,
     plugin_manager: PluginManager | None = None,
 ) -> dict[str, Any]:
-    conn = connect(db_path)
+    conn = connect(paths.database)
     try:
         with conn:
             queue_stats = enqueue_update_tasks(conn, config_data)
@@ -640,7 +639,7 @@ def enqueue_library_update(
             )
     finally:
         conn.close()
-    dispatcher_args = (db_path, cookie_file, video_thumbs, config_data)
+    dispatcher_args = paths.worker_args(config_data)
     dispatcher = (
         WORKER_QUEUE_DISPATCHER.start(*dispatcher_args, plugin_manager)
         if plugin_manager is not None
@@ -683,9 +682,7 @@ class UpdateScheduler:
         self._wake = threading.Event()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
-        self._db_path: Path | None = None
-        self._cookie_file: Path | None = None
-        self._video_thumbs: Path | None = None
+        self._paths: LibraryPaths | None = None
         self._config_data: dict[str, Any] | None = None
         self._plugin_manager: PluginManager | None = None
         self._next_run_at: datetime | None = None
@@ -697,16 +694,12 @@ class UpdateScheduler:
 
     def start(
         self,
-        db_path: Path,
-        cookie_file: Path,
-        video_thumbs: Path,
+        paths: LibraryPaths,
         config_data: dict[str, Any],
         plugin_manager: PluginManager | None = None,
     ) -> None:
         with self._lock:
-            self._db_path = db_path
-            self._cookie_file = cookie_file
-            self._video_thumbs = video_thumbs
+            self._paths = paths
             self._config_data = config_data
             self._plugin_manager = plugin_manager
             self._next_run_at = self._calculate_next_run(config_data)
@@ -805,35 +798,29 @@ class UpdateScheduler:
             with self._lock:
                 config_data = self._config_data
                 next_run_at = self._next_run_at
-                db_path = self._db_path
-                cookie_file = self._cookie_file
-                video_thumbs = self._video_thumbs
+                paths = self._paths
                 plugin_manager = self._plugin_manager
                 archivarix_checked_utc_date = self._archivarix_checked_utc_date
             if maintenance_pending(config_data or {}):
                 self._stop.wait(1)
                 continue
             tick = time.monotonic()
-            if db_path and tick >= next_broadcast_retry_check:
+            if paths and tick >= next_broadcast_retry_check:
                 next_broadcast_retry_check = tick + RECENT_BROADCAST_RETRY_INTERVAL_SECONDS
                 try:
-                    enqueue_recent_broadcast_retries(db_path, plugin_manager)
+                    enqueue_recent_broadcast_retries(paths.database, plugin_manager)
                 except Exception:
                     logging.getLogger(__name__).exception("Recent broadcast retry planning failed")
             current_utc_date = datetime.now(timezone.utc).date().isoformat()
             if (
                 config_data
                 and configured_archivarix_auto_retry(config_data)
-                and db_path
-                and cookie_file
-                and video_thumbs
+                and paths
                 and archivarix_checked_utc_date != current_utc_date
             ):
                 try:
                     retry_archivarix_queue(
-                        db_path,
-                        cookie_file,
-                        video_thumbs,
+                        paths,
                         config_data,
                         plugin_manager=plugin_manager,
                         automatic=True,
@@ -851,9 +838,7 @@ class UpdateScheduler:
                 not config_data
                 or configured_update_frequency(config_data) == "off"
                 or not next_run_at
-                or not db_path
-                or not cookie_file
-                or not video_thumbs
+                or not paths
             ):
                 self._wake.wait(60)
                 self._wake.clear()
@@ -871,9 +856,7 @@ class UpdateScheduler:
             queue_result: dict[str, Any] | None = None
             try:
                 result = enqueue_library_update(
-                    db_path,
-                    cookie_file,
-                    video_thumbs,
+                    paths,
                     config_data,
                     scheduled=True,
                     plugin_manager=plugin_manager,
@@ -927,15 +910,13 @@ def archivarix_auto_retry_due(
 
 
 def retry_archivarix_queue(
-    db_path: Path,
-    cookie_file: Path,
-    video_thumbs: Path,
+    paths: LibraryPaths,
     config_data: dict[str, Any],
     *,
     plugin_manager: PluginManager | None = None,
     automatic: bool = False,
 ) -> dict[str, Any]:
-    conn = connect(db_path)
+    conn = connect(paths.database)
     try:
         with conn:
             block = external_service_block(conn, "archivarix")
@@ -954,7 +935,7 @@ def retry_archivarix_queue(
         conn.close()
 
     WORKER_QUEUE_DISPATCHER.allow_archivarix_retry()
-    dispatcher_args = (db_path, cookie_file, video_thumbs, config_data)
+    dispatcher_args = paths.worker_args(config_data)
     dispatcher = (
         WORKER_QUEUE_DISPATCHER.start(*dispatcher_args, plugin_manager)
         if plugin_manager is not None
@@ -969,10 +950,8 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
     def __init__(
         self,
         *args,
-        db_path: Path,
-        cookie_file: Path,
-        video_thumbs: Path,
-        takeout_dir: Path,
+        paths: LibraryPaths,
+        library_id: str,
         config_data: dict[str, Any],
         plugin_manager: PluginManager,
         service_started_at: str,
@@ -983,10 +962,10 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
         directory: str | None = None,
         **kwargs,
     ):
-        self.db_path = db_path
-        self.cookie_file = cookie_file
-        self.video_thumbs = video_thumbs
-        self.takeout_dir = takeout_dir
+        self.paths = paths
+        self.library_id = library_id
+        self.db_path = paths.database
+        self.takeout_dir = paths.takeout_dir
         self.config_data = config_data
         self.config_store = config_store or ConfigStore(config_data)
         self.plugin_manager = plugin_manager
@@ -1041,12 +1020,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             conn.close()
 
     def _start_worker_queue(self, *, resume_holds: bool = False) -> dict[str, Any]:
-        args = (
-            self.db_path,
-            self.cookie_file,
-            self.video_thumbs,
-            self.config_data,
-        )
+        args = self.paths.worker_args(self.config_data)
         plugin_manager = getattr(self, "plugin_manager", None)
         if plugin_manager is not None:
             args += (plugin_manager,)
@@ -1285,7 +1259,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
                 {
                     "cookies": {
                         kind: cookie_file_status(
-                            config_path(self.config_data, service.config_key),
+                            getattr(self.paths, service.config_key),
                             service.expected_domains,
                         )
                         for kind, service in COOKIE_CONFIG.items()
@@ -2112,7 +2086,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             content = self.rfile.read(content_length)
             try:
                 status = replace_cookie_file(
-                    config_path(self.config_data, cookie_config.config_key),
+                    getattr(self.paths, cookie_config.config_key),
                     content,
                     cookie_config.expected_domains,
                     expected_kind=kind,
@@ -2790,9 +2764,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             return
         if parsed.path == "/api/admin/update/start":
             result = enqueue_library_update(
-                self.db_path,
-                self.cookie_file,
-                self.video_thumbs,
+                self.paths,
                 self.config_data,
                 plugin_manager=getattr(self, "plugin_manager", None),
             )
@@ -2935,6 +2907,9 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
                 conn.close()
             self.send_json({"ok": removed, "removed": removed})
             return
+        if parsed.path == BOUND_QUEUE_START:
+            self._start_bound_queue()
+            return
         if parsed.path in {"/api/admin/queue/start", "/api/admin/queue/resume"}:
             resume_holds = (
                 parsed.path.endswith("/resume")
@@ -2958,9 +2933,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             return
         if parsed.path == "/api/admin/archivarix/retry":
             result = retry_archivarix_queue(
-                self.db_path,
-                self.cookie_file,
-                self.video_thumbs,
+                self.paths,
                 self.config_data,
                 plugin_manager=self.plugin_manager,
             )
@@ -3117,6 +3090,13 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             self.send_json({"ok": True, **stats})
             return
         self.send_error(404, "Not found")
+
+    def _start_bound_queue(self) -> None:
+        service = self.service_status()
+        if self.headers.get(QUEUE_ID_HEADER) != self.library_id or service["status"] != "running":
+            self.send_json({"error": "Queue target changed or is restarting"}, status=409)
+            return
+        self.send_json({"ok": True, "service": service, "dispatcher": self._start_worker_queue()})
 
     def do_POST(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
@@ -3301,13 +3281,14 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
     def youtube_oauth_status(self) -> dict[str, Any]:
         from .youtube_data_api import youtube_oauth_status
         return youtube_oauth_status(
-            config_path(self.config_data, "youtube_oauth_token"),
+            self.paths.youtube_oauth_token,
             enabled=configured_youtube_data_api_enabled(self.config_data),
         )
 
     def service_status(self) -> dict[str, Any]:
         return {
             "version": __version__,
+            "libraryId": self.library_id,
             "status": "restarting" if self.restart_pending() else "running",
             "pid": os.getpid(),
             "startedAt": self.service_started_at,
@@ -3449,8 +3430,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
         result = ROOT
         for part in parts:
             result /= part
-        config = getattr(self, "config_data", {})
-        data_root = config_path({"plugin_data_directory": "plugin-data", **config}, "plugin_data_directory").resolve()
+        data_root = self.paths.plugin_data_directory.resolve()
         if result.resolve().is_relative_to(ROOT / ".plugin-manager") or result.resolve().is_relative_to(data_root):
             return str(ROOT / ".not-a-served-plugin-resource")
         return str(result)
@@ -3467,7 +3447,9 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
 
 
 def serve(args: argparse.Namespace) -> None:
-    db_path = Path(args.db)
+    paths: LibraryPaths = args.paths
+    db_path = paths.database
+    library_id = paths.queue_identity()
     ensure_config_file(args.config_data)
     configure_request_pacing(args.config_data)
     migrate_database(db_path)
@@ -3490,14 +3472,14 @@ def serve(args: argparse.Namespace) -> None:
     plugin_manager = PluginManager(
         args.config_data,
         db_path=db_path,
-        youtube_cookie_file=Path(args.cookies),
-        my_activity_cookie_file=config_path(args.config_data, "my_activity_cookies"),
+        youtube_cookie_file=paths.youtube_cookies,
+        my_activity_cookie_file=paths.my_activity_cookies,
         proxy_url=configured_proxy(args.config_data),
     )
     config_store = ConfigStore(args.config_data)
     plugin_installer = Installer()
     plugin_installer.running_config_matches_controller = (
-        Path(str(args.config_data.get("_config_path"))).resolve() == ROOT / "yt_library.config.json"
+        paths.config_file == ROOT / "yt_library.config.json"
         and args.host == args.config_data.get("host")
         and int(args.port) == int(args.config_data.get("port", 8765))
         and db_path.resolve() == config_path(args.config_data, "database").resolve()
@@ -3525,10 +3507,8 @@ def serve(args: argparse.Namespace) -> None:
     def handler(*handler_args, **handler_kwargs):
         return LibraryHandler(
             *handler_args,
-            db_path=db_path,
-            cookie_file=Path(args.cookies),
-            video_thumbs=Path(args.video_thumbs),
-            takeout_dir=Path(args.takeout),
+            paths=paths,
+            library_id=library_id,
             config_data=args.config_data,
             plugin_manager=plugin_manager,
             service_started_at=service_started_at,
@@ -3541,13 +3521,7 @@ def serve(args: argparse.Namespace) -> None:
         )
 
     server = http.server.ThreadingHTTPServer((args.host, args.port), handler)
-    UPDATE_SCHEDULER.start(
-        db_path,
-        Path(args.cookies),
-        Path(args.video_thumbs),
-        args.config_data,
-        plugin_manager,
-    )
+    UPDATE_SCHEDULER.start(paths, args.config_data, plugin_manager)
     print(f"Serving http://{args.host}:{args.port}")
     try:
         server.serve_forever()

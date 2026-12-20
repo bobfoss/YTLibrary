@@ -210,6 +210,23 @@ from the generated configuration:
 Existing command-line options still work as one-off overrides, and `migrate`
 remains available for explicit setup or upgrade runs.
 
+Put `--config` before the command. Relative paths in that file are based
+on its directory. Relative command-line overrides are based on the directory
+where you invoke the CLI, including cookie and thumbnail paths saved with a
+queued job. Overrides are not saved as preferences.
+
+`scan-hidden` and `recover-missing-thumbnails` queue jobs in the selected
+database. They use the running service only when it confirms the same
+configuration file and database. If the listener refuses the connection,
+the CLI runs just its selected jobs locally. An explicit `--db` different
+from the configured database also selects local execution; use that only
+for a separate database with no running dispatcher.
+
+If the listener times out, is restarting, reports a different library or
+cannot confirm its identity, the CLI stops without starting another worker.
+Pending work stays queued. Check `--config`, host and port, and restart an
+older service with the matching code before retrying.
+
 Existing databases are supported through versioned migrations in
 `yt_library/database.py`. Schema changes must preserve the fresh-install shape
 in `schema.sql` and provide an upgrade path for supported prior versions.
