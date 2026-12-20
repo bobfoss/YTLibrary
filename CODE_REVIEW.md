@@ -330,6 +330,7 @@ checks when evaluating that boundary; see [remaining work](TODO.md).
 | P30 | Queue changes could be paired with a later count or miss pruned events; retiring a runtime left independent stream loops active. | [Admin HTTP tests](tests/test_admin_streams.py) interleave writers during queue and log pages, hold cursors per connection, verify complete gap resets and end only the selected library’s streams. |
 | P31 | Log counts classified tokens in Python but a separate SQL predicate hid matching rows. | [Log filter tests](tests/test_worker_logs.py) compare all pages against the same selection. Preserve mixed-token precedence, classify distinct levels, bind the accepted levels and use the creation-order index for pages. |
 | P32 | Live Admin logs classified mixed-case prefixes differently from pages and repeated missing recovery titles as IDs. | [Browser tests](tests/browser/documents.test.js) and [HTTP events](tests/test_admin_streams.py) compare server-owned rows, source and cumulative verbosity through replay, reload and filter changes. Keep grouped events for existing clients. |
+| P33 | A failed Archivarix search, missing stream or premature EOF could write `NOT_FOUND` and consume the job. | [Synthetic transport and worker tests](tests/test_archivarix.py) reserve that result for a completed search, retain failed attempts for retry, and distinguish stream quota, HTTP 429 and stop. |
 
 ## Workflow inventory
 

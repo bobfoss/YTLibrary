@@ -1836,10 +1836,11 @@ def archivarix_lookup_video(
     quota_message = archivarix_quota_message_from_text(response_text)
     if quota_message:
         raise ArchivarixQuotaExceeded(quota_message)
-    session = json.loads(response_text).get("data", {})
-    endpoint = session.get("sseEndpointUrl")
-    if not isinstance(endpoint, str) or not endpoint:
-        return None
+    result = json.loads(response_text)
+    session = result.get("data") if isinstance(result, dict) else None
+    endpoint = session.get("sseEndpointUrl") if isinstance(session, dict) else None
+    if not isinstance(endpoint, str) or not endpoint.strip():
+        raise OSError("Archivarix did not provide a search stream")
     stream_url = urllib.parse.urljoin("https://tube.archivarix.net", endpoint)
     stream_request = urllib.request.Request(
         stream_url,
@@ -1887,9 +1888,14 @@ def archivarix_lookup_video(
                 apply_archivarix_channel_fields(payload, channel_fields)
                 if payload.get("videoId") == video_id:
                     return payload
-            if event in {"search:complete", "search:error"}:
+            if event == "search:complete":
                 return None
-    return None
+            if event == "search:error":
+                quota_message = archivarix_quota_message_from_text(payload_text)
+                if quota_message:
+                    raise ArchivarixQuotaExceeded(quota_message)
+                raise OSError("Archivarix reported a search failure")
+    raise OSError("Archivarix search ended before completion")
 
 
 def archivarix_lookup_channel(
@@ -5750,9 +5756,9 @@ def recover_archivarix_video(
         except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError) as exc:
             status = "timeout" if archivarix_timeout_error(exc) else "error"
             error = str(exc)
+    if stop_event and stop_event.is_set():
+        return None, "", thumbnail_path, "stopped", "Stop requested"
     if video:
-        if stop_event and stop_event.is_set():
-            return None, "", thumbnail_path, "stopped", "Stop requested"
         status = "found"
         thumbnail_url = video.get("thumbnailArchiveUrl") or video.get("thumbnailUrl") or ""
         thumbnail_path = thumbnail_path or cache_archivarix_thumbnail(

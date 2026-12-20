@@ -2478,6 +2478,9 @@ logs, retry policy, and error classification remain owned by each worker.
   Compare authoritative results with the prior baseline to detect changes.
 - Placeholder workers persist attempts and run-linked logs. Completed recovery
   suppresses repeated automatic handoffs after inconclusive YouTube checks.
+  An exact video result can finish immediately. Only a completed Archivarix
+  search without that video establishes `NOT_FOUND`. A missing search stream,
+  error event or premature end is not negative evidence; retain the queued job.
   Errors preserve recovered evidence; explicit manual refresh remains available.
   Distinguish HTTP 429 from an Archivarix-specific daily quota block. Only
   the latter is eligible for the optional automatic retry after UTC rollover.
