@@ -54,6 +54,7 @@ PROTECTED = {
     "yt_library/plugins.py::PluginManager.run_worker", "yt_library/plugins.py::PluginTaskWorker",
     "yt_library/plugins.py::PluginWorkerRuntime.log", "yt_library/plugins.py::PluginWorkerRuntime._interrupt_access_failure",
     "yt_library/plugin_transport.py", "yt_library/core.py::request_bytes",
+    "yt_library/network.py::read_response_bytes",
     "yt_library/core.py::request_youtubei_json",
     "yt_library/plugins.py::PluginManager.enqueue_process", "yt_library/plugins.py::PluginManager.enqueue_hook",
     "yt_library/plugins.py::PluginWorkerRuntime.enqueue_process", "yt_library/plugins.py::_normalize_plugin_task",

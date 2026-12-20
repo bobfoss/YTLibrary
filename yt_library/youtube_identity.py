@@ -75,9 +75,7 @@ class YoutubeAccountIdentity:
                 opener = urllib.request.build_opener(
                     urllib.request.HTTPCookieProcessor(jar), *socks5_proxy_handlers(self.proxy_url),
                 )
-                body, _ = request_bytes(opener, "https://www.youtube.com/account", timeout=30)
-                if len(body) > 16 * 1024 * 1024:
-                    raise RuntimeError("YouTube account page exceeds the size limit")
+                body, _ = request_bytes(opener, "https://www.youtube.com/account", timeout=30, max_bytes=16 * 1024 * 1024)
                 page = body.decode("utf-8", "replace")
                 if not youtube_page_is_authenticated(page):
                     raise RuntimeError("YouTube account session is signed out")

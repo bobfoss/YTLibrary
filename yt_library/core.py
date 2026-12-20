@@ -38,6 +38,7 @@ from .config import (
 )
 from .network import (
     proxy_unavailable_error,
+    read_response_bytes,
     socks5_proxy_handlers,
     ytdlp_proxy_options,
 )
@@ -982,6 +983,8 @@ def request_bytes(
     url: str,
     timeout: int = 30,
     referer: str | None = None,
+    *,
+    max_bytes: int | None = None,
 ) -> tuple[bytes, str]:
     headers = {
         "User-Agent": (
@@ -994,7 +997,7 @@ def request_bytes(
         headers["Referer"] = referer
     req = urllib.request.Request(url, headers=headers)
     with open_with_request_pacing(opener, req, timeout=timeout) as response:
-        return response.read(), response.headers.get_content_type()
+        return read_response_bytes(response, max_bytes=max_bytes), response.headers.get_content_type()
 
 
 def request_text(opener: urllib.request.OpenerDirector, url: str) -> str:
@@ -1193,11 +1196,12 @@ def request_youtubei_json(
     opener: urllib.request.OpenerDirector,
     jar: http.cookiejar.CookieJar,
     api_key: str,
-    payload: dict[str, Any],
+    payload: dict[str, Any] | bytes,
     referer: str,
     client_version: str,
     *,
     api_path: str = "browse",
+    max_bytes: int | None = None,
 ) -> dict[str, Any]:
     if api_path not in {"browse", "get_panel", "player", "next"}:
         raise ValueError(f"Unsupported YouTubei API path: {api_path}")
@@ -1219,9 +1223,10 @@ def request_youtubei_json(
     if auth:
         headers["Authorization"] = auth
     url = f"https://www.youtube.com/youtubei/v1/{api_path}?key={urllib.parse.quote(api_key)}"
-    req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers)
+    data = payload if isinstance(payload, bytes) else json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(url, data=data, headers=headers)
     with open_with_request_pacing(opener, req, timeout=30) as response:
-        result = json.loads(response.read().decode("utf-8", "replace"))
+        result = json.loads(read_response_bytes(response, max_bytes=max_bytes).decode("utf-8", "replace"))
     if isinstance(result, dict):
         check_youtube_challenge_response(result)
     return result

@@ -16,7 +16,7 @@ from typing import Any, Iterator, Mapping, NoReturn, Protocol
 
 from .core import YouTubeAuthenticationError, check_youtube_challenge_page
 from .my_activity import MyActivityError, _my_activity_opener, _request_headers, _save_refreshed_cookies
-from .network import socks5_proxy_handlers
+from .network import ResponseTooLargeError, read_response_bytes, socks5_proxy_handlers
 from .request_pacing import open_with_request_pacing
 
 
@@ -40,6 +40,15 @@ PLUGIN_YOUTUBE_PAGE_BYTES = 16 * 1024 * 1024
 PLUGIN_YOUTUBE_REQUEST_BYTES = 64 * 1024
 PLUGIN_YOUTUBE_RESPONSE_BYTES = 16 * 1024 * 1024
 YOUTUBE_VIDEO_ID = re.compile(r"^[A-Za-z0-9_-]{11}$")
+
+
+@contextmanager
+def _describe_oversize(label: str) -> Iterator[None]:
+    """Preserve the session-specific messages for the shared reader's limit."""
+    try:
+        yield
+    except ResponseTooLargeError as exc:
+        raise RuntimeError(f"{label} exceeds 16 MiB") from exc
 
 
 class _SessionWorker(Protocol):
@@ -117,15 +126,16 @@ class PluginYoutubeSession:
 
         from .core import request_youtubei_json
 
-        with worker_youtube_session(), self._request_lock:
+        with worker_youtube_session(), self._request_lock, _describe_oversize("Plugin YouTube response"):
             response = request_youtubei_json(
                 self._opener,
                 self._cookie_jar,
                 self._api_key,
-                request_payload,
+                encoded,
                 self._referer,
                 self._client_version,
                 api_path=api_path,
+                max_bytes=PLUGIN_YOUTUBE_RESPONSE_BYTES,
             )
             require_youtube_session(response)
         response_size = len(
@@ -170,9 +180,8 @@ def open_youtube_session(
         if not re.fullmatch(r"[A-Za-z0-9_.-]{1,250}", comment_id):
             raise ValueError("Invalid highlighted item ID")
         referer += "&lc=" + urllib.parse.quote(comment_id)
-    page_body, _content_type = request_bytes(opener, referer, timeout=30)
-    if len(page_body) > PLUGIN_YOUTUBE_PAGE_BYTES:
-        raise RuntimeError("YouTube watch page exceeds 16 MiB")
+    with _describe_oversize("YouTube watch page"):
+        page_body, _content_type = request_bytes(opener, referer, timeout=30, max_bytes=PLUGIN_YOUTUBE_PAGE_BYTES)
     page = page_body.decode("utf-8", "replace")
     check_youtube_challenge_page(page)
     if not youtube_page_is_authenticated(page):
@@ -251,10 +260,8 @@ class PluginYoutubeBrowseSession:
         with open_with_request_pacing(self._opener, request, timeout=30) as response:
             if urllib.parse.urlsplit(response.geturl()).netloc != urllib.parse.urlsplit(self._origin).netloc:
                 raise RuntimeError("YouTube browse session requires a refreshed cookie export")
-            body = response.read(self.MAX_BYTES + 1)
-        if len(body) > self.MAX_BYTES:
-            raise RuntimeError("YouTube browse response exceeds 16 MiB")
-        return body
+            with _describe_oversize("YouTube browse response"):
+                return read_response_bytes(response, max_bytes=self.MAX_BYTES)
 
     def browse(self, *, browse_id: str = "", continuation: str = "") -> dict:
         from .core import check_youtube_challenge_response, sapisid_auth_header
@@ -325,9 +332,8 @@ class PluginMyActivitySession:
         with self._lock, open_with_request_pacing(self._session.opener, request, timeout=30) as response:
             if urllib.parse.urlsplit(response.geturl()).hostname != "myactivity.google.com":
                 raise PluginAuthenticationError("My Activity requires a refreshed Google cookie export")
-            data = response.read(16 * 1024 * 1024 + 1)
-        if len(data) > 16 * 1024 * 1024:
-            raise RuntimeError("My Activity response exceeds 16 MiB")
+            with _describe_oversize("My Activity response"):
+                data = read_response_bytes(response, max_bytes=16 * 1024 * 1024)
         return data.decode("utf-8", "replace")
 
     def __enter__(self) -> PluginMyActivitySession:

@@ -1905,6 +1905,10 @@ Additive host features for acquisition plugins:
   and puts its library on the YouTube hold. Challenge evidence takes
   precedence and is not a cookie verdict. An unexpected response shape
   alone is not sign-out evidence.
+  Send the exact UTF-8 body checked against 64 KiB. Bound raw watch, API
+  and account responses to 16 MiB before decoding, in addition to checking
+  the size of data exposed to plugins. A full-size read needs one extra
+  byte to detect overflow; never return a truncated document.
 - `my_activity_session_v1` exposes `context.my_activity_session()` as a context
   manager. `request_text(relative_path, fields=None)` supports bounded product
   pages and the Google batch RPC transport at a fixed origin. The plugin owns

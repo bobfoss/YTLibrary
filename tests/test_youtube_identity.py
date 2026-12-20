@@ -73,10 +73,13 @@ class YoutubeIdentityTests(unittest.TestCase):
     def test_oversize_response_is_not_decoded_or_cached_as_an_identity(self):
         content = MagicMock()
         content.__len__.return_value = 16 * 1024 * 1024 + 1
+        response = MagicMock()
+        response.__enter__.return_value = response
+        response.read.return_value = content
         with (
             tempfile.TemporaryDirectory() as temp,
             patch("yt_library.youtube_identity.load_cookie_jar", return_value=http.cookiejar.CookieJar()),
-            patch("yt_library.youtube_identity.request_bytes", return_value=(content, "text/html")) as request,
+            patch("yt_library.core.open_with_request_pacing", return_value=response) as request,
         ):
             cookie = Path(temp) / "synthetic.txt"
             cookie.touch()
@@ -85,6 +88,8 @@ class YoutubeIdentityTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "identity is unavailable"):
                     identity()
             content.decode.assert_not_called()
+            response.read.assert_called_once_with(16 * 1024 * 1024 + 1)
+            response.__exit__.assert_called_once()
             request.assert_called_once()
 
     def test_missing_cookie_does_not_reuse_cached_identity(self):

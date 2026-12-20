@@ -12,6 +12,22 @@ from functools import partial
 from typing import Any
 
 
+class ResponseTooLargeError(RuntimeError):
+    """The response exceeded the caller's byte limit."""
+
+
+def read_response_bytes(response: Any, *, max_bytes: int | None = None) -> bytes:
+    """Read at most one extra byte to distinguish a full response from a truncated one."""
+    if max_bytes is None:
+        return response.read()
+    if max_bytes < 0:
+        raise ValueError("Invalid response size limit")
+    data = response.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise ResponseTooLargeError(f"Remote response exceeds {max_bytes} bytes")
+    return data
+
+
 class ProxyUnavailableError(RuntimeError):
     """Raised when the configured SOCKS proxy cannot accept requests."""
 

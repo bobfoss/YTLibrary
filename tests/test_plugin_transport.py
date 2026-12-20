@@ -17,7 +17,7 @@ from tests.offline_service import OfflineService
 from tests.plugin_fixture import StatePlugin, entry
 from tests.test_cookie_files import netscape_cookie
 from tests.test_my_activity import activity_record, bootstrap_page
-from yt_library import core, my_activity, plugin_transport, plugins
+from yt_library import core, my_activity, network, plugin_transport, plugins
 from yt_library.config import load_config, save_config
 
 
@@ -143,7 +143,7 @@ class TransportTests(unittest.TestCase):
         self.assertEqual(self.pace.call_count, 4)
 
     def test_session_limits_are_bytes_and_invalid_inputs_never_leave_the_host(self) -> None:
-        self.opener.open.side_effect = [Response(watch_page()), Response('{"test":true}')]
+        self.opener.open.side_effect = [Response(watch_page()), Response('{"test":true}'), Response('{"x":1}')]
         session = self.watch()
         with self.assertRaisesRegex(TypeError, "object"):
             session.request_json("next", [])
@@ -154,9 +154,47 @@ class TransportTests(unittest.TestCase):
         self.assertEqual(self.pace.call_count, 1)
         with patch.object(plugin_transport, "PLUGIN_YOUTUBE_RESPONSE_BYTES", 10), self.assertRaisesRegex(RuntimeError, "response"):
             session.request_json("next", {})
-        self.assertEqual(self.pace.call_count, 2)
+        with patch.object(plugin_transport, "PLUGIN_YOUTUBE_RESPONSE_BYTES", 7), self.assertRaisesRegex(RuntimeError, "response"):
+            session.request_json("next", {})
+        self.assertEqual(self.pace.call_count, 3)
+
+    def test_wire_uses_the_same_utf8_payload_that_was_checked(self) -> None:
+        page = Response(watch_page())
+        reply = Response("{}")
+        self.opener.open.side_effect = [page, reply]
+        title = "é" * 15000
+        self.watch().request_json("next", {"title": title})
+        body = self.sent()[1].data
+        self.assertLessEqual(len(body), 64 * 1024)
+        self.assertEqual(json.loads(body)["title"], title)
+        self.assertEqual(page.read_sizes, [16 * 1024 * 1024 + 1])
+        self.assertEqual(reply.read_sizes, [16 * 1024 * 1024 + 1])
+
+    def test_request_and_response_limits_include_the_boundary_and_reject_one_byte_over(self) -> None:
+        page = Response(watch_page())
+        reply = Response(b'{"x": 1}')
+        oversized = Response(b'{"x": 1}   ')
+        self.opener.open.side_effect = [page, reply, oversized]
+        with patch.object(plugin_transport, "PLUGIN_YOUTUBE_PAGE_BYTES", len(watch_page())):
+            session = self.watch()
+        context = {"client": {"clientName": "WEB", "clientVersion": "1", "visitorData": ""}}
+        room = 64 * 1024 - len(json.dumps({"context": context, "value": ""}).encode())
+        with patch.object(plugin_transport, "PLUGIN_YOUTUBE_RESPONSE_BYTES", 8):
+            self.assertEqual(session.request_json("next", {"value": "x" * room}), {"x": 1})
+            self.assertEqual(len(self.sent()[-1].data), 64 * 1024)
+            with self.assertRaisesRegex(ValueError, "64 KiB"):
+                session.request_json("next", {"value": "x" * (room + 1)})
+            with self.assertRaisesRegex(RuntimeError, "response"):
+                session.request_json("get_panel", {})
+        self.assertEqual(reply.read_sizes, [9])
+        self.assertEqual(oversized.read_sizes, [9])
+        self.assertTrue(reply.closed and oversized.closed)
+        self.assertEqual(self.pace.call_count, 3)
 
     def test_core_get_referer_and_non_object_api_results_preserve_caller_contract(self) -> None:
+        with Response("unused") as response, self.assertRaises(ValueError):
+            network.read_response_bytes(response, max_bytes=-1)
+        self.assertEqual(response.read_sizes, [])
         self.opener.open.side_effect = [Response(b"bytes"), Response("[]")]
         self.assertEqual(core.request_bytes(self.opener, YT + "/test", referer=YT), (b"bytes", "text/html"))
         self.assertEqual(self.sent()[0].get_header("Referer"), YT)

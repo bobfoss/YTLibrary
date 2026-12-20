@@ -314,6 +314,7 @@ checks when evaluating that boundary; see [remaining work](TODO.md).
 | P14 | Invalid queue parameters and a stale standalone plugin toggle could end a request without a response. | [Admin actions](tests/test_admin_queue.py) reject invalid integers before planning, preserve blank defaults and distinguish managed packages, missing plugins and unchanged state. |
 | P15 | Starting a conflicting listener could interrupt jobs in the existing library, clear a hold and leave a plugin host open. Windows could even admit two listeners. | [Service entry](tests/test_library_target.py) reserves the address before library changes and releases resources across failed startup, shutdown and normal restart. This is not a database lease. |
 | P16 | A signed-out response kept a browse task, but consumed a video session's next or panel task as an error or success. | [Transport and worker tests](tests/test_plugin_transport.py) check interruption, scoped hold, retained queue identity, successful retry and the distinction between sign-out, challenge and malformed data. |
+| P17 | Video requests were measured before a second encoding. Account, watch and panel pages were checked only after an unrestricted read. | [Stream fixtures](tests/test_plugin_transport.py) verify the sent bytes and pre-decode limits, exact fit, overflow, cleanup and the separate projected size limit. [Identity](tests/test_youtube_identity.py) also rejects oversize input before decoding. |
 
 ## Workflow inventory
 

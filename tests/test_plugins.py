@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import sys
 import tempfile
 import threading
@@ -663,7 +664,7 @@ class PluginManagerTests(unittest.TestCase):
             )
 
         self.assertEqual(response, {"actions": []})
-        sent = request.call_args.args[3]
+        sent = json.loads(request.call_args.args[3])
         self.assertEqual(sent["continuation"], "opaque")
         self.assertEqual(sent["context"]["client"]["clientName"], "WEB")
         self.assertEqual(
