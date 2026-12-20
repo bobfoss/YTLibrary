@@ -104,7 +104,10 @@ the one that must not be started.
 temporary synthetic cookies and offline response streams. Check request
 origins, host context, pagination, input and response limits, failure and
 stream cleanup for video, browse and My Activity separately. Pair with
-[provider entry points](test_plugin_services.py) and the queue lifecycle tests.
+[provider entry points](test_plugin_services.py) and
+[queued job lifecycle](test_plugin_jobs.py). A rejected second launch must
+retain the active run ID. Check cancellation, retry, invalid payloads and
+the terminal history of an unavailable worker separately.
 
 [Batch checks](test_batch_jobs.py) exercise History stop and completion
 boundaries, overlap, progress guards and account-source failures. Test cookie
@@ -249,7 +252,7 @@ move. Paths are repository-relative with forward slashes.
 - **Goal:** at least 95% of executable statements **and** branches across
   production Python, aiming for 100% of reachable behavior. No broad
   architectural rewrite before the safety net is ready.
-- **Current floor:** 88.3% statements and 81.4% branches independently.
+- **Current floor:** 88.4% statements and 81.5% branches independently.
   Raise these as durable gains land. Do not lower them or drop untested files
   for a green result. [The checker](check_coverage.py) inventories root Python,
   the application and Python scripts recursively, including unimported files.
