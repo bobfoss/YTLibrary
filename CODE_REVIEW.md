@@ -293,6 +293,25 @@ session and Music substitution boundaries. Isolated API checks verified
 date sources and both sort orders for repeated occurrences before and
 after restart, with the queue hold preserved.
 
+**Post-review: membership scans (P52).** Time `reconcile_memberships` alone
+against the same in-memory membership schema, excluding setup and commit.
+Compare to `e9f8020` after the occurrence-conflict fix. Median of three
+runs, in milliseconds; set IDs are distinct and nonempty in the first
+four rows. Reversals park and update each row, no-op scans write nothing.
+
+| Membership | Before | After |
+|---|---:|---:|
+| 500 unchanged | 28 | 6 |
+| 2,000 unchanged | 378 | 27 |
+| 5,000 unchanged | 2,467 | 73 |
+| 5,000 reversed | 1,668 | 164 |
+| 2,000 unique videos without occurrence IDs | 378 | 28 |
+| 2,000 copies of a video without occurrence IDs | 1,230 | 26 |
+
+10,000 deterministic comparisons matched every column, row ID, write count
+and error, including 5,997 ambiguous inputs. No network, external storage
+or persistent index is involved. These are local timings, not scan durations.
+
 ## Post-refactor review
 
 R1–R12 established an independently constructed runtime, library-relative
@@ -353,6 +372,7 @@ checks when evaluating that boundary; see [remaining work](TODO.md).
 | P49 | A stale controller action could raise twice or mark a failed operation successful. Preparation could record a newer environment than the resolved plan, and health timeouts claimed nothing changed. | [Controller regressions](tests/test_plugin_controller.py) cover full simulated installation and replacement, late commands, interrupted phases and stale plans with [synthetic artifacts](tests/package_fixture.py). |
 | P50 | CLI plans skipped wheel checks until installation, and staging began downloads before validating the whole plan. Malformed declarations and resolver records leaked parser errors. | [Validation tests](tests/test_package_validation.py) check both entry points, exact artifacts, duplicate and malformed reports, compatibility and cleanup. Only the controller stages dependencies; neither path persists their URLs. |
 | P51 | Repeated occurrence IDs or mixed duplicate/hidden evidence could transfer dates or silently replace saved members. | [Scan regressions](tests/test_playlist_added_dates.py) preserve the prior member rows on ambiguous claims and distinguish confirmed re-adds. [Worker tests](tests/test_playlist_jobs.py) verify error reporting and absence of follow-ups. |
+| P52 | Membership reconciliation searched the same rows and movement plan once per item. | A batch-local plan indexes occurrences and positions before the savepoint. [Comparison tests](tests/test_playlist_added_dates.py) bound work independently of elapsed time; see [R12 benchmarks](#r12-measure-repeated-membership-lookups-before-indexing). |
 
 ## Workflow inventory
 

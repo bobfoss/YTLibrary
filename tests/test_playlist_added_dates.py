@@ -6,8 +6,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 from yt_library import core
+from yt_library.playlist_membership import reconcile_memberships
 
-from tests.support import migrated_connection
+from tests.support import counted_id_type, migrated_connection
 
 
 class PlaylistAddedDateTests(unittest.TestCase):
@@ -177,6 +178,23 @@ class PlaylistAddedDateTests(unittest.TestCase):
         self.assertEqual(snapshot(), before)
         self.scan(["two", "one"], observed_at="2026-10-21T20:00:00Z")
         self.assertEqual({key: value[0] for key, value in snapshot().items()}, {key: value[0] for key, value in before.items()})
+
+    def test_reconciliation_matches_each_occurrence_with_bounded_comparisons(self) -> None:
+        CountedId = counted_id_type()
+
+        size = 256
+        for pattern in ("video", "occurrence", "duplicate"):
+            with self.subTest(pattern=pattern), self.conn:
+                playlist = "PL" + pattern
+                rows = [{"video_id": f"v{i}" if pattern != "duplicate" else "same",
+                         "set_video_id": str(i) if pattern == "occurrence" else ""} for i in range(size)]
+                core.save_playlist_scan(self.conn, playlist, rows, "ok", "")
+                counted = [{key: CountedId(value) for key, value in row.items()} for row in rows]
+                start = self.conn.total_changes
+                CountedId.comparisons = 0
+                reconcile_memberships(self.conn, playlist, counted, "2026-11-01T00:00:00Z")
+                self.assertEqual(self.conn.total_changes, start)
+                self.assertLess(CountedId.comparisons, size * 25)
 
     def test_first_seen_only_for_new_members_after_baseline(self) -> None:
         self.scan(["existing"])

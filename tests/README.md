@@ -307,7 +307,9 @@ must carry the original library ID across the stop, not reread the new target.
 [Membership tests](test_playlist_added_dates.py) check explicit occurrences
 before video and positional fallback. Include mixed blank/explicit IDs,
 repeated IDs in either observation, hidden slots and confirmed re-adds.
-Compare complete saved rows, scan errors and worker follow-ups.
+Compare complete saved rows, scan errors and worker follow-ups. Bound ID
+comparisons for unique videos, stable occurrences and a single repeated
+video; unchanged membership must not issue writes.
 
 [Playlist date tests (R12)](test_playlist_date_collection.py) check both lookup
 keys, conflicts, replay without writes, rollback and source-specific timers.

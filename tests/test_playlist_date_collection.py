@@ -8,7 +8,7 @@ import zipfile
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from tests.support import migrated_connection
+from tests.support import counted_id_type, migrated_connection
 from yt_library import core
 from yt_library.config import configured_youtube_data_api_enabled
 from yt_library.network import ProxyUnavailableError
@@ -90,16 +90,7 @@ class PlaylistDateCollectionTests(unittest.TestCase):
         self.assertEqual(apply_added_dates(self.conn, "PLtest", [evidence]), 0)
 
     def test_unique_key_matching_does_not_rescan_members_per_candidate(self):
-        # Count key comparisons, not elapsed time on a particular machine.
-        comparisons = 0
-
-        class CountedId(str):
-            __hash__ = str.__hash__
-
-            def __eq__(self, other: object) -> bool:
-                nonlocal comparisons
-                comparisons += 1
-                return super().__eq__(other)
+        CountedId = counted_id_type()
 
         size = 128
         with self.conn:
@@ -114,9 +105,9 @@ class PlaylistDateCollectionTests(unittest.TestCase):
                     {key: CountedId(f"v{i}"), "added_at": "2025-01-01", "added_at_source": "youtube_api"}
                     for i in range(size)
                 ]
-                comparisons = 0
+                CountedId.comparisons = 0
                 self.assertEqual(apply_added_dates(self.conn, "PLlarge", evidence), 0)
-                self.assertLess(comparisons, size * 10)
+                self.assertLess(CountedId.comparisons, size * 10)
 
     def test_both_keys_share_updates_and_repeated_evidence_is_a_no_op(self):
         with self.conn:
