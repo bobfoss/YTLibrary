@@ -52,6 +52,42 @@ class ReleaseChecks(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "isolate"):
                 release.clean_commit(self.root)
 
+    def test_root_factory_check_and_version_update_agree(self):
+        self.metadata.write_text(self.metadata.read_text().replace("example.plugin:create", "example:create"))
+        self.assertEqual(release.version_info(self.root), ("example", "0.1.0"))
+        with patch.object(release, "clean_commit"):
+            release.set_version(self.root, "1.0.0", "Ship it.")
+        self.assertEqual(release.version_info(self.root), ("example", "1.0.0"))
+        self.assertIn('example = "example:create"', self.metadata.read_text())
+        self.assertEqual(release.release_notes(self.root, "1.0.0"), "Ship it.\n")
+
+    def test_invalid_version_or_marker_does_not_edit_any_files(self):
+        original = self.metadata.read_bytes()
+        module = self.root / "example/__init__.py"
+        with patch.object(release, "clean_commit"):
+            for version, notes in [("0.0.9", "Older"), ("v1", "Bad"), ("0.01.2", "Noncanonical"), ("1.0.0", " ")]:
+                with self.subTest(version=version), self.assertRaisesRegex(ValueError, "non-decreasing"):
+                    release.set_version(self.root, version, notes)
+            module.write_text("__version__ = '0.1.0'\n")
+            with self.assertRaisesRegex(ValueError, "exactly one version marker"):
+                release.set_version(self.root, "1.0.0", "Edited")
+        self.assertEqual(self.metadata.read_bytes(), original)
+        self.assertFalse(self.changelog.exists())
+        module.write_text('__version__ = "1.0rc1"\n')
+        with self.assertRaisesRegex(ValueError, "stable"):
+            release.version_info(self.root)
+        module.write_text('__version__ = "1.0.0"\n')
+        module.parent.rename(self.root / "yt_library")
+        self.metadata.write_text("[tool.ruff]\n")
+        (self.root / "README.md").write_text("Current version: **0.9.0**\n")
+        with self.assertRaisesRegex(ValueError, "README"):
+            release.version_info(self.root)
+
+    def test_later_release_tag_blocks_old_version_even_if_requested_tag_is_unused(self):
+        with patch.object(release, "git", side_effect=["", "other\nv0.1.0\nv1.10.0"]):
+            with self.assertRaisesRegex(ValueError, "older than v1.10.0"):
+                release.validate_tag(self.root, "1.9.1", "", "a" * 40)
+
     def test_never_reuse_move_or_implicitly_create_tags(self):
         with patch.object(release, "git", return_value="v1.0.0"):
             for tag in ("", "v1.1.0", "v1.0.0"):

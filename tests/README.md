@@ -331,6 +331,15 @@ Pair with [offline Music responses](test_playlist_date_web.py) and the
 use the [matching benchmark](../CODE_REVIEW.md#r12-measure-repeated-membership-lookups-before-indexing)
 to compare elapsed time separately from acquisition and membership changes.
 
+## Release tools
+
+[Version tests](test_release.py) and [candidate tests](test_release_candidates.py)
+exercise the maintainer commands with temporary files. Keep GitHub, the build
+backend, pip downloads and release verification inputs local to the fixture.
+The isolated selection probe runs the current host against a synthetic catalog;
+it does not prove compatibility with a particular released host. Use the
+[release rehearsal](../RELEASING.md) for that comparison before a release.
+
 ## Browser documents
 
 Use Node 24 and pnpm with this checkout's Python virtual environment. Install
@@ -382,7 +391,7 @@ move. Paths are repository-relative with forward slashes.
 - **Goal:** at least 95% of executable statements **and** branches across
   production Python, aiming for 100% of reachable behavior. No broad
   architectural rewrite before the safety net is ready.
-- **Current floor:** 96.7% statements and 93.9% branches independently.
+- **Current floor:** 97.8% statements and 95.2% branches independently.
   Raise these as durable gains land. Do not lower them or drop untested files
   for a green result. [The checker](check_coverage.py) inventories root Python,
   the application and Python scripts recursively, including unimported files.

@@ -41,14 +41,15 @@ def clean_commit(root: Path) -> str:
     return git(root, "rev-parse", "HEAD")
 
 
-def version_info(root: Path) -> tuple[str, str]:
+def _version_source(root: Path) -> tuple[str, str, Path]:
     project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8")).get("project")
     if project:
         (plugin_id, factory), = project["entry-points"][packages.ENTRY_GROUP].items()
         package = factory.partition(":")[0].split(".")[0]
     else:
         plugin_id, package = "", "yt_library"
-    tree = ast.parse((root / package / "__init__.py").read_text(encoding="utf-8"))
+    module = root / package / "__init__.py"
+    tree = ast.parse(module.read_text(encoding="utf-8"))
     version, = [ast.literal_eval(node.value) for node in tree.body if isinstance(node, ast.Assign)
                 and any(isinstance(t, ast.Name) and t.id == "__version__" for t in node.targets)]
     if not re.fullmatch(r"\d+\.\d+\.\d+", version) or version != str(Version(version)):
@@ -58,6 +59,11 @@ def version_info(root: Path) -> tuple[str, str]:
             raise ValueError("Package and pyproject.toml versions differ")
     elif f"Current version: **{version}**" not in (root / "README.md").read_text(encoding="utf-8"):
         raise ValueError("README and application versions differ")
+    return plugin_id, version, module
+
+
+def version_info(root: Path) -> tuple[str, str]:
+    plugin_id, version, _ = _version_source(root)
     return plugin_id, version
 
 
@@ -74,19 +80,17 @@ def release_notes(root: Path, version: str) -> str:
 def set_version(root: Path, version: str, notes: str) -> None:
     """Explicit local preparation only. Never used by CI or the dry run."""
     clean_commit(root)
-    plugin_id, old = version_info(root)
+    plugin_id, old, module = _version_source(root)
     if (not re.fullmatch(r"\d+\.\d+\.\d+", version) or version != str(Version(version))
             or Version(version) < Version(old) or not notes.strip()):
         raise ValueError("Choose a stable non-decreasing version and supply edited notes")
     changes = {}
     if plugin_id:
         metadata = root / "pyproject.toml"
-        project = tomllib.loads(metadata.read_text(encoding="utf-8"))["project"]
-        package = project["entry-points"][packages.ENTRY_GROUP][plugin_id].split(".")[0]
         field = f'version = "{old}"'
     else:
-        metadata, package, field = root / "README.md", "yt_library", f"Current version: **{old}**"
-    for path, marker in [(metadata, field), (root / package / "__init__.py", f'__version__ = "{old}"')]:
+        metadata, field = root / "README.md", f"Current version: **{old}**"
+    for path, marker in [(metadata, field), (module, f'__version__ = "{old}"')]:
         content = path.read_text(encoding="utf-8")
         if content.count(marker) != 1:
             raise ValueError(f"Expected exactly one version marker in {path}")
@@ -116,7 +120,9 @@ def validate_tag(root: Path, version: str, tag: str, commit: str) -> None:
 
 
 def checks(root: Path, plugin: bool) -> None:
-    files = git(root, "ls-files", "*.py", "*.js").splitlines()
+    # Line-oriented Git output quotes Unicode paths and strip() loses leading spaces.
+    tracked = subprocess.check_output(["git", "ls-files", "-z", "--", "*.py", "*.js"], cwd=root, encoding="utf-8")
+    files = tracked.removesuffix("\0").split("\0")
     env = dict(os.environ, PYTHONPATH=str(ROOT), PYTHONUTF8="1")
     python = sys.executable
     node = env.get("YT_LIBRARY_NODE") or "node"
@@ -124,19 +130,19 @@ def checks(root: Path, plugin: bool) -> None:
     def run(*args: str) -> None:
         subprocess.run(args, cwd=root, check=True, env=env)
 
-    run(python, "-m", "py_compile", *(f for f in files if f.endswith(".py")))
+    run(python, "-m", "py_compile", "--", *(f for f in files if f.endswith(".py")))
     run(python, "-m", "ruff", "check", ".")
     run("git", "diff", "--check")
     run("git", "show", "--check", "--format=", "HEAD")
     run(node, "--version")
     for name in files:
         if name.endswith(".js") and not name.startswith("tests/"):
-            run(node, "--check", name)
+            run(node, "--check", "--", name)
     run(python, "-m", "unittest", "discover", "-s", "tests", "-v")
     # YTL includes its Node suite in unittest discovery.
     scripts = [name for name in files if name.endswith(".test.js")]
     if plugin and scripts:
-        run(node, "--test", *scripts)
+        run(node, "--test", "--", *scripts)
 
 
 def prepare(root: Path, repository: str, destination: Path | None, tag: str = "") -> None:
