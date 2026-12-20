@@ -9,6 +9,7 @@ from pathlib import Path
 
 from .annotations import delete_unused_tags
 from .history import history_match_type_for_identity, history_source_type_for_identity
+from .library.playlists import playlist_ownership
 from .queue_queries import worker_queue_order_sql as worker_queue_order_sql
 from .schema import load_schema
 from .search_hits import contains_search_term
@@ -127,7 +128,7 @@ def _playlist_owner_identity_for_migration(
     next_count = int(rows[1]["playlist_count"] or 0) if len(rows) > 1 else 0
     if top_count < 2 or top_count < max(2, next_count * 2):
         return "", ""
-    return str(rows[0]["owner_channel_id"] or ""), str(rows[0]["owner_name"] or "")
+    return str(rows[0]["owner_channel_id"] or ""), str(rows[0]["owner_name"] or "").casefold()
 
 
 def _migrate_playlist_ownership_v20(conn: sqlite3.Connection) -> None:
@@ -161,7 +162,7 @@ def _migrate_playlist_ownership_v20(conn: sqlite3.Connection) -> None:
         """
     )
 
-    library_channel_id, library_owner_name = _playlist_owner_identity_for_migration(conn)
+    library_owner = _playlist_owner_identity_for_migration(conn)
     rows = conn.execute(
         """
         SELECT p.playlist_id,
@@ -178,18 +179,9 @@ def _migrate_playlist_ownership_v20(conn: sqlite3.Connection) -> None:
         """
     ).fetchall()
     for row in rows:
-        owner_channel_id = str(row["owner_channel_id"] or "")
-        owner_name = str(row["owner_name"] or "")
-        if bool(row["has_takeout_items"]) or (
-            library_channel_id and owner_channel_id == library_channel_id
-        ) or (
-            library_owner_name and owner_name == library_owner_name
-        ):
-            ownership = "mine"
-        elif owner_channel_id or owner_name:
-            ownership = "others"
-        else:
-            ownership = "unknown"
+        ownership = "mine" if row["has_takeout_items"] else playlist_ownership(
+            row["owner_channel_id"], row["owner_name"], "unknown", library_owner,
+        )
         conn.execute(
             "UPDATE playlists SET ownership = ? WHERE playlist_id = ?",
             (ownership, row["playlist_id"]),

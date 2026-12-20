@@ -34,6 +34,7 @@ PROTECTED = {
     "yt_library/core.py::save_video_recovery", "yt_library/storage/entities.py",
     "yt_library/database.py::delete_playlist_and_orphaned_unwatched_videos",
     "yt_library/database.py::migrate_database", "yt_library/database.py::_migration_script",
+    "yt_library/database.py::_migrate_playlist_ownership_v20", "yt_library/database.py::_playlist_owner_identity_for_migration",
     "yt_library/cli.py", "yt_library/application/paths.py",
     "yt_library/server.py::serve", "yt_library/server.py::serve.handler",
     "yt_library/server.py::serve.request_restart", "yt_library/server.py::serve.restart_pending",

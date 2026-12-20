@@ -28,25 +28,29 @@ class LegacyEvidenceTests(unittest.TestCase):
         self.assertFalse(db.execute("PRAGMA foreign_key_check").fetchall())
         return db
 
-    def test_v19_dominant_owner_separates_removed_and_unavailable_playlists(self) -> None:
+    def test_v19_matching_display_name_does_not_delete_another_owners_playlist(self) -> None:
         self.seed(19, """
             ALTER TABLE playlists RENAME COLUMN in_library TO is_library_playlist;
-            INSERT INTO channels(channel_id,title) VALUES ('UCmine','Same name'),('UCother','Other name');
+            INSERT INTO channels(channel_id,title) VALUES ('UCmine','Same name'),('UCother','Same name');
             INSERT INTO playlists(playlist_id,owner_channel_id,is_library_playlist,fetch_status) VALUES
                 ('mine1','UCmine',1,'ok'), ('mine2','UCmine',1,'removed'),
-                ('foreign','UCother',1,'removed'), ('unknown',NULL,0,'ok');
-            INSERT INTO videos(video_id) VALUES ('keptvideo01');
+                ('foreign','UCother',1,'removed'), ('unknown',NULL,0,'ok'),
+                ('exported','UCother',0,'ok');
+            INSERT INTO videos(video_id) VALUES ('keptvideo01'), ('keptvideo02');
             INSERT INTO playlist_items(playlist_id,position,video_id) VALUES ('foreign',1,'keptvideo01');
+            INSERT INTO playlist_items(playlist_id,position,video_id,source_quality)
+                VALUES ('exported',1,'keptvideo02','takeout');
             INSERT INTO playlist_scans(playlist_id,scanned_at,scan_status) VALUES ('foreign','2025-01-01','removed');
         """)
         db = self.upgrade()
         self.assertEqual(db.execute(
             "SELECT playlist_id, ownership, fetch_status FROM playlists ORDER BY playlist_id"
-        ).fetchall(), [("foreign", "others", "unavailable"), ("mine1", "mine", "ok"), ("unknown", "unknown", "ok")])
+        ).fetchall(), [("exported", "mine", "ok"), ("foreign", "others", "unavailable"),
+                       ("mine1", "mine", "ok"), ("unknown", "unknown", "ok")])
         self.assertEqual(db.execute("SELECT playlist_id, scan_status FROM playlist_scans").fetchall(),
                          [("foreign", "unavailable")])
-        self.assertEqual(db.execute("SELECT playlist_id, video_id FROM playlist_items").fetchall(),
-                         [("foreign", "keptvideo01")])
+        self.assertEqual(db.execute("SELECT playlist_id, video_id FROM playlist_items ORDER BY playlist_id").fetchall(),
+                         [("exported", "keptvideo02"), ("foreign", "keptvideo01")])
         self.assertEqual(db.execute("SELECT playlist_id, reason FROM playlist_tombstones").fetchall(),
                          [("mine2", "authenticated_missing")])
 

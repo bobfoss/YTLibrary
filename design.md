@@ -2491,6 +2491,9 @@ including a handle versus a channel ID. No new owner evidence preserves
 the existing classification. An absent owned playlist can be tombstoned;
 an absent foreign one must first go through verification. A full scan uses
 one ownership decision for that verification and its stored header.
+Upgrading a pre-v20 library uses the same ID comparison after inferring the
+dominant owner from the old rows. Takeout items remain explicit evidence
+of an owned playlist for that migration.
 These are library-local observations, not proof of the signed-in account.
 
 Playlist observation time and playlist change time are distinct.
