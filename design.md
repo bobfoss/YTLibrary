@@ -2322,7 +2322,10 @@ the pending job, including when requested during the final request.
 
 Membership reconciliation preserves surviving SQLite rows. It matches stable
 YouTube `set_video_id` occurrences first, then unambiguous video IDs or unchanged
-duplicate positions. Position changes temporarily park moving rows within a
+duplicate positions. Never reuse a repeated occurrence ID or let position
+or video matching overwrite a different explicit ID. An entirely new ID
+when all old occurrences of that video are identified is a new membership.
+Position changes temporarily park moving rows within a
 savepoint to avoid key collisions. An ambiguous duplicate change preserves the
 prior membership and reports a scan error. Complete scans remove departed ordinary
 members; incomplete scans retain unexposed rows without marking them unavailable.

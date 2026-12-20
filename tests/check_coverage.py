@@ -13,6 +13,7 @@ STATEMENT_FLOOR = 94.8
 BRANCH_FLOOR = 90.5
 PROTECTED = {
     "yt_library/playlist_dates.py",
+    "yt_library/playlist_membership.py",
     "yt_library/links.py",
     "yt_library/queue_queries.py",
     "yt_library/log_queries.py", "yt_library/admin_events.py",

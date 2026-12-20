@@ -51,16 +51,16 @@ def reconcile_memberships(
         video_id = item.get("video_id") or None
         set_id = item.get("set_video_id") or ""
         match = None
-        if set_id and old_sets[set_id] == new_sets[set_id] == 1:
+        if set_id and (new_sets[set_id] != 1 or old_sets[set_id] > 1):
+            raise AmbiguousMembershipError("Ambiguous playlist occurrence identity; prior membership preserved")
+        if set_id and old_sets[set_id]:
             match = next(row for row in previous if row["set_video_id"] == set_id)
             if match["video_id"] and video_id and match["video_id"] != video_id:
                 raise AmbiguousMembershipError("Conflicting playlist occurrence identity")
-        elif set_id and new_sets[set_id] == 1 and all(row["set_video_id"] for row in previous if row["video_id"] == video_id):
+        elif set_id and all(row["set_video_id"] for row in previous if row["video_id"] == video_id):
             pass  # A new explicit occurrence, including remove/re-add or duplicates.
         elif video_id and old_counts[video_id] == new_counts[video_id] == 1:
-            candidate = next(row for row in previous if row["video_id"] == video_id)
-            if not (set_id and candidate["set_video_id"] and candidate["set_video_id"] != set_id):
-                match = candidate
+            match = next(row for row in previous if row["video_id"] == video_id)
         elif video_id and old_counts[video_id]:
             old_positions = [row["position"] for row in previous if row["video_id"] == video_id]
             new_positions = [i for i, row in enumerate(incoming, 1) if row.get("video_id") == video_id]
@@ -71,6 +71,8 @@ def reconcile_memberships(
         elif not video_id:
             match = next((row for row in previous if not row["video_id"] and row["position"] == index), None)
         if match:
+            if set_id and match["set_video_id"] and match["set_video_id"] != set_id:
+                raise AmbiguousMembershipError("Conflicting playlist occurrence identity; prior membership preserved")
             row_id = match["membership_rowid"]
             if row_id in used:
                 raise AmbiguousMembershipError("Repeated playlist occurrence identity")

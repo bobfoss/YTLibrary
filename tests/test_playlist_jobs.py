@@ -308,6 +308,17 @@ class PlaylistJobTests(unittest.TestCase):
             rival.execute("UPDATE playlists SET title='After release' WHERE playlist_id=?", (PLAYLIST,))
         self.assertEqual(self.db.execute("SELECT title FROM playlists").fetchone()[0], "After release")
 
+    def test_duplicate_occurrence_scan_is_reported_without_membership_or_followup_changes(self) -> None:
+        self.extract.return_value = ([dict(item, set_video_id="same") for item in
+                                      videos("example0002", "example0003")], {})
+        before = self.members()
+        self.enqueue(manual=True)
+        self.assertEqual(self.run_job(), ("complete", 1, 0, 1))
+        self.assertIn("occurrence identity", self.messages())
+        self.assertEqual(self.members(), before)
+        self.dates.assert_not_called()
+        self.assertFalse(self.db.execute("SELECT 1 FROM worker_queue WHERE worker_type='metadata'").fetchone())
+
     def test_playlist_artwork_and_duplicate_diagnostics(self) -> None:
         self.header.return_value.update(owner_channel_id=CHANNEL, owner_thumbnail_url="owner", thumbnail_url="cover")
         self.collaboration.return_value = {"collaborators": [

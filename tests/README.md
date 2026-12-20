@@ -304,6 +304,11 @@ replacement listener, a changed config, shutdown, prior pause, in-progress
 drain, proxy block and interrupted queue restoration. The installation helper
 must carry the original library ID across the stop, not reread the new target.
 
+[Membership tests](test_playlist_added_dates.py) check explicit occurrences
+before video and positional fallback. Include mixed blank/explicit IDs,
+repeated IDs in either observation, hidden slots and confirmed re-adds.
+Compare complete saved rows, scan errors and worker follow-ups.
+
 [Playlist date tests (R12)](test_playlist_date_collection.py) check both lookup
 keys, conflicts, replay without writes, rollback and source-specific timers.
 Pair with [offline Music responses](test_playlist_date_web.py) and the
