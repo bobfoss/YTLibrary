@@ -13,6 +13,7 @@ import zipfile
 
 from tests.support import migrated_connection
 from yt_library import core
+from yt_library.sources.takeout import TakeoutSourceError
 
 
 CHANNEL = "UCabcdefghijklmnopqrstuv"
@@ -75,16 +76,16 @@ class TakeoutReaderTests(unittest.TestCase):
     def test_nonstandard_zip_names_require_a_key_and_a_history_source(self) -> None:
         no_key = self.zip("custom.zip", {"history/watch-history.json": "[]"})
         missing = self.zip("empty.zip", {})
-        with self.assertRaisesRegex(SystemExit, "Could not derive Takeout history key"):
+        with self.assertRaisesRegex(TakeoutSourceError, "Could not derive Takeout history key"):
             core.load_takeout_history_source(no_key)
-        with self.assertRaisesRegex(SystemExit, "watch history file not found"):
+        with self.assertRaisesRegex(TakeoutSourceError, "watch history file not found"):
             core.load_takeout_history_source(missing, "custom")
         self.assertEqual(core.load_takeout_history_sources(no_key, "custom"), [(no_key, "custom", "[]")])
 
     def test_extracted_history_can_be_imported_and_repeated(self) -> None:
         directory = self.root / "extracted"
         self.assertEqual(core.find_takeout_zips(directory), [])
-        with self.assertRaisesRegex(SystemExit, "watch history file not found"):
+        with self.assertRaisesRegex(TakeoutSourceError, "watch history file not found"):
             core.load_takeout_history_source(directory)
         (directory / "history").mkdir(parents=True)
         (directory / "history" / "watch-history.html").write_text(HTML, encoding="utf-8")

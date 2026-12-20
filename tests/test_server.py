@@ -2785,7 +2785,7 @@ class AdminServerTests(unittest.TestCase):
 
             with patch.object(server, "import_history", return_value=success_stats):
                 handler.do_POST()
-            with patch.object(server, "import_history", side_effect=SystemExit("No Takeout data")):
+            with patch.object(server, "import_history", side_effect=server.TakeoutSourceError("No Takeout data")):
                 handler.do_POST()
 
             conn = core.connect(db_path)

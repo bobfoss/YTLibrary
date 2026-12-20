@@ -38,6 +38,7 @@ from .core import (
 from .my_activity import collect_my_activity
 from .plugin_installation import Installer
 from .request_pacing import configure_request_pacing, pace_outbound_request
+from .sources.takeout import TakeoutSourceError
 from .youtube_data_api import (
     YouTubeDataApiError,
     authorize_youtube_data_api,
@@ -582,5 +583,8 @@ def main(argv: list[str] | None = None) -> int:
         configure_request_pacing(config)
     if hasattr(args, "db") and args.command not in {"serve", "migrate"}:
         migrate_database(Path(args.db))
-    args.func(args)
+    try:
+        args.func(args)
+    except TakeoutSourceError as exc:
+        raise SystemExit(str(exc)) from None
     return 0

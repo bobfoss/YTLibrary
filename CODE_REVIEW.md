@@ -309,6 +309,7 @@ checks when evaluating that boundary; see [remaining work](TODO.md).
 | P9 | Large worker and source functions still obscure transaction boundaries. | [Worker modules](yt_library/workers/) split with 100% line and branch checks. [Playlist jobs](tests/test_playlist_jobs.py) separate discovery, header, enumeration and persistence. Continue with source and dispatch owners. |
 | P10 | Independent unit fixtures do not exercise every combined transition. | [Concurrent runtimes](tests/test_concurrent_libraries.py) cover simultaneous edits and plugin work, interrupted restart and retry, settings, media, hold and outcome persistence. Real listener replacement is a separate browser and controller check. |
 | P11 | A rejected manual plan could commit a generator's earlier inserts and reprioritize unrelated pending work. | [Planning entry points](tests/test_plugin_plans.py) check rollback before error handling, commit before dispatch, hook isolation and automatic follow-ups. |
+| P12 | A failed Takeout archive or reconciliation left an Admin run marked running. | [Source and request tests](tests/test_takeout_requests.py) distinguish input and processing failures, verify rollback and retry, and retain CLI exit behavior. |
 
 ## Workflow inventory
 

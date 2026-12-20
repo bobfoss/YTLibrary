@@ -22,7 +22,6 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-import zipfile
 from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager
@@ -10230,7 +10229,7 @@ def import_takeout_playlists(args: argparse.Namespace) -> None:
 
 
 def import_takeout_playlists_zip(conn: sqlite3.Connection, zip_path: Path) -> dict[str, int]:
-    with zipfile.ZipFile(zip_path) as archive:
+    with takeout.open_archive(zip_path) as archive:
         text = read_zip_member_text(archive, "playlists/playlists.csv")
         if not text:
             return {"source_found": 0, "playlists": 0, "items": 0, "unmatched": 0, "tombstoned": 0}

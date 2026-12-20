@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from contextlib import contextmanager
 import csv
 from dataclasses import dataclass
 from datetime import datetime
@@ -13,10 +14,24 @@ from pathlib import Path
 import re
 from typing import Any
 import zipfile
+import zlib
 
 from ..library.videos import video_title_or_blank
 from ..links import extract_video_id, youtube_channel_id_from_url
 from ..time_utils import normalize_utc_timestamp
+
+
+class TakeoutSourceError(ValueError):
+    """An invalid or incomplete export, suitable for reporting to the operator."""
+
+
+@contextmanager
+def open_archive(path: Path) -> Iterator[zipfile.ZipFile]:
+    try:
+        with zipfile.ZipFile(path) as archive:
+            yield archive
+    except (zipfile.BadZipFile, EOFError, zlib.error, csv.Error) as exc:
+        raise TakeoutSourceError(f"Invalid or incomplete Takeout archive: {path.name}") from exc
 
 
 def normalized_playlist_title(value: str) -> str:
@@ -222,7 +237,7 @@ def find_takeout_zip(path: Path) -> Path | None:
 def load_takeout_subscriptions(takeout_path: Path) -> list[dict[str, str]]:
     rows: list[dict[str, str]] = []
     for zip_path in find_takeout_zips(takeout_path):
-        with zipfile.ZipFile(zip_path) as zf:
+        with open_archive(zip_path) as zf:
             text = read_zip_member_text(zf, "subscriptions/subscriptions.csv")
         if not text:
             continue
@@ -249,20 +264,20 @@ def load_takeout_history_source(takeout_path: Path, requested_key: str = "") -> 
     zip_path = find_takeout_zip(takeout_path)
     if zip_path:
         history_key = requested_key or takeout_key_from_path(zip_path)
-        with zipfile.ZipFile(zip_path) as zf:
+        with open_archive(zip_path) as zf:
             watch_text = read_zip_member_text(zf, "history/watch-history.json")
             if not watch_text:
                 watch_text = read_zip_member_text(zf, "history/watch-history.html")
         if not watch_text:
-            raise SystemExit(f"Takeout watch history file not found in {zip_path}")
+            raise TakeoutSourceError(f"Takeout watch history file not found in {zip_path}")
         if not history_key:
-            raise SystemExit(f"Could not derive Takeout history key from {zip_path.name}")
+            raise TakeoutSourceError(f"Could not derive Takeout history key from {zip_path.name}")
         return history_key, watch_text
 
     history_dir = takeout_path / "history"
     watch_file = history_dir / "watch-history.html"
     if not watch_file.exists():
-        raise SystemExit(f"Takeout watch history file not found in {history_dir}")
+        raise TakeoutSourceError(f"Takeout watch history file not found in {history_dir}")
     history_key = requested_key or takeout_key_from_path(takeout_path) or takeout_path.name
     watch_text = watch_file.read_text(encoding="utf-8", errors="replace")
     return history_key, watch_text

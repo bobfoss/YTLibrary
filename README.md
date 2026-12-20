@@ -351,7 +351,9 @@ git diff --check
 `import-history` reads all Takeout zips in the selected path, skips duplicate
 watch events, imports playlists and subscriptions, then reconciles exact
 Takeout times with live-history ordinals. It uses the latest archive with
-a playlist index and skips unrecognized playlist filenames.
+a playlist index and skips unrecognized playlist filenames. If a ZIP is
+damaged, replace it with a complete export and retry. Admin reports a failed
+run; the incomplete import does not commit partial library data.
 
 `import-takeout --takeout PATH` reads an extracted folder containing
 `playlists/playlists.csv`. It can seed unmatched files with filename-derived

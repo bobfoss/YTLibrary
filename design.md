@@ -76,7 +76,10 @@ The compatibility CLI shim is `yt_library_manager.py`. Use these owners in
 Read models import labels, canonical classifiers and link helpers from their
 owners. Keep `queries.py` independent of the acquisition, database bootstrap
 and worker modules. Takeout readers may reuse those pure helpers, but never
-decide where to persist evidence.
+decide where to persist evidence. Report an incomplete archive or missing
+watch source as `TakeoutSourceError`; the CLI owns process exit and Admin
+owns the HTTP response. Commit imported evidence together. Admin records
+the run separately so a rollback can still end with a failed run and log.
 
 On Windows, service lifecycle has two layers. `scripts/service.ps1` is the
 authoritative controller for queue intent, serialized start/stop/restart,

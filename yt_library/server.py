@@ -149,6 +149,7 @@ from .queries import (
     video_detail_data,
     video_summaries_data,
 )
+from .sources.takeout import TakeoutSourceError
 from .templates import load_template
 from .worker_runs import WorkerRunRecorder
 from .workers import WorkerQueueDispatcher
@@ -2815,8 +2816,9 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
                         config_data=self.config_data,
                     )
                 )
-            except SystemExit as exc:
-                message = str(exc)
+            except Exception as exc:
+                source_error = isinstance(exc, TakeoutSourceError)
+                message = str(exc) if source_error else f"Takeout import failed ({type(exc).__name__})"
                 conn = connect(self.db_path)
                 try:
                     with conn:
@@ -2829,7 +2831,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
                         log_live_history_event(conn, run_id, "error", message)
                 finally:
                     conn.close()
-                self.send_json({"error": str(exc)}, status=400)
+                self.send_json({"error": message}, status=400 if source_error else 500)
                 return
             message = takeout_import_message(import_stats)
             conn = connect(self.db_path)
