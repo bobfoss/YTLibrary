@@ -74,6 +74,7 @@ The compatibility CLI shim is `yt_library_manager.py`. Use these owners in
 | Membership identity and date enrichment | `playlist_membership.py`, `playlist_dates.py` |
 | History identities, stored occurrence reconciliation and playback summaries | `history.py`, `history_reconciliation.py`, `history_projection.py` |
 | Queue ordering, projections, counts and change cursors | `queue_queries.py` |
+| Worker log rows and per-connection Admin event batches | `log_queries.py`, `admin_events.py` |
 | HTTP routing, search requests, read models, annotations and match evidence | `server.py`, `search_request.py`, `queries.py`, `annotations.py`, `search_hits.py` |
 | Dispatch, run persistence, network policy and pacing | `workers/`, `worker_runs.py`, `network.py`, `request_pacing.py` |
 | Optional integrations and package management | `plugins.py`, `plugin_storage.py`, `plugin_transport.py`, `plugin_history.py`, `plugin_packages.py`, `plugin_installation.py` |
@@ -2508,6 +2509,15 @@ Admin pages, snapshots and targeted reads use the same ordered queue rows.
 Keep the full projection in `queue_queries.py`. An empty ID selection means
 no rows; it does not request an unfiltered page. A dispatcher choosing its
 next job needs the shared ordering, not the presentation joins.
+
+Queue and log requests read each page or stream batch in a short SQLite
+transaction. Finish the read before writing to the client or waiting.
+Each connection owns its cursors. Queue clients start with a full reset,
+snapshot chunks and a ready marker. Repeat that sequence if pruning has
+removed events since the previous cursor. Log clients start at each
+source's latest ID and load the current page separately. Both use the same
+heartbeat and disconnect handling. Runtime shutdown signals only that
+library’s streams; it does not change the queue.
 
 Queue plans that select candidates and report before/after counts use
 `storage.begin_write` before those reads. Join the caller's transaction when one

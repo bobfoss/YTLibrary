@@ -79,6 +79,9 @@ triggers and an in-memory client. Compare queue pages with targeted reads and
 snapshot chunks, trace changes at the first cursor, and span delta batches.
 Exercise all five log sources, heartbeat, disconnect, reconnect and cleanup.
 Network writes must happen outside read transactions.
+Race a writer between a page count and its rows, and between different
+sources in a log poll. Simulate event pruning while a client is behind.
+Check that shutdown releases one library's streams while a second stays usable.
 
 [Admin queue plans](test_admin_queue.py) exercise a competing SQLite writer
 at selection time and after an empty check. Verify pending work survives,

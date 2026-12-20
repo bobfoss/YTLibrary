@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Mapping
 
 from . import __version__
+from .admin_events import LogEvents, QueueEvents
 from .application.paths import BOUND_QUEUE_START, LIBRARY_ID_HEADER, LibraryPaths
 from .thumbnails import resolve_thumbnail
 from .annotations import attach_search_hits, attach_video_note_matches, save_entity_annotation, tag_suggestions
@@ -113,17 +114,9 @@ from .core import (
     remove_worker_queue_entry,
     takeout_import_message,
     utc_now,
-    worker_log_cursors,
     worker_log_page,
-    worker_logs_after,
 )
-from .queue_queries import (
-    worker_queue_count,
-    worker_queue_event_cursor,
-    worker_queue_events_after,
-    worker_queue_rows,
-    worker_queue_rows_by_id,
-)
+from .queue_queries import worker_queue_count, worker_queue_rows
 from .network import ProxyUnavailableError, validated_socks5_proxy_url
 from .request_pacing import configure_request_pacing
 from .history_projection import prepare_history, prepare_video_playback
@@ -871,6 +864,7 @@ class LibraryRuntime:
         self, paths: LibraryPaths, config_data: dict[str, Any], *, entry_points: Iterable[Any] | None = None,
     ) -> None:
         self.paths = paths
+        self.stream_stop = threading.Event()
         self.config_store = ConfigStore(config_data)
         proxy_url = configured_proxy(config_data)
         self.youtube_account_identity = YoutubeAccountIdentity(paths.youtube_cookies, proxy_url)
@@ -890,6 +884,7 @@ class LibraryRuntime:
         self.scheduler.start(self.paths, self.config_store.config, self.plugin_manager)
 
     def shutdown(self) -> None:
+        self.stream_stop.set()
         self.scheduler.stop()
         self.dispatcher.shutdown()
         self.plugin_manager.shutdown()
@@ -911,6 +906,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
         **kwargs,
     ):
         self.paths = runtime.paths
+        self.stream_stop = runtime.stream_stop
         self.library_id = library_id
         self.db_path = self.paths.database
         self.takeout_dir = self.paths.takeout_dir
@@ -1248,29 +1244,16 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             except ValueError:
                 self.send_json({"error": "Invalid log pagination"}, status=400)
                 return
-            conn = connect(self.db_path)
             try:
-                try:
+                with self._transaction() as conn:
+                    conn.execute("BEGIN")
                     rows, total = worker_log_page(
-                        conn,
-                        limit=limit,
-                        offset=offset,
-                        source=source,
-                        severity=severity,
+                        conn, limit=limit, offset=offset, source=source, severity=severity,
                     )
-                except ValueError as exc:
-                    self.send_json({"error": str(exc)}, status=400)
-                    return
-                self.send_json(
-                    {
-                        "limit": limit,
-                        "offset": offset,
-                        "total": total,
-                        "rows": rows,
-                    }
-                )
-            finally:
-                conn.close()
+            except ValueError as exc:
+                self.send_json({"error": str(exc)}, status=400)
+                return
+            self.send_json({"limit": limit, "offset": offset, "total": total, "rows": rows})
             return
         if parsed.path == "/api/admin/queue":
             params = urllib.parse.parse_qs(parsed.query)
@@ -1284,25 +1267,17 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             except ValueError:
                 offset = 0
             include_total = (params.get("include_total") or ["1"])[0] not in {"0", "false", "no"}
-            conn = connect(self.db_path)
-            try:
-                if queue_type == "worker":
-                    total = worker_queue_count(conn) if include_total else 0
-                    rows = worker_queue_rows(conn, limit=limit, offset=offset)
-                else:
-                    self.send_json({"error": "Unknown queue type"}, status=400)
-                    return
-                self.send_json(
-                    {
-                        "type": queue_type,
-                        "limit": limit,
-                        "offset": offset,
-                        "total": total,
-                        "rows": [dict(row) for row in rows],
-                    }
-                )
-            finally:
-                conn.close()
+            if queue_type != "worker":
+                self.send_json({"error": "Unknown queue type"}, status=400)
+                return
+            with self._transaction() as conn:
+                conn.execute("BEGIN")
+                total = worker_queue_count(conn) if include_total else 0
+                rows = worker_queue_rows(conn, limit=limit, offset=offset)
+            self.send_json({
+                "type": queue_type, "limit": limit, "offset": offset,
+                "total": total, "rows": [dict(row) for row in rows],
+            })
             return
 
         self.send_error(404, "Not found")
@@ -3058,114 +3033,43 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
         self.wfile.write("".join(parts).encode("utf-8"))
         self.wfile.flush()
 
-    def stream_worker_queue_events(self) -> None:
-        self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-        self.send_header("Cache-Control", "no-cache, no-transform")
-        self.send_header("Connection", "keep-alive")
-        self.send_header("X-Accel-Buffering", "no")
-        self.end_headers()
-
-        conn = connect(self.db_path)
+    def _stream_admin_events(self, stream: QueueEvents | LogEvents) -> None:
         try:
-            conn.execute("BEGIN")
-            cursor = worker_queue_event_cursor(conn)
-            rows = [dict(row) for row in worker_queue_rows(conn)]
-            total = len(rows)
-            conn.commit()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache, no-transform")
+            self.send_header("Connection", "keep-alive")
+            self.send_header("X-Accel-Buffering", "no")
+            self.end_headers()
 
-            self.send_sse("queue_reset", {"total": total}, cursor)
-            for offset in range(0, total, 250):
-                self.send_sse(
-                    "queue_snapshot",
-                    {"rows": rows[offset : offset + 250], "total": total},
-                    cursor,
-                )
-            self.send_sse("queue_ready", {"total": total}, cursor)
-
-            last_heartbeat = time.monotonic()
-            while True:
-                events = worker_queue_events_after(conn, cursor, limit=500)
-                if events:
-                    latest_by_queue: dict[int, sqlite3.Row] = {}
-                    for row in events:
-                        latest_by_queue[int(row["queue_id"])] = row
-                    cursor = int(events[-1]["event_id"])
-                    removals = [
-                        queue_id
-                        for queue_id, row in latest_by_queue.items()
-                        if row["operation"] == "remove"
-                    ]
-                    upsert_ids = [
-                        queue_id
-                        for queue_id, row in latest_by_queue.items()
-                        if row["operation"] != "remove"
-                    ]
-                    upserts = [dict(row) for row in worker_queue_rows_by_id(conn, upsert_ids)]
-                    existing_ids = {int(row["queue_id"]) for row in upserts}
-                    removals.extend(queue_id for queue_id in upsert_ids if queue_id not in existing_ids)
-                    self.send_sse(
-                        "queue_delta",
-                        {
-                            "upserts": upserts,
-                            "removals": sorted(set(removals)),
-                            "total": worker_queue_count(conn),
-                        },
-                        cursor,
-                    )
-                    last_heartbeat = time.monotonic()
-                    continue
-                if time.monotonic() - last_heartbeat >= 15:
-                    self.wfile.write(b": keep-alive\n\n")
-                    self.wfile.flush()
-                    last_heartbeat = time.monotonic()
-                time.sleep(0.5)
+            with closing(connect(self.db_path)) as conn:
+                last_heartbeat = time.monotonic()
+                while not self.stream_stop.is_set():
+                    with conn:
+                        conn.execute("BEGIN")
+                        frames = stream.poll(conn)
+                    if frames:
+                        for frame in frames:
+                            if self.stream_stop.is_set():
+                                return
+                            self.send_sse(*frame)
+                        last_heartbeat = time.monotonic()
+                        continue
+                    if time.monotonic() - last_heartbeat >= 15:
+                        self.wfile.write(b": keep-alive\n\n")
+                        self.wfile.flush()
+                        last_heartbeat = time.monotonic()
+                    self.stream_stop.wait(0.5)
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             return
         finally:
-            conn.close()
+            self.close_connection = True
+
+    def stream_worker_queue_events(self) -> None:
+        self._stream_admin_events(QueueEvents())
 
     def stream_worker_log_events(self) -> None:
-        self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-        self.send_header("Cache-Control", "no-cache, no-transform")
-        self.send_header("Connection", "keep-alive")
-        self.send_header("X-Accel-Buffering", "no")
-        self.end_headers()
-
-        conn = connect(self.db_path)
-        try:
-            cursors = worker_log_cursors(conn)
-            self.send_sse(
-                "log_reset",
-                {"cursors": cursors},
-            )
-
-            last_heartbeat = time.monotonic()
-            while True:
-                logs = worker_logs_after(conn, cursors, limit=500)
-                if any(logs.values()):
-                    for name, rows in logs.items():
-                        if rows:
-                            cursors[name] = int(rows[-1]["id"])
-                    self.send_sse(
-                        "log_delta",
-                        {
-                            **{name: [dict(row) for row in rows] for name, rows in logs.items()},
-                            "cursors": cursors,
-                        },
-                    )
-                    last_heartbeat = time.monotonic()
-                    continue
-                if time.monotonic() - last_heartbeat >= 15:
-                    self.wfile.write(b": keep-alive\n\n")
-                    self.wfile.flush()
-                    last_heartbeat = time.monotonic()
-                time.sleep(0.5)
-        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
-            return
-        finally:
-            conn.close()
+        self._stream_admin_events(LogEvents())
 
     def translate_path(self, path: str) -> str:
         """SimpleHTTPRequestHandler uses this for both file GET and HEAD. Empty means no file."""

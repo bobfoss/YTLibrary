@@ -22,13 +22,14 @@ class Clock:
     def monotonic(self) -> float:
         return self.elapsed
 
-    def sleep(self, interval: float) -> None:
+    def wait(self, interval: float) -> bool:
         if interval != 0.5:
             raise AssertionError(interval)
         if not self.remaining:
             raise ConnectionAbortedError
         self.remaining -= 1
         self.elapsed += interval
+        return False
 
 
 def frames(body: bytes) -> list[tuple[str, int | None, dict]]:
@@ -72,8 +73,10 @@ class AdminStreamTests(unittest.TestCase):
             if on_frame:
                 on_frame(frames(data)[0][0])
 
+        clock = Clock(idle)
         with (
-            patch.object(server, "time", Clock(idle)),
+            patch.object(server, "time", clock),
+            patch.object(service.stream_stop, "wait", clock.wait),
             patch.object(server, "connect", side_effect=connect),
             service.request(f"/api/admin/{kind}/events?_ytl={service.library_id}",
                             on_write=on_write, **{"Last-Event-ID": "77777"}) as response,
@@ -233,3 +236,120 @@ class AdminStreamTests(unittest.TestCase):
         self.assertEqual(self.stream("queue", service=cobalt), [
             ("queue_reset", 0, {"total": 0}), ("queue_ready", 0, {"total": 0}),
         ])
+
+    def test_delta_rows_count_and_cursor_are_from_one_read(self) -> None:
+        self.add_jobs(1)
+        writes = []
+
+        def change(event: str) -> None:
+            if event == "queue_ready":
+                with self.db:
+                    self.db.execute("UPDATE worker_queue SET priority=18")
+
+        def trace(sql: str) -> None:
+            if writes or "SELECT COUNT(*) AS count FROM worker_queue" not in sql:
+                return
+            with self.db:
+                self.db.execute("DELETE FROM worker_queue")
+            writes.append("removed")
+
+        events = self.stream("queue", trace=trace, on_frame=change)
+        self.assertEqual(writes, ["removed"])
+        self.assertEqual(events[-2][0:2], ("queue_delta", 2))
+        self.assertEqual(events[-2][2]["total"], 1)
+        self.assertEqual(events[-2][2]["upserts"][0]["priority"], 18)
+        self.assertEqual(events[-1], ("queue_delta", 3, {"upserts": [], "removals": [1], "total": 0}))
+
+    def test_queue_resets_from_a_complete_snapshot_after_event_history_is_pruned(self) -> None:
+        self.add_jobs(1)
+        writes = []
+
+        def prune(event: str) -> None:
+            if event == "queue_ready" and not writes:
+                writes.append("pruned")
+                with self.db:
+                    self.db.execute("DELETE FROM worker_queue")
+                    core.enqueue_metadata_item(self.db, video_id=VIDEO)
+                    self.db.execute("DELETE FROM worker_queue_events WHERE event_id < 3")
+
+        events = self.stream("queue", on_frame=prune)
+        self.assertEqual(events[3:], [
+            ("queue_reset", 3, {"total": 1}),
+            ("queue_snapshot", 3, {"total": 1, "rows": [dict(r) for r in core.worker_queue_rows(self.db)]}),
+            ("queue_ready", 3, {"total": 1}),
+        ])
+
+    def test_queue_and_log_page_counts_do_not_race_their_rows(self) -> None:
+        self.add_jobs(1)
+        with self.db:
+            core.log_worker_queue_event(self.db, "info", "present")
+        for path, marker, table in (
+            ("queue?type=worker", "FROM worker_queue w", "worker_queue"),
+            ("logs?source=metadata", "FROM metadata_worker_log l", "metadata_worker_log"),
+        ):
+            with self.subTest(path=path):
+                if table == "metadata_worker_log":
+                    with self.db:
+                        self.db.execute("UPDATE metadata_worker_log SET level='info'")
+                changes = []
+
+                def trace(sql: str) -> None:
+                    if marker in sql and not changes:
+                        with self.db:
+                            self.db.execute(f"DELETE FROM {table}")
+                        changes.append(True)
+
+                def traced(database: Path) -> sqlite3.Connection:
+                    conn = core.connect(database)
+                    conn.set_trace_callback(trace)
+                    return conn
+
+                with patch.object(server, "connect", side_effect=traced):
+                    with self.service.request("/api/admin/" + path) as response:
+                        page = json.load(response)
+                self.assertEqual(changes, [True])
+                self.assertEqual((page["total"], len(page["rows"])), (1, 1))
+                with self.service.request("/api/admin/" + path) as response:
+                    empty = json.load(response)
+                self.assertEqual((empty["total"], empty["rows"]), (0, []))
+
+    def test_runtime_shutdown_ends_its_own_streams_and_releases_connections(self) -> None:
+        self.add_jobs(251)
+        other = OfflineService(create_library(self.root / "cobalt", alternate=True))
+        self.addCleanup(other.shutdown)
+
+        def stop_queue(event: str) -> None:
+            if event == "queue_snapshot":
+                self.service.shutdown()
+
+        events = self.stream("queue", on_frame=stop_queue)
+        self.assertEqual([name for name, _, _ in events], ["queue_reset", "queue_snapshot"])
+        self.assertTrue(self.service.stream_stop.is_set())
+        self.assertFalse(other.stream_stop.is_set())
+        self.assertEqual(self.stream("logs"), [])
+        events = self.stream("logs", service=other, on_frame=lambda _name: other.shutdown())
+        self.assertEqual([name for name, _, _ in events], ["log_reset"])
+        self.assertTrue(other.stream_stop.is_set())
+
+    def test_log_batch_reads_all_sources_before_advancing_to_newer_writes(self) -> None:
+        writes = []
+
+        def change(event: str) -> None:
+            if event == "log_reset":
+                with self.db:
+                    core.log_worker_queue_event(self.db, "info", "first")
+
+        def trace(sql: str) -> None:
+            if writes or "FROM playlist_scan_worker_log l" not in sql:
+                return
+            with self.db:
+                core.log_worker_queue_event(self.db, "info", "next")
+                core.log_playlist_scan_event(self.db, "run", "info", "related")
+            writes.append("concurrent insert")
+
+        _, first, second = self.stream("logs", on_frame=change, trace=trace)
+        self.assertEqual(writes, ["concurrent insert"])
+        self.assertEqual([row["message"] for row in first[2]["metadataLogs"]], ["first"])
+        self.assertEqual(first[2]["playlistScanLogs"], [])
+        self.assertEqual([row["message"] for row in second[2]["metadataLogs"]], ["next"])
+        self.assertEqual([row["message"] for row in second[2]["playlistScanLogs"]], ["related"])
