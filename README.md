@@ -306,8 +306,9 @@ playlists** action. Set `update_frequency` to `off`, `hourly` (at
 Older daily schedule settings are migrated when the configuration is loaded.
 Set `use_proxy` to `true` and `proxy` to a URL such as
 `socks5h://127.0.0.1:1080` to route every outbound YouTube and Archivarix page,
-API, stream, thumbnail, and yt-dlp request through a SOCKS5 proxy. Use `socks5h`
-for proxy-side DNS resolution. The Admin Advanced panel has tabs for controls
+API, stream, thumbnail, and yt-dlp request through a SOCKS5 proxy. Use a port
+from 1 to 65535 and percent-encode special characters in credentials.
+Use `socks5h` for proxy-side DNS resolution. The Admin Advanced panel has tabs for controls
 and the YouTube, Google, and Archivarix cookie files. Cookie updates are
 validated as Netscape exports and saved atomically; existing cookie values are
 never sent back to the browser. Advanced header settings save automatically.

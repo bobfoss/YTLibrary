@@ -110,8 +110,9 @@ def _explicit_proxy_failure(exc: BaseException) -> bool:
 
 def _safe_proxy_error_detail(exc: BaseException) -> str:
     detail = " ".join(str(exc).split()) or type(exc).__name__
+    # urlsplit uses the last @. Cross spaces only for a proxy endpoint with a port.
     return re.sub(
-        r"(?i)(socks5h?://)[^@\s/]+@",
+        r"(?i)(socks5h?://)(?:[^/]*@(?=[^\s/@]+:\d+)|[^\s/]*@)",
         r"\1",
         detail,
     )
@@ -147,6 +148,8 @@ def parse_socks5_proxy_url(value: str | None) -> Socks5Proxy | None:
         raise ValueError("SOCKS5 proxy must include a valid port") from exc
     if port is None:
         raise ValueError("SOCKS5 proxy must include a port")
+    if port == 0:
+        raise ValueError("SOCKS5 proxy must include a valid port")
     if parsed.path not in {"", "/"} or parsed.query or parsed.fragment:
         raise ValueError("SOCKS5 proxy must not include a path, query, or fragment")
     return Socks5Proxy(
@@ -179,7 +182,6 @@ def probe_socks5_proxy(
     proxy = parse_socks5_proxy_url(proxy_url)
     if proxy is None:
         return True, ""
-    sock = None
     try:
         socks_module = _load_socks_module()
         sock = socks_module.create_connection(
@@ -192,6 +194,7 @@ def probe_socks5_proxy(
             proxy_username=proxy.username,
             proxy_password=proxy.password,
         )
+        sock.close()
     except Exception as exc:
         proxy_error = proxy_unavailable_error(exc, proxy_url)
         if proxy_error:
@@ -200,9 +203,6 @@ def probe_socks5_proxy(
             f"SOCKS5 proxy {_proxy_endpoint(proxy)} is unavailable: "
             f"{_safe_proxy_error_detail(exc)}"
         )
-    finally:
-        if sock is not None:
-            sock.close()
     return True, ""
 
 

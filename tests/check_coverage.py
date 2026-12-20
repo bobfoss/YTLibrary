@@ -9,9 +9,10 @@ import tempfile
 
 
 # Ratchet independently as characterization grows. These are floors, not targets.
-STATEMENT_FLOOR = 95.9
-BRANCH_FLOOR = 93.0
+STATEMENT_FLOOR = 96.0
+BRANCH_FLOOR = 93.2
 PROTECTED = {
+    "yt_library/network.py", "yt_library/server.py::LibraryHandler.log_request", "yt_library/server.py::LibraryHandler.log_message",
     "yt_library/plugins.py", "yt_library/server.py::_search_error",
     "yt_library/playlist_dates.py",
     "yt_library/playlist_membership.py",
@@ -57,7 +58,6 @@ PROTECTED = {
     "yt_library/server.py::archivarix_auto_retry_due", "yt_library/server.py::_parse_utc_timestamp",
     "yt_library/plugin_storage.py",
     "yt_library/plugin_transport.py", "yt_library/core.py::request_bytes",
-    "yt_library/network.py::read_response_bytes",
     "yt_library/server.py::LibraryHandler._handle_plugin_post",
     "yt_library/server.py::LibraryHandler._send_plugin_json", "yt_library/server.py::LibraryHandler._send_json_bytes",
     "yt_library/core.py::metadata_queue_candidate_rows", "yt_library/queries.py::_history_event_order_sql",
@@ -138,7 +138,7 @@ PROTECTED = {
     "yt_library/core.py::append_playlist_occurrence", "yt_library/core.py::parse_video_renderer",
     "yt_library/core.py::parse_panel_video_renderer", "yt_library/core.py::parse_shorts_lockup",
     "yt_library/core.py::hidden_alert_count", "yt_library/core.py::parse_video_lockup",
-    "yt_library/sources/archivarix.py", "yt_library/network.py::network_opener",
+    "yt_library/sources/archivarix.py",
     "yt_library/server.py::LibraryHandler.parse_request", "yt_library/server.py::LibraryHandler._send_bytes",
     "yt_library/server.py::LibraryHandler.send_json",
     "scripts/windows_service_host.py", "scripts/service_runtime.py",
