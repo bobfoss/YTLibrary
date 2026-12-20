@@ -262,6 +262,13 @@ cannot confirm its identity, the CLI stops without starting another worker.
 Pending work stays queued. Check `--config`, host and port, and restart an
 older service with the matching code before retrying.
 
+`archivarix-thumbnails` is a separate manual search by playlist title.
+It uses current unavailable counts, including explicit unidentified slots.
+`--limit` selects the most affected playlists first (zero means all).
+It may cache candidate images for videos outside the library but only saves
+recovery evidence for existing videos. It neither queues a scan nor checks
+whether archived video media is available.
+
 Existing databases are supported through versioned migrations in
 `yt_library/database.py`. Schema changes must preserve the fresh-install shape
 in `schema.sql` and provide an upgrade path for supported prior versions.

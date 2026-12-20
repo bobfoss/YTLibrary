@@ -388,6 +388,7 @@ checks when evaluating that boundary; see [remaining work](TODO.md).
 | P65 | Missing or malformed subscriptions were skipped before treating the response as a complete replacement; this could remove valid subscriptions and notification settings. | [Snapshot tests](tests/test_subscription_snapshot.py) exercise the explicit CLI command, invalid or repeated pages, stated totals, duplicates, storage preflight, valid empty lists and a successful retry. |
 | P66 | New account-import memberships bypassed date validation, stored ambiguous or future dates and could move Last updated. | [Snapshot date tests](tests/test_snapshot_dates.py) check the same evidence rules on insertion and retry, existing and repeated IDs, occupied and retained positions, missing dates, Last updated and the follow-up scan. |
 | P67 | A failed OAuth refresh could replace a saved token before validating it. Provider errors could expose private response data. | [Offline OAuth tests](tests/test_youtube_oauth_workflow.py) cover explicit authorization, local readiness, proxied and direct refresh, invalid results, rate-limit interruption, private diagnostics and atomic replacement failure. |
+| P68 | Manual archive thumbnail searches trusted old scan counts, treated a title hit as a full media check and could block writers while downloading. | [CLI tests](tests/test_thumbnail_search.py) compare current playlist counts, check known and external IDs, concurrent writes, closure and rollback. [Transport tests](tests/test_archivarix.py) cover malformed listings. |
 
 ## Workflow inventory
 

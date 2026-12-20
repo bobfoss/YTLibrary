@@ -24,12 +24,14 @@ class RecoveryObservation:
     media_available: int | None
 
     @classmethod
-    def from_result(cls, video: dict[str, Any], search_status: str) -> RecoveryObservation:
+    def from_result(
+        cls, video: dict[str, Any], search_status: str, *, media_checked: bool = True,
+    ) -> RecoveryObservation:
         status = "NOT_FOUND" if search_status == "not_found" else video.get("status") or ""
         channel_id = str(video.get("channelId") or "")
         # Only a full result distinguishes confirmed absence from an unchecked URL.
         media_available = None
-        if search_status == "found":
+        if search_status == "found" and media_checked:
             media_available = int(bool(str(video.get("videoFileUrl") or "").strip()))
         return cls(
             status, "" if channel_id.startswith("UC") else channel_id,

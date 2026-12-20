@@ -52,8 +52,10 @@ def archivarix_search_deleted(
     request = urllib.request.Request(f"{_ORIGIN}/api/fts?{params}", headers=_headers(query, "application/json"))
     with open_with_request_pacing(opener or network_opener(), request, timeout=30) as response:
         payload = json.loads(response.read().decode("utf-8", "replace"))
-    videos = payload.get("data", {}).get("videos", [])
-    return videos if isinstance(videos, list) else []
+    match payload:
+        case {"data": {"videos": list(videos)}}:
+            return videos
+    return []
 
 
 def archivarix_timeout_error(exc: BaseException) -> bool:

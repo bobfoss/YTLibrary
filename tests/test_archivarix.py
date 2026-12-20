@@ -218,8 +218,10 @@ class SearchTests(unittest.TestCase):
         self.assertEqual(self.opener.open.call_count, 1)
 
     def test_full_text_search_uses_an_independent_request_and_ignores_non_list_results(self) -> None:
-        self.opener.open.side_effect = [Response('{"data":{"videos":null}}')]
-        self.assertEqual(core.archivarix_search_deleted("an example", opener=self.opener), [])
+        for payload in ('{"data":{"videos":null}}', 'null', '{"data":null}', '[]'):
+            self.opener.open.side_effect = [Response(payload)]
+            with self.subTest(payload=payload):
+                self.assertEqual(core.archivarix_search_deleted("an example", opener=self.opener), [])
         self.assertIn("status=deleted", self.opener.open.call_args.args[0].full_url)
 
     def test_url_timeout_without_a_nested_exception_is_still_retryable(self) -> None:

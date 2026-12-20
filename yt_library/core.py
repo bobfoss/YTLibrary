@@ -5093,10 +5093,12 @@ def save_video_recovery(
     search_error: str,
     thumbnail_url: str = "",
     thumbnail_path: str = "",
+    *,
+    media_checked: bool = True,
 ) -> None:
     now = utc_now()
     video = video or {}
-    recovery = RecoveryObservation.from_result(video, search_status)
+    recovery = RecoveryObservation.from_result(video, search_status, media_checked=media_checked)
     channel_id = upsert_channel(
         conn,
         str(video.get("channelExternalId") or ""),
@@ -8288,76 +8290,47 @@ def reconcile_worker_runs(
 
 
 def recover_archivarix_thumbnails(args: argparse.Namespace) -> None:
-    db_path = Path(args.db)
+    from .queries import unavailable_playlist_titles
+
+    if args.limit < 0 or args.page_size < 1:
+        raise SystemExit("--limit must be nonnegative and --page-size must be positive")
     thumb_dir = Path(args.thumbs)
-    proxy_url = configured_proxy(getattr(args, "config_data", {}))
-    opener = network_opener(proxy_url)
-    conn = connect(db_path)
-    rows = conn.execute(
-        """
-        SELECT p.playlist_id, p.title, s.unavailable_count
-        FROM playlist_scans s
-        JOIN playlists p ON p.playlist_id = s.playlist_id
-        WHERE s.unavailable_count > 0
-        ORDER BY s.unavailable_count DESC, p.title COLLATE NOCASE
-        """
-    ).fetchall()
-    if args.limit:
-        rows = rows[: args.limit]
-    print(f"Searching Archivarix for {len(rows)} affected playlists...")
-    total_candidates = 0
-    total_cached = 0
-    for index, row in enumerate(rows, start=1):
-        query = row["title"]
-        try:
-            videos = archivarix_search_deleted(
-                query,
-                page_size=args.page_size,
-                opener=opener,
-            )
-        except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
-            print(f"[{index:03d}/{len(rows):03d}] ERROR {query}: {exc}")
-            continue
-        candidates = [
-            video
-            for video in videos
-            if isinstance(video, dict)
-            and isinstance(video.get("videoId"), str)
-            and video.get("status", "").upper().startswith("DELETED")
-        ]
-        cached = 0
-        with conn:
-            for video in candidates:
-                video_id = video["videoId"]
-                thumbnail_url = (
-                    video.get("thumbnailArchiveUrl")
-                    or video.get("thumbnailUrl")
-                    or ""
-                )
-                thumbnail_path = cache_archivarix_thumbnail(
-                    video_id,
-                    thumbnail_url,
-                    thumb_dir,
-                    opener,
-                )
-                if thumbnail_path:
-                    cached += 1
-                if conn.execute("SELECT 1 FROM videos WHERE video_id = ?", (video_id,)).fetchone():
-                    save_video_recovery(
-                        conn,
-                        video_id,
-                        video,
-                        "found",
-                        "",
-                        thumbnail_url,
-                        thumbnail_path,
-                    )
-        total_candidates += len(candidates)
-        total_cached += cached
-        print(
-            f"[{index:03d}/{len(rows):03d}] "
-            f"{len(candidates)} candidates, {cached} thumbnails - {query}"
-        )
+    opener = network_opener(configured_proxy(getattr(args, "config_data", {})))
+    total_candidates = total_cached = 0
+    with closing(connect(Path(args.db))) as conn:
+        titles = unavailable_playlist_titles(conn, args.limit)
+        print(f"Searching Archivarix for {len(titles)} affected playlists...")
+        for index, query in enumerate(titles, start=1):
+            prefix = f"[{index:03d}/{len(titles):03d}]"
+            try:
+                videos = archivarix_search_deleted(query, page_size=args.page_size, opener=opener)
+            except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+                print(f"{prefix} ERROR {query}: {exc}")
+                continue
+            downloads = []
+            for video in videos:
+                if not isinstance(video, dict):
+                    continue
+                video_id = video.get("videoId")
+                if not isinstance(video_id, str) or not video_id.strip():
+                    continue
+                if not str(video.get("status") or "").upper().startswith("DELETED"):
+                    continue
+                url = video.get("thumbnailArchiveUrl") or video.get("thumbnailUrl") or ""
+                path = cache_archivarix_thumbnail(video_id, url, thumb_dir, opener)
+                downloads.append((video, url, path))
+
+            if downloads:
+                with conn:
+                    begin_write(conn)
+                    for video, url, path in downloads:
+                        video_id = video["videoId"]
+                        if conn.execute("SELECT 1 FROM videos WHERE video_id=?", (video_id,)).fetchone():
+                            save_video_recovery(conn, video_id, video, "found", "", url, path, media_checked=False)
+            cached = sum(bool(path) for _, _, path in downloads)
+            total_candidates += len(downloads)
+            total_cached += cached
+            print(f"{prefix} {len(downloads)} candidates, {cached} thumbnails - {query}")
     print(f"Found {total_candidates} candidates and cached {total_cached} thumbnails.")
 
 

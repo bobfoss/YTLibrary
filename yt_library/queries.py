@@ -162,6 +162,23 @@ def _playlist_unavailable_counts_ctes() -> str:
     """
 
 
+def unavailable_playlist_titles(conn: sqlite3.Connection, limit: int = 0) -> list[str]:
+    """Use current playlist counts, including explicit slots, for manual title searches."""
+    rows = conn.execute(
+        f"""
+        WITH {_playlist_unavailable_counts_ctes()}
+        SELECT p.title
+        FROM playlist_unavailable_counts AS c
+        JOIN playlists AS p USING (playlist_id)
+        WHERE trim(p.title) <> ''
+        ORDER BY c.unavailable_count DESC, p.title COLLATE NOCASE, p.playlist_id
+        LIMIT ?
+        """,
+        (limit or -1,),
+    )
+    return [row["title"] for row in rows]
+
+
 def _attach_playlist_collaborators(
     conn: sqlite3.Connection,
     playlists: list[dict[str, Any]],
