@@ -123,7 +123,6 @@ ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_THUMB_DIR = ROOT / "thumbs"
 DEFAULT_ARCHIVARIX_THUMB_DIR = ROOT / "archivarix_thumbs"
 DEFAULT_VIDEO_THUMB_DIR = ROOT / "video_thumbs"
-ARCHIVARIX_COOKIE_FILE = ROOT / "archivarix_cookies.txt"
 HISTORY_BATCH_SIZE = 1000
 RECENT_HISTORY_BATCH_SIZE = 200
 HISTORY_BATCH_DELAY_SECONDS = 10.0
@@ -3507,6 +3506,8 @@ def fetch_channel_metadata(
     thumb_dir: Path,
     require_authenticated: bool = False,
     proxy_url: str = "",
+    *,
+    archivarix_cookie_file: Path | None = None,
 ) -> dict[str, Any]:
     channel_url = youtube_channel_url(channel_id)
     page = request_text(opener, channel_url)
@@ -3522,7 +3523,11 @@ def fetch_channel_metadata(
         or not (metadata.get("channel") and metadata.get("channel_thumbnail_url"))
     ):
         try:
-            archivarix_opener = load_cookie_opener(ARCHIVARIX_COOKIE_FILE, proxy_url)
+            archivarix_opener = (
+                load_cookie_opener(archivarix_cookie_file, proxy_url)
+                if archivarix_cookie_file is not None
+                else network_opener(proxy_url)
+            )
             archivarix_fields = archivarix_lookup_channel(channel_id, archivarix_opener)
         except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError):
             archivarix_fields = {}
@@ -4392,6 +4397,13 @@ def video_metadata_channel_id(metadata: dict[str, str]) -> str:
     return (metadata.get("channel_id") or youtube_channel_id_from_url(metadata.get("channel_url", ""))).strip()
 
 
+def channel_metadata_status(metadata: Mapping[str, Any]) -> str:
+    if metadata.get("channel") or metadata.get("channel_url") or metadata.get("channel_thumbnail_path"):
+        return "ok"
+    return "no_metadata"
+
+
+
 def fetch_new_channel_metadata_if_needed(
     conn: sqlite3.Connection,
     opener: urllib.request.OpenerDirector,
@@ -4399,6 +4411,8 @@ def fetch_new_channel_metadata_if_needed(
     video_metadata: dict[str, str],
     require_authenticated: bool = False,
     proxy_url: str = "",
+    *,
+    archivarix_cookie_file: Path | None = None,
 ) -> tuple[dict[str, str], str, str]:
     channel_id = video_metadata_channel_id(video_metadata)
     if not channel_id:
@@ -4412,15 +4426,9 @@ def fetch_new_channel_metadata_if_needed(
             thumb_dir,
             require_authenticated=require_authenticated,
             proxy_url=proxy_url,
+            archivarix_cookie_file=archivarix_cookie_file,
         )
-        status = (
-            "ok"
-            if metadata.get("channel")
-            or metadata.get("channel_url")
-            or metadata.get("channel_thumbnail_path")
-            else "no_metadata"
-        )
-        return metadata, status, ""
+        return metadata, channel_metadata_status(metadata), ""
     except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
         return (
             {

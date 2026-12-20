@@ -9,8 +9,8 @@ import tempfile
 
 
 # Ratchet independently as characterization grows. These are floors, not targets.
-STATEMENT_FLOOR = 82.5
-BRANCH_FLOOR = 74.6
+STATEMENT_FLOOR = 82.7
+BRANCH_FLOOR = 74.8
 PROTECTED = {
     "yt_library/playlist_dates.py",
     "yt_library/annotations.py", "yt_library/config.py", "yt_library/history.py",
@@ -70,6 +70,10 @@ PROTECTED = {
     "yt_library/server.py::LibraryHandler.do_PUT", "yt_library/server.py::LibraryHandler.do_DELETE",
     "yt_library/server.py::LibraryHandler._handle_package_post", "yt_library/server.py::LibraryHandler.translate_path",
     "yt_library/server.py::LibraryHandler._handle_admin_get",
+    "yt_library/core.py::fetch_new_channel_metadata_if_needed", "yt_library/core.py::fetch_channel_metadata",
+    "yt_library/core.py::video_metadata_channel_id", "yt_library/core.py::archivarix_channel_metadata",
+    "yt_library/core.py::load_cookie_opener", "yt_library/core.py::channel_metadata_status",
+    "yt_library/core.py::metadata_queue_rows", "yt_library/workers.py::MetadataWorker",
     "yt_library/core.py::fetch_current_youtube_playlists", "yt_library/core.py::fetch_youtube_history_web",
     "yt_library/core.py::discover_current_playlists", "yt_library/core.py::youtube_web_context",
     "yt_library/core.py::walk", "yt_library/core.py::_feed_pages",

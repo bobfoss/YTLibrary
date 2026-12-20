@@ -126,7 +126,10 @@ use the same paths as the running workers. Keep `ConfigStore` responsible
 for live preferences; copy the current settings with bound paths at dispatch
 without writing overrides back to disk. Job-specific overrides travel with
 the queued row. A worker reads the credential at its bound location, not a
-cached copy of the secret from startup.
+cached copy of the secret from startup. Direct channel jobs and channels
+discovered from a video use the same library's Archivarix cookie and proxy
+for optional fallback. A caller without that binding uses anonymous fallback,
+never a credential from the checkout or the YouTube session.
 
 `service.libraryId` is an opaque comparison of the normalized config file
 and effective database locations. It is not an account ID, credential or

@@ -62,6 +62,11 @@ queue retention and logs on cancellation, malformed or repeated continuations,
 sign-out, retry and clean completion. A mocked final list alone cannot prove
 that an incomplete response is safe.
 
+[Channel jobs](test_channel_jobs.py) bind direct and discovered channel
+fallback to the selected library, including a custom credential location.
+Mock the transport, not the dispatcher. Check the failing subject, video
+commit boundary, remaining queue and retry behavior independently.
+
 [Hosted storage (R7)](test_plugin_storage.py) activates a fake plugin with its
 own SQLite database. Use identical keys with different values across libraries,
 then change the working directory and reload. Check explicit paths, failed and
@@ -142,7 +147,7 @@ move. Paths are repository-relative with forward slashes.
 - **Goal:** at least 95% of executable statements **and** branches across
   production Python, aiming for 100% of reachable behavior. No broad
   architectural rewrite before the safety net is ready.
-- **Current floor:** 82.5% statements and 74.6% branches independently.
+- **Current floor:** 82.7% statements and 74.8% branches independently.
   Raise these as durable gains land. Do not lower them or drop untested files
   for a green result. [The checker](check_coverage.py) inventories root Python,
   the application and Python scripts recursively, including unimported files.

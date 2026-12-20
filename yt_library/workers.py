@@ -51,6 +51,7 @@ from .core import (
     cache_channel_thumbnail,
     cache_thumbnail,
     cache_video_thumbnail,
+    channel_metadata_status,
     clear_external_service_block,
     connect,
     cookie_auth_failure_status,
@@ -353,8 +354,9 @@ class _ThreadWorkerLifecycle:
 
 
 class MetadataWorker(_ThreadWorkerLifecycle):
-    def __init__(self) -> None:
+    def __init__(self, *, archivarix_cookie_file: Path | None = None) -> None:
         super().__init__()
+        self._archivarix_cookie_file = archivarix_cookie_file
 
     def start(
         self,
@@ -446,25 +448,11 @@ class MetadataWorker(_ThreadWorkerLifecycle):
             processed = 0
             found = 0
             failed = 0
-            while True:
-                rows = metadata_queue_rows(
-                    conn,
-                    queue_id=target_queue_id,
-                )
+            while not self._stop.is_set() and (not limit or processed < limit):
+                rows = metadata_queue_rows(conn, limit=1, queue_id=target_queue_id)
                 if not rows:
                     break
-                if limit and processed >= limit:
-                    break
                 row = rows[0]
-                if self._stop.is_set():
-                    with conn:
-                        runs.finish(
-                            run_id,
-                            status="stopped",
-                            message="Stop requested",
-                        )
-                        log_worker_event(conn, run_id, "warn", "Worker stopped by request")
-                    return
                 if cookie_file.exists():
                     session_valid, session_message = youtube_session_status(
                         cookie_file,
@@ -495,33 +483,20 @@ class MetadataWorker(_ThreadWorkerLifecycle):
                             )
                         return
                 opener = load_cookie_opener(cookie_file, proxy_url)
-                row_queue_id = int(row["queue_id"]) if "queue_id" in row.keys() else 0
+                row_queue_id = int(row["queue_id"])
                 video_id = row["video_id"]
-                metadata_source = row["metadata_source"] if "metadata_source" in row.keys() else "history"
-                queued_channel_id = row["channel_id"] if "channel_id" in row.keys() else ""
-                queued_channel_title = row["channel_title"] if "channel_title" in row.keys() else ""
+                metadata_source = row["metadata_source"]
+                queued_channel_id = row["channel_id"]
+                queued_channel_title = row["channel_title"]
                 current_queue_id = row_queue_id
                 current_subject_id = queued_channel_id if metadata_source == "channel" else video_id
                 status = "ok"
                 error = ""
-                metadata: dict[str, str] = {
-                    "video_id": video_id,
-                    "title": "",
-                    "description": "",
-                    "channel_id": "",
-                    "channel": "",
-                    "channel_url": "",
-                    "duration_text": "",
-                    "view_count": "",
-                    "upload_date": "",
-                    "thumbnail_url": "",
-                    "thumbnail_path": "",
-                    "channel_thumbnail_url": "",
-                    "channel_thumbnail_path": "",
-                    "reaction": "",
-                    "yt_status": "",
-                }
-                youtube_auth_confirmed = False
+                metadata: dict[str, Any] = {"video_id": video_id}
+                channel_metadata: dict[str, Any] = {}
+                channel_status = channel_error = ""
+                placeholder_queue_message = ""
+                auth_subject = current_subject_id
                 try:
                     if metadata_source == "channel" and queued_channel_id:
                         metadata = fetch_channel_metadata(
@@ -530,13 +505,9 @@ class MetadataWorker(_ThreadWorkerLifecycle):
                             thumb_dir,
                             require_authenticated=cookie_file.exists(),
                             proxy_url=proxy_url,
+                            archivarix_cookie_file=self._archivarix_cookie_file,
                         )
-                        if not (
-                            metadata.get("channel")
-                            or metadata.get("channel_url")
-                            or metadata.get("channel_thumbnail_path")
-                        ):
-                            status = "no_metadata"
+                        status = channel_metadata_status(metadata)
                     else:
                         metadata = fetch_watch_metadata(
                             opener,
@@ -546,7 +517,17 @@ class MetadataWorker(_ThreadWorkerLifecycle):
                         )
                         if not useful_video_metadata(metadata):
                             status = "no_metadata"
-                    youtube_auth_confirmed = cookie_file.is_file()
+                        elif metadata_source != "channel" and not self._stop.is_set():
+                            auth_subject = video_metadata_channel_id(metadata) or video_id
+                            channel_metadata, channel_status, channel_error = fetch_new_channel_metadata_if_needed(
+                                conn,
+                                opener,
+                                thumb_dir,
+                                metadata,
+                                require_authenticated=cookie_file.exists(),
+                                proxy_url=proxy_url,
+                                archivarix_cookie_file=self._archivarix_cookie_file,
+                            )
                 except YouTubeAuthenticationError as exc:
                     authentication_error = f"Metadata worker stopped: {exc}"
                     self._set_blocked_reason(authentication_error)
@@ -564,60 +545,15 @@ class MetadataWorker(_ThreadWorkerLifecycle):
                             message=authentication_error,
                         )
                         log_worker_event(conn, run_id, "error", authentication_error)
-                        log_worker_event(
-                            conn,
-                            run_id,
-                            "debug",
-                            debug_message,
-                            queued_channel_id if metadata_source == "channel" else video_id,
-                        )
+                        log_worker_event(conn, run_id, "debug", debug_message, auth_subject)
                     return
                 except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
                     status = "error"
                     operation = "channel metadata" if metadata_source == "channel" else "watch metadata"
                     error = youtube_request_error_diagnostics(exc, operation)
-                channel_metadata: dict[str, str] = {}
-                channel_status = ""
-                channel_error = ""
-                placeholder_queue_message = ""
-                if metadata_source != "channel" and status == "ok" and not self._stop.is_set():
-                    try:
-                        channel_metadata, channel_status, channel_error = fetch_new_channel_metadata_if_needed(
-                            conn,
-                            opener,
-                            thumb_dir,
-                            metadata,
-                            require_authenticated=cookie_file.exists(),
-                            proxy_url=proxy_url,
-                        )
-                    except YouTubeAuthenticationError as exc:
-                        authentication_error = f"Metadata worker stopped: {exc}"
-                        self._set_blocked_reason(authentication_error)
-                        with conn:
-                            record_youtube_access_failure(conn, exc)
-                        debug_message = youtube_authentication_debug_message(
-                            exc,
-                            cookie_file,
-                            proxy_url,
-                        )
-                        with conn:
-                            runs.finish(
-                                run_id,
-                                status="error",
-                                message=authentication_error,
-                            )
-                            log_worker_event(conn, run_id, "error", authentication_error)
-                            log_worker_event(
-                                conn,
-                                run_id,
-                                "debug",
-                                debug_message,
-                                video_metadata_channel_id(metadata) or video_id,
-                            )
-                        return
                 now = utc_now()
                 with conn:
-                    if youtube_auth_confirmed:
+                    if status != "error" and cookie_file.is_file():
                         record_cookie_auth_status(
                             conn,
                             "youtube",
@@ -709,8 +645,7 @@ class MetadataWorker(_ThreadWorkerLifecycle):
                                     f"{channel_status}: {discovered_channel_label} (discovered via {title})",
                                     discovered_channel_id,
                                 )
-                    if row_queue_id:
-                        conn.execute("DELETE FROM worker_queue WHERE queue_id = ?", (row_queue_id,))
+                    conn.execute("DELETE FROM worker_queue WHERE queue_id = ?", (row_queue_id,))
                     remaining = worker_queue_type_count(conn, "metadata")
                     runs.update(
                         run_id,
@@ -724,25 +659,16 @@ class MetadataWorker(_ThreadWorkerLifecycle):
                             f"{remaining} metadata jobs remain queued"
                         ),
                     )
-                if self._stop.is_set():
-                    with conn:
-                        runs.finish(
-                            run_id,
-                            status="stopped",
-                            message="Stop requested",
-                        )
-                        log_worker_event(conn, run_id, "warn", "Worker stopped by request")
-                    return
-                if delay and worker_queue_type_count(conn, "metadata") > 0:
-                    time.sleep(delay)
+                if delay and remaining:
+                    self._stop.wait(delay)
             with conn:
-                runs.finish(
-                    run_id,
-                    status="complete",
-                    message=f"Completed {processed} items",
-                )
-                if record_summary:
-                    log_worker_event(conn, run_id, "info", f"Worker complete: {processed} processed")
+                if self._stop.is_set():
+                    runs.finish(run_id, status="stopped", message="Stop requested")
+                    log_worker_event(conn, run_id, "warn", "Worker stopped by request")
+                else:
+                    runs.finish(run_id, status="complete", message=f"Completed {processed} items")
+                    if record_summary:
+                        log_worker_event(conn, run_id, "info", f"Worker complete: {processed} processed")
         except QueueRateLimitStop as exc:
             with conn:
                 record_queue_rate_limit(conn, exc)
@@ -3490,7 +3416,7 @@ class WorkerQueueDispatcher(_ThreadWorkerLifecycle):
                 launched = False
                 launched_at: float | None = None
                 if worker_type == "metadata":
-                    worker = MetadataWorker()
+                    worker = MetadataWorker(archivarix_cookie_file=archivarix_cookie_file)
                     result = worker.start(
                         db_path,
                         cookie_file,

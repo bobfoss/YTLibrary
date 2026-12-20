@@ -303,7 +303,7 @@ checks when evaluating that boundary; see [remaining work](TODO.md).
 | --- | --- | --- |
 | P1 | A repeated discovery token returned a partial list that deleted an omitted owned playlist and its unretained videos. A short History batch could also end verification. | Checked pagination, cancellation and retries through [both workers and the CLI](tests/test_feed_discovery.py). |
 | P2 | A valid session alone does not identify the intended owner. | Separate account identity verification from any future enrollment policy. |
-| P3 | Channel fallback reads the checkout's Archivarix cookie instead of the selected library's. | Trace both direct and video-discovered channels. |
+| P3 | Channel fallback used the checkout's Archivarix cookie instead of the selected library's. | [Direct and video-discovered channels](tests/test_channel_jobs.py) now use the dispatch binding. Failures retain queue and subject semantics. |
 | P4 | Thumbnail writers and HTTP resolution assume checkout paths. | Exercise distinct bytes for the same IDs in two libraries, including external roots. |
 | P5 | A tab can survive replacement of the listener; retained navigation also spans libraries. | Bind the document and requests to the originating library. |
 | P6 | Different database names under one configuration directory can still share sibling files. | Check conflicting storage before operating multiple libraries. |
