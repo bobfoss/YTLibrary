@@ -16,10 +16,11 @@ import urllib.request
 from tests.activity_fixture import activity_frame, activity_page, activity_record, bootstrap_page
 from tests.library_fixture import create_library
 from tests.session_fixture import Response, netscape_cookie
-from yt_library import cli, core, my_activity
+from yt_library import cli, core
 from yt_library.application.paths import LibraryPaths
 from yt_library.config import load_config
 from yt_library.plugin_transport import PluginMyActivitySession
+from yt_library.sources import my_activity
 from yt_library.workers import account
 
 
@@ -384,7 +385,7 @@ class ActivityReaderImportTests(unittest.TestCase):
     def test_parsing_a_saved_page_is_independent_of_cli_and_storage(self) -> None:
         code = """
 import sys
-from yt_library import my_activity
+from yt_library.sources import my_activity
 from tests.activity_fixture import activity_page, activity_record
 row = activity_record(1785376234140162, 'one', 'Video', 'Watched', 'https://youtu.be/abcdefghijk')
 assert len(my_activity.parse_saved_activity_page(activity_page(row)).events) == 1

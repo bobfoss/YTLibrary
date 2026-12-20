@@ -374,7 +374,7 @@ plugin in its own integration pass. Do not import sibling code into core tests.
   moving process setup to the entry point.
 - **Dependency direction:** [Transport](yt_library/plugin_transport.py) owns
   session policy and no longer imports the plugin host. The [My Activity
-  source](yt_library/my_activity.py) parses and orders events without the CLI
+  source](yt_library/sources/my_activity.py) parses and orders events without the CLI
   or storage. The CLI initializes the schema once; it and the queued account
   worker share normalization and [write-path tests](tests/test_activity_collection.py).
   `playlist_dates.py` still imports core locally for web transport and logging.

@@ -17,11 +17,11 @@ from itertools import islice
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
-from .cookie_files import (
+from ..cookie_files import (
     CookieFileVersion, cookie_version, matches_cookie_domain, read_netscape_jar, save_rotated_cookies,
 )
-from .network import read_response_bytes, socks5_proxy_handlers
-from .request_pacing import open_with_request_pacing
+from ..network import read_response_bytes, socks5_proxy_handlers
+from ..request_pacing import open_with_request_pacing
 
 
 MY_ACTIVITY_ORIGIN = "https://myactivity.google.com"

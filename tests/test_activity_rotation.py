@@ -11,7 +11,7 @@ from tests.library_fixture import create_library
 from tests.offline_service import OfflineService
 from tests.session_fixture import netscape_cookie
 from tests.activity_fixture import activity_record, bootstrap_page
-from yt_library import my_activity as activity
+from yt_library.sources import my_activity as activity
 from yt_library.cookie_files import replace_cookie_file
 from yt_library.plugin_transport import PluginMyActivitySession
 

@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 
 from yt_library import core, workers
 from yt_library.config import load_config
-from yt_library.my_activity import MyActivityAuthenticationError
+from yt_library.sources.my_activity import MyActivityAuthenticationError
 from yt_library.queries import channel_list_data
 from yt_library.request_pacing import QueueRateLimitStop, stop_on_http_429
 from yt_library.youtube_data_api import (

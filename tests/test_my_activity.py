@@ -12,7 +12,7 @@ from pathlib import Path
 
 from tests.activity_fixture import activity_page, activity_payload, activity_record, bootstrap_page
 from yt_library import core
-from yt_library.my_activity import (
+from yt_library.sources.my_activity import (
     MyActivityError,
     _activity_page_from_payload,
     _continuation_request,

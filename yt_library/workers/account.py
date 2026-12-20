@@ -15,7 +15,7 @@ from ..core import (
     remove_worker_queue_entry,
     save_my_activity_events,
 )
-from ..my_activity import MyActivityAuthenticationError, activity_events, fetch_my_activity_pages
+from ..sources.my_activity import MyActivityAuthenticationError, activity_events, fetch_my_activity_pages
 from ..network import proxy_unavailable_error, ProxyUnavailableError
 from ..request_pacing import QueueRateLimitStop, stop_on_http_429
 

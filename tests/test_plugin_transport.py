@@ -15,7 +15,8 @@ from tests.offline_service import OfflineService
 from tests.plugin_fixture import StatePlugin, entry
 from tests.activity_fixture import activity_record, bootstrap_page
 from tests.session_fixture import Response, netscape_cookie
-from yt_library import core, my_activity, network, plugin_transport, plugins
+from yt_library import core, network, plugin_transport, plugins
+from yt_library.sources import my_activity
 from yt_library.config import load_config, save_config
 
 

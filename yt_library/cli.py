@@ -37,7 +37,7 @@ from .core import (
     save_youtube_data_api_snapshot,
     worker_queue_rows_by_id,
 )
-from .my_activity import activity_events, fetch_my_activity_pages, parse_saved_activity_page
+from .sources.my_activity import activity_events, fetch_my_activity_pages, parse_saved_activity_page
 from .plugin_installation import Installer
 from .request_pacing import configure_request_pacing, pace_outbound_request
 from .sources.takeout import TakeoutSourceError

@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import Mock
 
 from tests.activity_fixture import activity_page, activity_payload, activity_record, bootstrap_page
-from yt_library import my_activity as activity
+from yt_library.sources import my_activity as activity
 
 
 STAMP = 1_785_376_234_140_162
