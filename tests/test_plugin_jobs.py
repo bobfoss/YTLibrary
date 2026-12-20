@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 import threading
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from tests.library_fixture import create_library
 from tests.offline_service import OfflineService
@@ -178,3 +178,111 @@ class PluginJobTests(unittest.TestCase):
         self.provider.worker_processes.side_effect = [LocalTask.worker_processes, AssertionError("second lookup")]
         self.assertEqual(self.finish(self.start()["run_id"])["status"], "complete")
         self.provider.worker_processes.assert_called_once()
+
+    def test_provider_stop_defers_only_that_job_and_counts_only_terminal_work(self) -> None:
+        with self.conn:
+            self.manager.enqueue_process(self.conn, "other", "check", {}, manual=True)
+        self.provider.run_worker.side_effect = [plugins.PluginWorkerStopped("temporary stop"), {"processed": 1}]
+        self.dispatch()
+        self.other.run_worker.assert_called_once()
+        self.provider.run_worker.assert_called_once()
+        self.assertEqual(self.service.dispatcher.stats(1)["completed_count"], 1)
+        self.assertEqual(dict(self.conn.execute("SELECT * FROM worker_queue").fetchone()), self.row)
+        first = self.conn.execute(
+            "SELECT status, outcome FROM plugin_worker_runs WHERE plugin_id='example'"
+        ).fetchone()
+        self.assertEqual(tuple(first), ("interrupted", "cancelled"))
+        self.dispatch()
+        self.assertEqual(self.provider.run_worker.call_count, 2)
+        self.assertEqual(core.worker_queue_count(self.conn), 0)
+        self.assertEqual([r[0] for r in self.conn.execute(
+            "SELECT status FROM plugin_worker_runs WHERE plugin_id='example' ORDER BY rowid"
+        )], ["interrupted", "complete"])
+
+    def run_task(self, result=None, *, failure=None) -> dict:
+        with self.conn:
+            self.manager.enqueue_process(self.conn, "example", "check", {}, manual=True)
+        self.row = dict(self.conn.execute("SELECT * FROM worker_queue").fetchone())
+        self.provider.run_worker.return_value = result
+        self.provider.run_worker.side_effect = failure
+        return self.finish(self.start()["run_id"])
+
+    def test_worker_result_defaults_and_terminal_error_contract(self) -> None:
+        for result, expected in (
+            (None, ("complete", "complete", 1, 0, 0, 0)),
+            ({"outcome": " FOUND ", "processed": "bad", "found": "2", "failed": -3, "skipped": None},
+             ("complete", "found", 1, 2, 0, 0)),
+            ([], ("error", "worker_error", 1, 0, 1, 0)),
+            ({"outcome": "invalid outcome"}, ("error", "worker_error", 1, 0, 1, 0)),
+        ):
+            with self.subTest(result=result):
+                run = self.run_task(result)
+                self.assertEqual(tuple(run[k] for k in (
+                    "status", "outcome", "processed", "found", "failed", "skipped",
+                )), expected)
+                self.assertFalse(core.worker_queue_count(self.conn))
+
+    def test_malformed_counts_outcomes_and_diagnostics_cannot_strand_running_jobs(self) -> None:
+        for result in ({"processed": 2**63}, {"outcome": "a" * 81}):
+            with self.subTest(result=result):
+                run = self.run_task(result)
+                self.assertEqual((run["status"], run["outcome"], run["failed"]), ("error", "worker_error", 1))
+                self.assertFalse(core.worker_queue_count(self.conn))
+        run = self.run_task({"processed": 2**63 - 1, "outcome": "a" * 80, "message": "ok\ud800"})
+        self.assertEqual((run["status"], run["outcome"], run["processed"]), ("complete", "a" * 80, 2**63 - 1))
+        self.assertIn("ok", run["message"])
+        run = self.run_task(failure=ValueError("bad\ud800"))
+        self.assertEqual(run["status"], "error")
+        self.assertIn("bad", run["message"])
+        self.assertFalse(core.worker_queue_count(self.conn))
+        run = self.run_task(failure=plugins.PluginWorkerStopped("stopped\ud800"))
+        self.assertEqual((run["status"], run["outcome"]), ("interrupted", "cancelled"))
+        self.assertIn("stopped", run["message"])
+        self.assertEqual(core.worker_queue_count(self.conn), 1)
+        self.assertEqual(self.conn.execute(
+            "SELECT COUNT(*) FROM plugin_worker_runs WHERE status='running' OR finished_at IS NULL"
+        ).fetchone()[0], 0)
+
+    def test_completion_and_consumption_are_visible_together(self) -> None:
+        finish = plugins.WorkerRunRecorder.finish
+        observations = []
+
+        def observe(recorder, run_id, **changes):
+            finish(recorder, run_id, **changes)
+            with closing(core.connect(self.service.database)) as reader:
+                observations.append(tuple(reader.execute(
+                    """SELECT status, finished_at,
+                              (SELECT COUNT(*) FROM worker_queue WHERE queue_id = r.queue_id),
+                              (SELECT COUNT(*) FROM plugin_worker_log WHERE run_id = r.run_id)
+                       FROM plugin_worker_runs r WHERE run_id=?""", (run_id,),
+                ).fetchone()))
+
+        with patch.object(plugins.WorkerRunRecorder, "finish", observe):
+            for failure, expected in ((None, "complete"), (RuntimeError("provider failure"), "error")):
+                run = self.run_task(failure=failure)
+                self.assertEqual(run["status"], expected)
+                self.assertFalse(core.worker_queue_count(self.conn))
+                self.assertEqual(self.conn.execute(
+                    "SELECT COUNT(*) FROM plugin_worker_log WHERE run_id=?", (run["run_id"],)
+                ).fetchone()[0], int(failure is not None))
+        self.assertEqual(observations, [("running", None, 1, 0)] * 2)
+
+    def test_failed_terminal_write_rolls_back_consumption_event_and_error_log(self) -> None:
+        self.provider.run_worker.side_effect = ValueError("provider failure")
+        with self.conn:
+            self.conn.execute("""
+                CREATE TRIGGER reject_finish BEFORE UPDATE ON plugin_worker_runs
+                WHEN NEW.status = 'error'
+                BEGIN SELECT RAISE(ABORT, 'synthetic write failure'); END
+            """)
+        cursor = core.worker_queue_event_cursor(self.conn)
+        run = self.finish(self.start()["run_id"])
+        self.assertEqual(dict(self.conn.execute("SELECT * FROM worker_queue").fetchone()), self.row)
+        self.assertEqual(core.worker_queue_event_cursor(self.conn), cursor)
+        self.assertIsNone(self.conn.execute(
+            "SELECT * FROM plugin_worker_log WHERE run_id=?", (run["run_id"],)
+        ).fetchone())
+        self.assertEqual(run["status"], "interrupted")
+        self.assertIn("synthetic write failure", run["message"])
+        self.assertEqual(self.run_task()["status"], "complete")
+        self.assertEqual(core.worker_queue_count(self.conn), 0)

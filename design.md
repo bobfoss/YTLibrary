@@ -2000,7 +2000,12 @@ Return a result object with an ID-shaped `outcome` and optional nonnegative
 row and records the result. A stop request marks the run interrupted and keeps
 the task queued. An exception is contained as `worker_error`, logged, and
 removes the task; implement explicit retry planning if the domain requires it.
-On service startup, stale `running` plugin runs are marked `interrupted`. A stop
+Persist terminal status, the host's terminal error log (if any) and queue
+removal together. If that write rolls back, keep the task and, if storage
+allows, mark the run interrupted. A retained job is neither counted as
+completed nor selected again in the same dispatch. Plugin-owned side effects
+are outside the transaction; keep work safe to retry. Counts must fit SQLite
+signed integers. On startup, stale `running` plugin runs are marked `interrupted`. A stop
 during `youtube_ytdlp_v1` raises the host cancellation signal, records the run
 as interrupted, and retains the queue row for resumption rather than treating
 the cancellation as a worker error.

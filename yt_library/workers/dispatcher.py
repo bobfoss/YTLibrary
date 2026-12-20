@@ -603,7 +603,10 @@ class WorkerQueueDispatcher(_ThreadWorkerLifecycle):
                 ) in plugin_workers.items():
                     if worker.is_alive():
                         continue
-                    self._mark_completed()
+                    if monitor.execute("SELECT 1 FROM worker_queue WHERE queue_id = ?", (queue_id,)).fetchone():
+                        deferred_queue_ids.add(queue_id)
+                    else:
+                        self._mark_completed()
                     with self._lock:
                         self._plugin_workers.pop(queue_id, None)
 

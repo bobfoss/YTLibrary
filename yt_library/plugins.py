@@ -454,34 +454,22 @@ class PluginWorkerRuntime:
 
     def log(self, level: str, message: str, *, subject_id: str = "") -> None:
         normalized_level = str(level or "info").strip().lower()[:40] or "info"
-        normalized_message = str(message or "").strip()[:10_000]
-        normalized_subject = str(subject_id or self.subject_id).strip()[:500]
-        conn = connect(self._db_path)
-        try:
-            with conn:
-                conn.execute(
-                    """
-                    INSERT INTO plugin_worker_log(
-                      run_id, plugin_id, worker_id, created_at, level,
-                      subject_id, message
-                    )
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        self.run_id,
-                        self.plugin_id,
-                        self.worker_id,
-                        utc_now(),
-                        normalized_level,
-                        normalized_subject,
-                        normalized_message,
-                    ),
-                )
-        finally:
-            conn.close()
+        normalized_message = _worker_message(message)
+        with closing(connect(self._db_path)) as conn, conn:
+            self._write_log(conn, normalized_level, normalized_message, subject_id or self.subject_id)
 
         if normalized_level in {"warn", "warning", "error"} and plugin_transport.current_youtube_worker.get() is self:
             self._check_reported_rate_limit(normalized_message)
+
+    def _write_log(self, conn: sqlite3.Connection, level: str, message: str, subject_id: str) -> None:
+        conn.execute(
+            """
+            INSERT INTO plugin_worker_log(
+              run_id, plugin_id, worker_id, created_at, level, subject_id, message
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (self.run_id, self.plugin_id, self.worker_id, utc_now(), level, str(subject_id).strip()[:500], message),
+        )
 
     def _check_reported_rate_limit(self, message: str) -> None:
         if reports_http_429(message):
@@ -1302,20 +1290,28 @@ def _normalize_plugin_task(raw: Any) -> dict[str, Any]:
     }
 
 
+def _worker_message(value: Any) -> str:
+    text = _short_text(value, maximum=10_000)
+    return text.encode("utf-8", errors="replace").decode("utf-8")
+
+
 def _normalize_worker_result(value: Any) -> dict[str, Any]:
     if value is None:
         value = {}
     if not isinstance(value, Mapping):
         raise TypeError("Plugin worker result must be an object")
-    outcome = _short_text(value.get("outcome") or "complete", maximum=80).lower()
+    outcome = str(value.get("outcome") or "complete").strip().lower()
     if not PLUGIN_PROCESS_ID.fullmatch(outcome):
         raise ValueError(f"Invalid plugin worker outcome: {outcome}")
 
     def count(name: str, default: int = 0) -> int:
         try:
-            return max(0, int(value.get(name, default)))
-        except (TypeError, ValueError):
-            return max(0, default)
+            total = int(value.get(name, default))
+        except (TypeError, ValueError, OverflowError):
+            return default
+        if total > 2**63 - 1:
+            raise ValueError(f"Plugin worker {name} exceeds SQLite integer range")
+        return max(0, total)
 
     return {
         "outcome": outcome,
@@ -1323,7 +1319,7 @@ def _normalize_worker_result(value: Any) -> dict[str, Any]:
         "found": count("found"),
         "failed": count("failed"),
         "skipped": count("skipped"),
-        "message": _short_text(value.get("message"), maximum=10_000),
+        "message": _worker_message(value.get("message")),
     }
 
 
@@ -2632,14 +2628,6 @@ class PluginTaskWorker:
             proxy_url=proxy_url,
         )
         status = "complete"
-        result = {
-            "outcome": "complete",
-            "processed": 0,
-            "found": 0,
-            "failed": 0,
-            "skipped": 0,
-            "message": "",
-        }
         try:
             try:
                 payload = json.loads(str(row.get("payload_json") or "{}"))
@@ -2657,13 +2645,6 @@ class PluginTaskWorker:
             if self._stop.is_set():
                 status = "interrupted"
                 result["message"] = result["message"] or "Interrupted by stop request"
-            else:
-                conn = connect(db_path)
-                try:
-                    with conn:
-                        conn.execute("DELETE FROM worker_queue WHERE queue_id = ?", (queue_id,))
-                finally:
-                    conn.close()
         except PluginWorkerStopped as exc:
             status = "interrupted"
             result = {
@@ -2672,7 +2653,7 @@ class PluginTaskWorker:
                 "found": 0,
                 "failed": 0,
                 "skipped": 1,
-                "message": str(exc) or "Interrupted by stop request",
+                "message": _worker_message(exc) or "Interrupted by stop request",
             }
         except Exception as exc:
             status = "error"
@@ -2682,29 +2663,21 @@ class PluginTaskWorker:
                 "found": 0,
                 "failed": 1,
                 "skipped": 0,
-                "message": f"{type(exc).__name__}: {exc}",
+                "message": _worker_message(_plugin_diagnostic(exc)),
             }
-            runtime.log("error", result["message"])
-            conn = connect(db_path)
+        with closing(connect(db_path)) as conn:
+            runs = WorkerRunRecorder(conn, "plugin")
             try:
                 with conn:
-                    conn.execute("DELETE FROM worker_queue WHERE queue_id = ?", (queue_id,))
-            finally:
-                conn.close()
-        finished_at = utc_now()
-        conn = connect(db_path)
-        try:
-            with conn:
-                WorkerRunRecorder(conn, "plugin").finish(
-                    run_id,
-                    status=status,
-                    finished_at=finished_at,
-                    outcome=result["outcome"],
-                    processed=result["processed"],
-                    found=result["found"],
-                    failed=result["failed"],
-                    skipped=result["skipped"],
-                    message=result["message"],
-                )
-        finally:
-            conn.close()
+                    if status == "error":
+                        runtime._write_log(conn, "error", result["message"], subject_id)
+                    if status != "interrupted":
+                        conn.execute("DELETE FROM worker_queue WHERE queue_id = ?", (queue_id,))
+                    runs.finish(run_id, status=status, **result)
+            except sqlite3.Error as exc:
+                # The terminal write rolled back, including consumption. Do not replay here.
+                with conn:
+                    runs.finish(
+                        run_id, status="interrupted", outcome="storage_error",
+                        message=f"Could not record plugin result: {_plugin_diagnostic(exc)}",
+                    )

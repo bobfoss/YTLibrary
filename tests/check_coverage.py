@@ -62,6 +62,8 @@ PROTECTED = {
     "yt_library/plugins.py::PluginWorkerRuntime.log", "yt_library/plugins.py::PluginWorkerRuntime._interrupt_access_failure",
     "yt_library/plugin_transport.py", "yt_library/core.py::request_bytes",
     "yt_library/network.py::read_response_bytes",
+    "yt_library/plugins.py::_normalize_worker_result", "yt_library/plugins.py::_normalize_worker_result.count",
+    "yt_library/plugins.py::_worker_message", "yt_library/plugins.py::PluginWorkerRuntime._write_log",
     "yt_library/plugins.py::_PluginRecord.worker_processes",
     "yt_library/plugins.py::_asset_error", "yt_library/plugins.py::_plugin_diagnostic",
     "yt_library/plugins.py::plugin_json_bytes", "yt_library/plugins.py::PluginManager._record_status",
