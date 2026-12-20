@@ -81,6 +81,14 @@ pages. A matching page alone does not verify the full eligible population.
 Use [the large-page baseline](../CODE_REVIEW.md#r9-give-search-one-typed-request-and-an-explicit-result-pipeline)
 when evaluating SQL changes.
 
+[Maintenance (R11)](test_maintenance.py) uses temporary controller state and
+real HTTP parsing. Check all write verbs, retry after the pause, readable
+status and events, stop/restart, controller-only recovery and image GET/HEAD.
+Pair with [service entry](test_library_target.py) for clean imports and
+overrides, and [offline installation](test_plugin_installation.py) for
+interruption and rollback. Simulate package operations only in temporary
+roots; do not call pip or a live controller from the suite.
+
 ## Browser documents
 
 Use Node 24 and pnpm with this checkout's Python virtual environment. Install
@@ -121,7 +129,7 @@ move. Paths are repository-relative with forward slashes.
 - **Goal:** at least 95% of executable statements **and** branches across
   production Python, aiming for 100% of reachable behavior. No broad
   architectural rewrite before the safety net is ready.
-- **Current floor:** 80.9% statements and 72.6% branches independently.
+- **Current floor:** 81.3% statements and 73.2% branches independently.
   Raise these as durable gains land. Do not lower them or drop untested files
   for a green result. [The checker](check_coverage.py) inventories root Python,
   the application and Python scripts recursively, including unimported files.

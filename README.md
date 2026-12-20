@@ -488,6 +488,14 @@ requests are rejected. **Refresh catalog** fetches the maintained GitHub catalog
 a failed refresh preserves the existing catalog. Only exact approved releases
 are accepted, not arbitrary URLs or pip commands.
 
+During the brief pause before restart, browsing stays available while the
+server is online. If a save (including notes and tags) returns HTTP 409 for
+maintenance, keep the edit and retry after restart. Queue stop and maintenance
+recovery remain available. Manage packages and refresh the catalog from the
+standard configured service. A different config, listener or service path
+override makes the catalog read-only. If startup reports pending maintenance,
+finish recovery with the standard service before retrying a custom launch.
+
 Admin installs start disabled. Hosted plugins, including editable installs,
 default to `plugin-data/<plugin-id>/config.json` next to the active YTL config.
 Override the root with `plugin_data_directory`. Explicit plugin config paths

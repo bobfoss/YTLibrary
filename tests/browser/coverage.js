@@ -6,6 +6,7 @@ const { createInstrumenter } = require('istanbul-lib-instrument');
 
 const scopes = {
   '/browser-state.js': [],
+  '/admin-plugin-packages.js': ['render', 'change', 'syncToggles'],
   '/admin.js': [
     'loadLogPage', 'fetchStatusJson', 'loadRuntimeStatus', 'loadStatus', 'scheduleActionPolls',
     'adminEvents', 'connectAdminEventStreams', 'disconnectAdminEventStreams',

@@ -35,9 +35,8 @@ from .core import (
     worker_queue_rows_by_id,
 )
 from .my_activity import collect_my_activity
+from .plugin_installation import Installer
 from .request_pacing import configure_request_pacing, pace_outbound_request
-from .server import serve
-from .workers import WorkerQueueDispatcher
 from .youtube_data_api import (
     YouTubeDataApiError,
     authorize_youtube_data_api,
@@ -194,6 +193,8 @@ def _run_queued_cli_batch(
     args: argparse.Namespace,
     targets: list[dict[str, Any]],
 ) -> dict[str, int]:
+    from .workers import WorkerQueueDispatcher
+
     if not targets:
         return {"completed": 0, "failed": 0}
     db_path = Path(args.db)
@@ -410,6 +411,27 @@ def _preparse_config(argv: list[str] | None) -> tuple[list[str] | None, dict[str
 
 def _command_path(value: str) -> Path:
     return Path(value).absolute()
+
+
+def serve(args: argparse.Namespace) -> None:
+    installer = Installer()
+    config = args.config_data
+    paths: LibraryPaths = args.paths
+    defaults = LibraryPaths.from_config(config)
+    installer.running_config_matches_controller = (
+        paths.config_file == (installer.root / "yt_library.config.json").resolve()
+        and args.host == config["host"]
+        and args.port == config_int(config, "port")
+        and all(getattr(paths, name).resolve() == getattr(defaults, name).resolve()
+                for name in ("database", "youtube_cookies", "video_thumbnail_dir", "takeout_dir"))
+    )
+    if installer.bootstrap():
+        args.config_data = load_config(paths.config_file)
+
+    # Applying packages must finish before importing either workers or the plugin host.
+    from . import server
+
+    server.serve(args, plugin_installer=installer)
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -6,7 +6,7 @@ const vm = require('node:vm');
 
 const source = fs.readFileSync(path.join(__dirname, '../../yt_library/templates/admin-plugin-packages.js'), 'utf8');
 const tick = () => new Promise(resolve => setImmediate(resolve));
-const data = () => ({ token: 'nonce', busy: false, operation: null, unlisted: [], plugins: [{
+const data = () => ({ token: 'nonce', supported: true, busy: false, operation: null, unlisted: [], plugins: [{
   id: 'example', name: '<unsafe>', description: 'Test', repository_url: 'https://github.com/example/plugin',
   installed: null, latest: {version: '1.0', release_url: 'https://github.com/example/plugin/releases/tag/v1.0'},
   can_install: true,
@@ -14,7 +14,7 @@ const data = () => ({ token: 'nonce', busy: false, operation: null, unlisted: []
 
 function setup(fetch) {
   const root = {innerHTML: '', dataset: {}, querySelector: () => null, addEventListener: (_, fn) => {root.click = fn;}};
-  const context = {document: {getElementById: () => root}, window: {dispatchEvent() {}}, Event: function () {},
+  const context = {document: {getElementById: () => root, querySelectorAll: () => []}, window: {dispatchEvent() {}}, Event: function () {},
     fetch, setTimeout: () => 1, clearTimeout() {}, confirm: () => true, alert: message => {throw new Error(message);}};
   vm.runInNewContext(source, context);
   return {root, context};

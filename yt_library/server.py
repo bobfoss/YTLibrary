@@ -10,7 +10,6 @@ import json
 import logging
 import math
 import os
-import posixpath
 import re
 import secrets
 import sqlite3
@@ -64,7 +63,6 @@ from .config import (
     configured_use_proxy,
     configured_week_start,
     configured_youtube_max_in_flight,
-    config_path,
     effective_display_timezone,
     ensure_config_file,
     ensure_directory,
@@ -708,7 +706,7 @@ class UpdateScheduler:
                 paths = self._paths
                 plugin_manager = self._plugin_manager
                 archivarix_checked_utc_date = self._archivarix_checked_utc_date
-            if maintenance_pending(config_data or {}):
+            if maintenance_pending():
                 self._stop.wait(1)
                 continue
             tick = time.monotonic()
@@ -1258,7 +1256,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
                 conn.close()
             return
 
-        return super().do_GET()
+        self.send_error(404, "Not found")
 
     def _handle_video_collection(self, params: dict[str, list[str]], *, playlist_id: str | None = None) -> None:
         scope = "playlist" if playlist_id is not None else (params.get("scope") or ["playlist"])[0]
@@ -2840,18 +2838,21 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             return
         self.send_json({"ok": True, "service": service, "dispatcher": self._start_worker_queue()})
 
+    def _reject_paused_write(self) -> bool:
+        installer = getattr(self, "plugin_installer", None)
+        if not installer or not installer.maintenance():
+            return False
+        self.close_connection = True
+        self.send_json({"error": "Plugin maintenance is pausing mutations; try again after restart"}, status=409)
+        return True
+
     def do_POST(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
         params = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
-        installer = getattr(self, "plugin_installer", None)
         if parsed.path == "/api/admin/plugin-packages":
             self._handle_package_post()
             return
-        if installer and installer.maintenance() and parsed.path not in {
-            "/api/admin/queue/stop", "/api/admin/service/restart",
-        }:
-            self.close_connection = True
-            self.send_json({"error": "Plugin maintenance is pausing mutations; try again after restart"}, status=409)
+        if parsed.path not in {"/api/admin/queue/stop", "/api/admin/service/restart"} and self._reject_paused_write():
             return
         if parsed.path.startswith("/api/plugins/"):
             self._handle_plugin_post(parsed)
@@ -2881,6 +2882,8 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             self.send_json({"error": "Same-origin Admin token required"}, status=403)
             return
         try:
+            if not installer.supported():
+                raise PackageError("Manage packages from the standard configured service in this checkout's .venv")
             length = int(self.headers.get("Content-Length", "0"))
             if not 0 < length <= 4096 or self.headers.get("Content-Type", "").split(";")[0] != "application/json":
                 raise ValueError("Expected a bounded JSON request")
@@ -2905,6 +2908,8 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             self.send_json({"error": message}, status=409)
 
     def do_PUT(self) -> None:
+        if self._reject_paused_write():
+            return
         parsed = urllib.parse.urlparse(self.path)
         if parsed.path.startswith("/api/annotations/"):
             self._handle_annotation_put(parsed)
@@ -2912,8 +2917,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
         self.send_error(404, "Not found")
 
     def do_DELETE(self) -> None:
-        if getattr(self, "plugin_installer", None) and self.plugin_installer.maintenance():
-            self.send_json({"error": "Plugin maintenance is pausing settings mutations"}, status=409)
+        if self._reject_paused_write():
             return
         parsed = urllib.parse.urlparse(self.path)
         if parsed.path != "/api/settings/timezone":
@@ -3167,16 +3171,29 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             conn.close()
 
     def translate_path(self, path: str) -> str:
-        path = urllib.parse.urlparse(path).path
-        path = posixpath.normpath(urllib.parse.unquote(path))
-        parts = [part for part in path.split("/") if part and part not in {".", ".."}]
-        result = ROOT
-        for part in parts:
-            result /= part
-        data_root = self.paths.plugin_data_directory.resolve()
-        if result.resolve().is_relative_to(ROOT / ".plugin-manager") or result.resolve().is_relative_to(data_root):
-            return str(ROOT / ".not-a-served-plugin-resource")
-        return str(result)
+        """SimpleHTTPRequestHandler uses this for both file GET and HEAD. Empty means no file."""
+        relative = urllib.parse.unquote(urllib.parse.urlsplit(path).path).removeprefix("/")
+        folder, _, name = relative.rpartition("/")
+        if (not folder or "\\" in folder or ":" in folder or "\0" in folder
+                or any(part in {"", ".", ".."} for part in folder.split("/"))
+                or not re.fullmatch(r"[A-Za-z0-9_.-]+\.(?:jpe?g|png|webp|gif|avif)", name, re.IGNORECASE)):
+            return ""
+        directory = ROOT / folder
+        caches = (
+            ROOT / "thumbs", ROOT / "video_thumbs", ROOT / "archivarix_thumbs",
+            self.paths.thumbnail_dir, self.paths.video_thumbnail_dir, self.paths.archivarix_thumbnail_dir,
+        )
+        if directory not in caches:
+            return ""
+        try:
+            target = (directory / name).resolve(strict=True)
+            if (target.parent != directory.resolve() or not target.is_file()
+                    or target.is_relative_to((ROOT / ".plugin-manager").resolve())
+                    or target.is_relative_to(self.paths.plugin_data_directory.resolve())):
+                return ""
+        except (OSError, RuntimeError, ValueError):
+            return ""
+        return str(target)
 
     def log_message(self, format: str, *args: Any) -> None:
         sys.stderr.write("%s - %s\n" % (self.log_date_time_string(), format % args))
@@ -3189,7 +3206,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             super().log_request(code, size)
 
 
-def serve(args: argparse.Namespace) -> None:
+def serve(args: argparse.Namespace, *, plugin_installer: Installer) -> None:
     paths: LibraryPaths = args.paths
     db_path = paths.database
     library_id = paths.queue_identity()
@@ -3214,13 +3231,6 @@ def serve(args: argparse.Namespace) -> None:
         proxy_url=configured_proxy(args.config_data),
     )
     runtime = LibraryRuntime(paths, args.config_data, plugin_manager)
-    plugin_installer = Installer()
-    plugin_installer.running_config_matches_controller = (
-        paths.config_file == ROOT / "yt_library.config.json"
-        and args.host == args.config_data.get("host")
-        and int(args.port) == int(args.config_data.get("port", 8765))
-        and db_path.resolve() == config_path(args.config_data, "database").resolve()
-    )
     service_started_at = utc_now()
     restart_requested = threading.Event()
     server: http.server.ThreadingHTTPServer | None = None

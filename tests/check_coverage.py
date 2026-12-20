@@ -9,8 +9,8 @@ import tempfile
 
 
 # Ratchet independently as characterization grows. These are floors, not targets.
-STATEMENT_FLOOR = 80.9
-BRANCH_FLOOR = 72.6
+STATEMENT_FLOOR = 81.3
+BRANCH_FLOOR = 73.2
 PROTECTED = {
     "yt_library/annotations.py", "yt_library/config.py", "yt_library/history.py",
     "yt_library/request_pacing.py", "yt_library/worker_runs.py", "yt_library/youtube_identity.py",
@@ -62,6 +62,13 @@ PROTECTED = {
     "yt_library/queries.py::_channel_candidates", "yt_library/queries.py::_hidden_slot_candidates",
     "yt_library/queries.py::_projected_candidates", "yt_library/queries.py::_video_filter_clause.matches",
     "yt_library/search_request.py",
+    "yt_library/plugin_installation.py::Installer.__init__", "yt_library/plugin_installation.py::Installer.begin",
+    "yt_library/plugin_installation.py::Installer.bootstrap", "yt_library/plugin_installation.py::Installer.supported",
+    "yt_library/plugin_installation.py::maintenance_pending", "yt_library/plugin_installation.py::Installer.maintenance",
+    "yt_library/server.py::LibraryHandler._reject_paused_write", "yt_library/server.py::LibraryHandler.do_POST",
+    "yt_library/server.py::LibraryHandler.do_PUT", "yt_library/server.py::LibraryHandler.do_DELETE",
+    "yt_library/server.py::LibraryHandler._handle_package_post", "yt_library/server.py::LibraryHandler.translate_path",
+    "yt_library/server.py::LibraryHandler._handle_admin_get",
 }
 
 

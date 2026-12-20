@@ -818,3 +818,121 @@ test('retired History activity cannot select a page or extend speculative work a
   assert.equal(window.location.pathname, '/search');
   assert.ok($('#loading-status').hidden);
 });
+
+const catalogPath = 'admin/plugin-packages';
+function catalog(overrides = {}) {
+  return {
+    supported: true, token: 'offline', busy: false, operation: null, unlisted: [],
+    plugins: [
+      { id: 'example', name: 'Example', description: 'A plugin', can_toggle: true, enabled: true,
+        installed: { version: '1', mode: 'editable', source: 'local' }, config_path: 'own.json',
+        runtime: { state: 'ready', version: '1', message: 'loaded' }, reason: 'Editable',
+        latest: { version: '2', release_url: 'https://example.test/' } },
+      { id: 'empty', name: 'Empty', enabled: false, can_install: true },
+      { id: 'other', name: 'Other', can_toggle: true, installed: { version: '1', mode: 'wheel' },
+        runtime: { state: 'disabled' } },
+    ], ...overrides,
+  };
+}
+
+test('Admin shows catalog progress and enables recovery only while busy', async t => {
+  const { $, last, tick, click, requests } = await open(t, '/admin');
+  last(catalogPath).reply(catalog({ busy: true, unlisted: [{ id: 'manual' }],
+    operation: { id: 'one', state: 'prepared', action: 'install', plugin_id: 'example', message: 'Waiting' } }));
+  await settle();
+  assert.match($('#pluginPackages').textContent, /Waiting/);
+  assert.ok($('[data-action=refresh]').disabled);
+  click('[data-action=recover]');
+  click('[data-action=recover]');
+  assert.equal(requests(catalogPath).length, 2);
+  assert.deepEqual(JSON.parse(last(catalogPath).body), { action: 'recover' });
+  last(catalogPath).reply({ ok: true });
+  await settle();
+  last(catalogPath).reply(catalog());
+  await settle();
+  assert.equal($('[data-action=recover]'), null);
+  assert.equal($('[data-action=refresh]').disabled, false);
+  await tick(15000);
+  last(catalogPath).reply(catalog());
+  await settle();
+  assert.match($('#pluginPackages').textContent, /Example/);
+});
+
+test('Admin toggle requests go through the package controller once', async t => {
+  const { window, last, requests } = await open(t, '/admin');
+  const packages = window.YTLibraryPluginPackages;
+  await assert.rejects(packages.setEnabled('unknown', true), /not in/);
+  last(catalogPath).reply(catalog());
+  await settle();
+  const first = packages.setEnabled('example', false);
+  await assert.rejects(packages.setEnabled('example', false), /current/);
+  assert.equal(requests(catalogPath).length, 2);
+  assert.deepEqual(JSON.parse(last(catalogPath).body), {
+    action: 'disable', plugin_id: 'example', version: '', expected_version: '1',
+  });
+  last(catalogPath).reply({ ok: true });
+  await settle();
+  last(catalogPath).reply(catalog({ busy: true }));
+  await first;
+  await assert.rejects(packages.setEnabled('example', true), /current/);
+});
+
+test('Admin sends selected version for a fresh install', async t => {
+  const { click, last, window } = await open(t, '/admin');
+  window.confirm = () => true;
+  const data = catalog();
+  data.plugins[1].latest = { version: '1' };
+  last(catalogPath).reply(data);
+  await settle();
+  click('[data-action=install]');
+  assert.deepEqual(JSON.parse(last(catalogPath).body), {
+    action: 'install', plugin_id: 'empty', version: '1', expected_version: '',
+  });
+});
+
+test('Custom launch is read-only regardless of which Admin response arrives first', async t => {
+  for (const first of ['catalog', 'status']) {
+    const { $, window, last, requests, tick } = await open(t, '/admin');
+    const status = () => last('admin/status').reply({
+      ...responses['/api/admin/status'], plugins: [{ id: 'example', enabled: true, state: 'ready' }],
+    });
+    const inventory = busy => last(catalogPath).reply(catalog({ supported: false, busy }));
+    if (first === 'status') status();
+    else inventory(false);
+    await settle();
+    if (first === 'catalog') status();
+    else inventory(false);
+    await settle();
+    assert.ok($('.plugin-enabled-toggle').disabled);
+    assert.ok($('[data-action=refresh]').disabled);
+    assert.ok($('[data-action=disable]').disabled);
+    await assert.rejects(window.YTLibraryPluginPackages.setEnabled('example', false), /standard configured/);
+    assert.equal(requests(catalogPath).length, 1);
+    await tick(15000);
+    inventory(true);
+    await settle();
+    assert.equal($('[data-action=recover]'), null);
+    assert.ok($('.plugin-enabled-toggle').disabled);
+  }
+});
+
+test('Admin disables the workstream toggle during a pending action and restores it after recovery', async t => {
+  const { $, last, click, tick } = await open(t, '/admin');
+  last('admin/status').reply({
+    ...responses['/api/admin/status'], plugins: [{ id: 'example', enabled: true, state: 'ready' }],
+  });
+  last(catalogPath).reply(catalog());
+  await settle();
+  assert.equal($('.plugin-enabled-toggle').disabled, false);
+  click('.plugin-enabled-toggle');
+  assert.ok($('.plugin-enabled-toggle').disabled);
+  last(catalogPath).reply({ ok: true });
+  await settle();
+  last(catalogPath).reply(catalog({ busy: true }));
+  await settle();
+  assert.ok($('.plugin-enabled-toggle').disabled);
+  await tick(2000);
+  last(catalogPath).reply(catalog());
+  await settle();
+  assert.equal($('.plugin-enabled-toggle').disabled, false);
+});

@@ -962,6 +962,7 @@ function renderPluginWorkstreams(plugins) {
   fields.pluginPanel.hidden = false;
   fields.pluginPanel.classList.toggle('advanced-only', !hasBasicPlugin);
   fields.pluginWorkstreams.innerHTML = sections.join('');
+  window.YTLibraryPluginPackages?.syncToggles();
   fields.videoPluginProcesses.innerHTML = videoActions.join('');
 }
 
@@ -1866,7 +1867,8 @@ async function savePluginEnabled(event) {
     if (status) status.textContent = 'Save failed';
     alert(error.message);
   } finally {
-    toggle.disabled = false;
+    if (window.YTLibraryPluginPackages) window.YTLibraryPluginPackages.syncToggles();
+    else toggle.disabled = false;
   }
 }
 fields.pluginWorkstreams.addEventListener('submit', enqueuePluginProcess);

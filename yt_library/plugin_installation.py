@@ -29,14 +29,14 @@ TERMINAL = {"succeeded", "failed"}
 ACTIONS = {"install", "update", "remove", "enable", "disable"}
 
 
-def maintenance_pending(config: dict[str, Any]) -> bool:
-    path = config.get("_config_path")
-    return bool(path and Installer(Path(str(path)).resolve().parent).maintenance())
+def maintenance_pending() -> bool:
+    """The controller pauses this checkout, independent of the selected library."""
+    return Installer().maintenance()
 
 
 class Installer:
-    def __init__(self, root: Path = ROOT) -> None:
-        self.root = root.resolve()
+    def __init__(self, root: Path | None = None) -> None:
+        self.root = (root or ROOT).resolve()
         self.directory = self.root / ".plugin-manager"
         self.operation_path = self.directory / "operation.json"
         self.token = secrets.token_urlsafe(32)
@@ -276,15 +276,20 @@ class Installer:
         config["plugins"] = entries
         save_config(config)
 
-    def bootstrap(self) -> None:
-        """Called only by the service entry point, before CLI/server/plugin imports."""
+    def bootstrap(self) -> bool:
+        """Apply once before plugin imports. Return whether settings need reloading."""
         op = self.operation()
         if not op or op["state"] not in {"armed", "applying"}:
-            return
+            return False
+        if not self.supported():
+            raise SystemExit(
+                "Pending plugin maintenance requires the standard configured service. "
+                "Use scripts/service.ps1 start or restart from this checkout before launching another library."
+            )
         if op["state"] == "applying":
             self.configure(op, enabled=False)
             self.transition(op, "failed", "Maintenance was interrupted. Plugin kept disabled; inspect installed code before retrying. Data retained.")
-            return
+            return True
         changed = False
         try:
             self.selected(op)
@@ -330,6 +335,7 @@ class Installer:
                 except Exception:
                     rollback_message = "Automatic package recovery failed. Plugin kept disabled; manual repair required."
             self.transition(op, "failed", f"{type(exc).__name__}: maintenance failed. {rollback_message}")
+        return True
 
     def verify(self, operation_id: str, base_url: str) -> None:
         op = self.get(operation_id)

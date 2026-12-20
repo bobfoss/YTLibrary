@@ -2887,7 +2887,7 @@ class WorkerQueueDispatcher(_ThreadWorkerLifecycle):
         from .plugin_installation import maintenance_pending
 
         config = config_data or {}
-        if maintenance_pending(config):
+        if maintenance_pending():
             return _blocked_queue_start("maintenance", "Plugin maintenance is pausing queue dispatch")
         dispatch_mode = configured_dispatch_mode(config)
         job_dispatch_delay = configured_job_dispatch_delay(config)

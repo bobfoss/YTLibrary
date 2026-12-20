@@ -26,6 +26,8 @@ class OfflineService(server.LibraryRuntime):
         self.plugins = PluginManager(self.config, db_path=self.database, entry_points=[])
         super().__init__(paths, self.config, self.plugins)
         self.store = self.config_store
+        self.installer = None
+        self.request_restart = Mock(side_effect=AssertionError("Unexpected restart"))
 
     def request(self, path: str, *, method: str = "GET", body: bytes = b"", **headers: str) -> HTTPResponse:
         fields = {
@@ -42,7 +44,7 @@ class OfflineService(server.LibraryRuntime):
                 request, ("127.0.0.1", 12000), Mock(), directory=str(self.database.parent),
                 runtime=self, library_id=self.paths.queue_identity(),
                 service_started_at="2026-07-02T12:00:00Z", restart_pending=lambda: False,
-                request_restart=Mock(side_effect=AssertionError("Unexpected restart")),
+                request_restart=self.request_restart, plugin_installer=self.installer,
             )
         reply.seek(0)
         response = HTTPResponse(Mock(makefile=Mock(return_value=reply)), method=method)

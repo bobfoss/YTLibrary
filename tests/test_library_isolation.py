@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 
 from tests.library_fixture import CHANNEL, CLIP, PLAYLIST, VIDEO, create_library
 from tests.test_plugins import FakeEntryPoint, FakePlugin
-from yt_library import annotations, core, queries, server, workers
+from yt_library import annotations, core, plugin_installation, queries, server, workers
 from yt_library.annotations import annotation_for_entity, save_entity_annotation
 from yt_library.application.paths import LibraryPaths
 from yt_library.config import ConfigStore, config_path, load_config
@@ -192,12 +192,15 @@ class LibraryIsolationTests(unittest.TestCase):
     def test_maintenance_prevents_dispatch_without_consuming_jobs(self) -> None:
         with closing(connect(self.first)) as conn, conn:
             core.enqueue_metadata_item(conn, video_id=VIDEO, manual=True)
-        with patch("yt_library.plugin_installation.maintenance_pending", return_value=True):
-            result = workers.WorkerQueueDispatcher().start(
-                self.first, config_path(self.amber, "youtube_cookies"),
-                config_path(self.amber, "video_thumbnail_dir"), self.amber,
-            )
-        self.assertFalse(result["started"])
+        checkout = self.first.parent.parent
+        plugin_installation.Installer(checkout).transition({"id": "b" * 32}, "prepared", "paused")
+        with patch.object(plugin_installation, "ROOT", checkout), patch.object(workers.threading, "Thread") as thread:
+            for config in (self.amber, self.cobalt):
+                paths = LibraryPaths.from_config(config)
+                result = workers.WorkerQueueDispatcher().start(*paths.worker_args(config))
+                self.assertFalse(result["started"])
+                self.assertEqual(result["blocked_by"], "maintenance")
+            thread.assert_not_called()
         self.assertEqual(core.admin_runtime_status(self.first)["workerQueueCount"], 1)
 
 

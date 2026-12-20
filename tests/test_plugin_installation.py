@@ -11,7 +11,6 @@ from unittest.mock import Mock, patch
 
 from tests import test_plugin_packages
 from yt_library import plugin_installation as installation, plugin_packages as packages, server
-from yt_library.application.paths import LibraryPaths
 from yt_library.config import load_config
 
 
@@ -192,6 +191,62 @@ class InstallationTests(unittest.TestCase):
         self.assertIn("Prior package restored", self.installer.operation()["message"])
         self.assertTrue(load_config(self.root / "yt_library.config.json")["plugins"]["example"]["enabled"])
 
+    def test_changed_environment_or_dependency_hash_refuses_to_apply(self):
+        op = self.prepared()
+        with patch.object(self.installer, "pip") as pip:
+            self.environment.return_value = ["changed"]
+            self.installer.bootstrap()
+            self.assertEqual(self.installer.operation()["state"], "failed")
+            self.assertFalse((self.root / "yt_library.config.json").exists())
+            self.environment.return_value = []
+            op["plan"]["dependency_plan"][0]["sha256"] = "0" * 64
+            self.installer.transition(op, "armed", "ready")
+            self.installer.bootstrap()
+            self.assertEqual(self.installer.operation()["state"], "failed")
+            self.assertFalse(load_config(self.root / "yt_library.config.json")["plugins"]["example"]["enabled"])
+        pip.assert_not_called()
+
+    def test_enable_then_disable_updates_settings_without_replacing_code(self):
+        op = self.prepared("enable")
+        op["expected_version"] = "1.2.3"
+        self.inventory.return_value = [
+            {"id": "example", "distribution": "yt-example", "version": "1.2.3", "protected": True}
+        ]
+        with patch.object(self.installer, "pip") as pip:
+            for action in ("enable", "disable"):
+                op["action"] = action
+                self.installer.transition(op, "armed", "ready")
+                self.installer.bootstrap()
+                self.assertEqual(self.installer.operation()["state"], "verifying")
+                op["previous_config"] = load_config(self.root / "yt_library.config.json")["plugins"]["example"]
+                self.assertEqual(op["previous_config"]["enabled"], action == "enable")
+        pip.assert_not_called()
+
+    def test_failed_replacement_and_recovery_leave_plugin_disabled(self):
+        op = self.prepared("update")
+        op.update(expected_version="1.2.3", previous_config={"enabled": True})
+        self.inventory.return_value = [
+            {"id": "example", "distribution": "yt-example", "version": "1.2.3", "protected": False}
+        ]
+        for rollback, message in ((None, "inspect installed code"), (self.fixture.release, "manual repair")):
+            op["rollback"] = rollback
+            self.installer.transition(op, "armed", "ready")
+            with patch.object(self.installer, "pip", side_effect=ValueError("failed")) as pip:
+                self.installer.bootstrap()
+            pip.assert_called_once()
+            self.assertIn(message, self.installer.operation()["message"])
+            self.assertFalse(load_config(self.root / "yt_library.config.json")["plugins"]["example"]["enabled"])
+
+    def test_controller_refusal_and_launch_failure_do_not_strand_an_operation(self):
+        with patch.object(self.installer, "supported", return_value=False), self.assertRaises(ValueError):
+            self.installer.begin(self.payload)
+        self.assertIsNone(self.installer.operation())
+        self.launch.side_effect = OSError("controller unavailable")
+        with self.assertRaises(OSError):
+            self.installer.begin(self.payload)
+        self.assertEqual(self.installer.operation()["state"], "failed")
+        self.assertFalse(self.installer.busy())
+
     def test_remove_preserves_owned_database_and_config(self):
         op = self.prepared("remove")
         op["expected_version"] = "1.2.3"
@@ -263,12 +318,6 @@ class InstallationTests(unittest.TestCase):
         handler = self.handler(self.payload)
         handler._handle_package_post()
         self.assertEqual(handler.send_json.call_args.kwargs["status"], 202)
-
-    def test_runtime_package_files_are_not_statically_served(self):
-        handler = self.handler({})
-        handler.paths = LibraryPaths.from_config(load_config(server.ROOT / "missing-test-config.json"))
-        for path in ("/.plugin-manager/operation.json", "/plugin-data/example/config.json", "/a/../.plugin-manager/operation.json"):
-            self.assertIn(".not-a-served-plugin-resource", handler.translate_path(path))
 
 
 if __name__ == "__main__":

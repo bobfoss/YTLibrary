@@ -12,9 +12,16 @@
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
   }[c]));
 
+  function syncToggles() {
+    for (const toggle of document.querySelectorAll('.plugin-enabled-toggle')) {
+      const plugin = state?.plugins.find(item => item.id === toggle.dataset.pluginId);
+      toggle.disabled = !state?.supported || pending || state.busy || !plugin?.can_toggle;
+    }
+  }
+
   function render() {
-    if (!state) return;
-    const disabled = pending || state.busy;
+    syncToggles();
+    const disabled = !state.supported || pending || state.busy;
     const operation = state.operation;
     const button = (id, action, label, allowed) => `<button type="button" data-plugin="${escape(id)}" data-action="${action}" ${disabled || !allowed ? 'disabled' : ''}>${label}</button>`;
     const cards = state.plugins.map(plugin => {
@@ -37,7 +44,7 @@
       <p>Plugins run trusted Python code with YTL's permissions. Install leaves a plugin disabled; enable it separately when ready. Changes briefly restart YTL and preserve prior queue intent. Removing code keeps its configuration and data.</p>
       <button type="button" data-action="refresh" ${disabled ? 'disabled' : ''}>Refresh catalog</button>
       ${operation ? `<p role="status" aria-live="polite">${escape(operation.plugin_id)} · ${escape(operation.action)} · ${escape(operation.state)}: ${escape(operation.message)}<br>Operation ${escape(operation.id)}</p>` : ''}
-      ${state.busy ? '<button type="button" data-action="recover">Reconnect maintenance controller</button>' : ''}
+      ${state.supported && state.busy ? `<button type="button" data-action="recover" ${pending ? 'disabled' : ''}>Reconnect maintenance controller</button>` : ''}
       <div class="plugin-package-grid">${cards}</div>
       ${state.unlisted.length ? `<p>Unlisted plugins remain manually managed: ${state.unlisted.map(p => escape(p.id)).join(', ')}.</p>` : ''}`;
     if (html !== rendered) { root.innerHTML = html; rendered = html; }
@@ -87,6 +94,7 @@
   async function change(id, action) {
     const plugin = state?.plugins.find(p => p.id === id);
     if (!plugin) throw new Error('This plugin is not in the managed catalog');
+    if (!state.supported) throw new Error('Manage packages from the standard configured service');
     if (pending || state.busy) throw new Error('Wait for the current package operation to finish');
     return request({ action, plugin_id: id, version: ['install', 'update'].includes(action) ? plugin.latest?.version || '' : '',
       expected_version: plugin.installed?.version || '' });
@@ -103,6 +111,6 @@
       else await change(button.dataset.plugin, action);
     } catch (error) { alert(error.message); }
   });
-  window.YTLibraryPluginPackages = { setEnabled: (id, enabled) => change(id, enabled ? 'enable' : 'disable') };
+  window.YTLibraryPluginPackages = { syncToggles, setEnabled: (id, enabled) => change(id, enabled ? 'enable' : 'disable') };
   load();
 })();

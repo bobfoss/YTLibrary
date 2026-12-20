@@ -127,6 +127,11 @@ core to implement. Availability depends on the installed package and settings.
 - [Library paths and CLI dispatch](design.md#library-paths-and-cli-dispatch)
   bind the scheduler and queue to the selected library. A reachable service
   with an unknown or different identity is not an offline service.
+- [Package maintenance](design.md#plugin-distribution-and-management) belongs
+  to the checkout. CLI service entry checks the effective launch before plugin
+  imports. The pause covers HTTP edits, scheduling and queue starts, not reads,
+  queue stop, restart or authorized recovery. Custom launches cannot manage
+  the standard installation.
 - The [library runtime](design.md#worker-model) owns its scheduler and
   dispatcher. Stop requests cancellation; wait for draining to finish before
   clearing or rebuilding a queue. Request pacing remains process-wide.

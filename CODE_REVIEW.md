@@ -15,8 +15,8 @@ natural extension, not a fundamental rewrite.
 This is a risk-based review, not a claim that every line, OS path or plugin
 was exercised. References use the snapshot's file and line numbers, relative
 to `yt_library/` unless qualified. Run [the offline checks](tests/README.md)
-before acting on a finding. R1–R10 now have regression tests using temporary databases and, for R10,
-complete browser documents.
+before acting on a finding. R1–R11 now have regression tests using temporary
+databases and, for R10 and R11, complete browser documents.
 
 ## Decisions in priority order
 
@@ -32,7 +32,7 @@ complete browser documents.
 | R8 | **Resolved:** separate source observations from acquisition and persistence | Regression and differential tested | L / high | Characterize source transitions |
 | R9 | **Resolved:** type search requests and separate the result stages | Regression and differential tested | M / high | Differential fixtures |
 | R10 | **Resolved:** isolate browser reads, tab state and request coordination | Full-document and live QA tested | M / high | Keep separate JS gate |
-| R11 | Operational reliability: maintenance and startup ownership, medium | Confirmed asymmetry, policy pending | M / medium | Explicit maintenance scope |
+| R11 | **Resolved:** bind startup and write pauses to installation maintenance | Regression and isolated controller tested | M / medium | R6, R7 |
 | R12 | Optional: playlist date matching cost, low | Measured synthetically | S / conditional | Equivalence test |
 
 ### R1. Retain personal work when removing a playlist
@@ -243,19 +243,22 @@ module and [selected integration scopes](tests/browser/coverage.js) reached
 
 ### R11. Make maintenance and startup boundaries explicit
 
-The shim at `yt_library_manager.py:10` checks only no arguments or a leading
-`serve`. `cli.py:404,416,555` also accepts a leading config override and
-implicit serve. The host checks whether runtime settings match controller
-defaults (`server.py:3496`); a custom-config service must **not** silently
-operate on the default installation. `server.py:3119,3183,3190` pauses many
-POSTs and settings DELETE during maintenance, but annotation PUT has no
-equivalent check. Decide whether edits to library data are intended to
-continue. Test all verbs, explicit exceptions for stop/restart, default and
-overridden startup, interrupted install, rollback and disabled providers.
-Keep package maintenance process-wide, distinct from data writes.
-Before locating any additional private storage, review the static resource
-boundary (`server.py:2077,3443,3537`); serve only intended assets. No live
-service or filesystem exposure was probed.
+**Resolved.** [Package maintenance](design.md#plugin-distribution-and-management)
+belongs to the checkout. The CLI makes one controller eligibility decision
+from the parsed service launch. A custom launch cannot apply, recover or
+refresh the standard installation. The scheduler and dispatcher check the
+same operation as the HTTP handler. Notes and tags now share the retryable
+write pause; reads, stop, restart and authorized recovery remain available.
+
+[Entry tests](tests/test_library_target.py) verify pre-import order, overrides
+and activation settings after interruption. [Installer tests](tests/test_plugin_installation.py)
+exercise staged changes, offline apply, interruption and rollback with fake
+package execution. [HTTP tests](tests/test_maintenance.py) cover recovery,
+paused writes, retry and the GET/HEAD image boundary. The [browser suite](tests/browser/documents.test.js)
+checks both Admin response orders and rapid requests. Isolated controller QA
+preserved a held job and allowed the same unsaved draft to be retried after
+restart. No real package replacement or SCM installation was attempted.
+R5's cache writer and persisted path follow-up remains separate.
 
 ### R12. Measure repeated membership lookups before indexing
 
@@ -353,41 +356,42 @@ cross-library search, UI and any access control model.
 ## Coverage and readiness
 
 Python 3.12, coverage.py 7.18, 38 production Python files initially and 47
-after R10. Discovery includes a Node wrapper. The separate browser suite
+after R11. Discovery includes a Node wrapper. The separate browser suite
 uses the same offline handler. No new coverage exclusions.
 
-| Measure | Starting point | Initial review | After R10 | Next gate |
+| Measure | Starting point | Initial review | After R11 | Next gate |
 |---|---:|---:|---:|---|
-| Unittest cases | 733 | 780 | 878 | Full suite; no new skips |
-| Statements | 12,169/16,077 (75.69%) | 12,518/16,077 (77.86%) | 13,307/16,429 (81.00%) | ≥95% on each affected unit and ultimately overall |
-| Branches | 4,234/6,290 (67.31%) | 4,374/6,290 (69.54%) | 4,574/6,288 (72.74%) | ≥95% separately; critical transitions exercised |
-| Browser behavior | Node wrapper | 184/184 Node tests | 183 Node + 28 DOM | Run both suites and live QA; retained URL tested through navigation instead of a source match |
+| Unittest cases | 733 | 780 | 897 | Full suite; no new skips |
+| Statements | 12,169/16,077 (75.69%) | 12,518/16,077 (77.86%) | 13,400/16,446 (81.48%) | ≥95% on each affected unit and ultimately overall |
+| Branches | 4,234/6,290 (67.31%) | 4,374/6,290 (69.54%) | 4,615/6,298 (73.28%) | ≥95% separately; critical transitions exercised |
+| Browser behavior | Node wrapper | 184/184 Node tests | 183 Node + 33 DOM | Run both suites and live QA; retained URL tested through navigation instead of a source match |
 
 The aggregate goal is **not** achieved. With a fixed denominator, another
-2,301 statements and 1,400 branches would be needed for 95%. No single
+2,224 statements and 1,369 branches would be needed for 95%. No single
 percentage authorizes a move. SQL executed inside a covered line still needs
 a semantic matrix: R1 was reproducible even with full line and branch coverage
 of `reconcile_missing_library_playlists`.
 
 [Run the gate](tests/README.md#coverage-contract) on both sides of a move.
-It protects 93 fully covered files or symbols and rejects missing modules.
+It protects 106 fully covered files or symbols and rejects missing modules.
 The CLI and shim, config, paths, history identity, annotations, request pacing, account
 identity, worker-run recorder, queue planning, scheduler and selected server
 and canonical write paths are protected. This includes playlist pruning,
 service entry, CLI target checks, annotation writes, the annotation PUT handler,
 queue starts, hosted storage, plugin activation, package preview/configuration,
 the four observation modules, their main write adapters, the request parser,
-the page and library GET routers, shell rendering and the search pipeline.
+the GET and mutation routers, shell rendering, the search pipeline, package
+bootstrap and the file-serving boundary.
 
 | Current area | Statement / branch | Add before moving |
 |---|---:|---|
 | `WorkerQueueDispatcher` | 100.00 / 100.00 | Keep R5 interleaving, cancellation and shutdown tests with the owner |
-| `cli.py` | 100.00 / 100.00 | Verify maintenance boundaries (R11) before moving |
-| `core.py` | 73.38 / 62.83 | 756 missed branches after extracting fully covered source policy; prioritize import failure and queue transitions |
-| `server.py` | 85.08 / 84.09 | Controller binding, rejected actions, body validation, status/event reconnect and shutdown |
+| `cli.py` | 100.00 / 100.00 | Retain R6 identity and R11 pre-import and service launch checks |
+| `core.py` | 73.40 / 62.88 | 755 missed branches after extracting fully covered source policy; prioritize import failure and queue transitions |
+| `server.py` | 88.60 / 88.45 | Rejected actions, body validation, status/event reconnect and shutdown |
 | `queries.py` | 94.29 / 89.40 | Preserve R9 matrix; check list, detail and History units individually before moving |
-| `plugins.py` | 83.33 / 69.16 | Lifecycle, version negotiation, bounded calls, invalid contributions, teardown |
-| `plugin_transport.py` / `plugin_installation.py` | 63.04 / 43.48 and 65.24 / 48.41 | Fake HTTP/session expiry, staged install failure and rollback |
+| `plugins.py` | 83.40 / 69.31 | Lifecycle, version negotiation, bounded calls, invalid contributions, teardown |
+| `plugin_transport.py` / `plugin_installation.py` | 63.04 / 43.48 and 68.18 / 53.12 | Fake HTTP/session expiry, preparation and post-apply verification |
 | `scripts/service_runtime.py` | 65.56 / 47.83 | Simulate restarts, hold preservation and interrupted run state; controller QA separately |
 
 ## Proposed physical layout
@@ -426,18 +430,18 @@ Move code and change behavior in separate commits.
 | 4. Acquisition | Metadata, channel, playlist, recovery, history, date boundaries | Recorded offline response permutations for each extraction |
 | 5. Concurrency | Scheduler, queue plans, worker starts, R4 and R5 interruption matrix | Recheck ownership at each subsequent extraction |
 | 6. Reads | Search, occurrence projection, counts, detail, synthetic timing | R9 differential and performance checks |
-| 7. HTTP | In-memory requests for details, search, Admin, edits and Update | Events, maintenance, target selection and shutdown |
+| 7. HTTP | In-memory requests for details, search, Admin, edits, Update and maintenance | Stream delivery, disconnects and shutdown |
 | 8. Browser | Request state, filters, paging, full documents and scoped JS coverage | Maintain R10 checks; other renderers still need coverage |
 | 9. Extensions | Host and seven plugin boundaries, core fake providers | Per-repository deeper workflow reviews and tests |
 | 10. Maintainability | Coverage inventory, gaps, brittle name and file checks | Raise independent floors; incremental typing at new seams |
-| 11. Operations | Controller, queue intent, package lifecycle, service startup | Non-production controller, backup/restore and rollback rehearsal |
+| 11. Operations | Isolated controller, held queue, fake package lifecycle, service startup | Backup/restore and real package rollback rehearsal |
 | 12. Convergence | R1–R12 ranked by risk, ownership and payoff | Approve next scope; recheck evidence against HEAD |
 
 1. **Review and safety net (this milestone).** Keep the original worktree
    untouched. See [fixtures and verification](tests/README.md). This is the
    first pass, not a release or approval for a broad refactor.
-2. **Correctness track, separately approved.** R1–R4 are complete.
-   Handle any agreed R11 behavior separately from file moves.
+2. **Correctness track, separately approved.** R1–R4 and R11 are complete.
+   Keep product policy changes separate from file moves.
 3. **First architectural slice.** R6 path and target verification, R5
    runtime ownership and R7 hosted plugin storage are complete. Preserve
    the single-library defaults and existing browser contract.

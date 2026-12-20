@@ -621,8 +621,11 @@ entire operation, including contention with other chats and service actions:
    dispatch, then capture current queue intent and stop workers through the
    controller's existing graceful-stop path. Interrupted queue work remains queued.
 3. Arm the operation and restart through the existing SCM-child replacement or
-   direct-process path. The compatibility CLI shim applies maintenance before
-   importing the CLI/server or any plugins; the old plugin process has exited.
+   direct-process path. The compatibility shim delegates to the CLI. Once
+   parsing selects explicit or implicit `serve`, the CLI checks the launch
+   and applies maintenance before importing the server, workers or plugin host.
+   Reload the resulting settings before discovery, including on interrupted
+   apply or rollback. Help, invalid commands and non-service jobs never apply.
    Revalidate the environment and staged hashes, disable the affected plugin, and
    run bounded offline pip with explicit arguments, no dependency resolution,
    and hash-required wheel installation.
@@ -638,6 +641,21 @@ Controller failures retain normal service recovery information; `service.ps1 sta
 can restore pending queue intent. Automatic maintenance currently requires Windows,
 PowerShell 7, and the project's `.venv`; other platforms use manual installation.
 
+Maintenance belongs to the **checkout**, not to a library. Only its standard
+config, listener and effective service paths can manage packages, refresh
+the catalog or reconnect the controller. Spelling the same values explicitly
+is equivalent. Other launches can inspect the catalog but must stop before
+plugin discovery if this checkout is armed or mid-apply. Never use a different
+library's settings to apply a pending operation.
+
+The scheduler, queue starts and HTTP writes observe the same checkout's
+`prepared`, `armed` and `applying` pause. Reject new POST, PUT (including
+notes and tags) and DELETE requests with HTTP 409 before reading the body
+or changing data. Keep reads, queue stop, service restart and authenticated
+package recovery available. Package actions keep their own same-origin,
+token, installation and operation checks. Verification releases the pause
+so queue intent can be restored before finalization.
+
 Package inventory previews the effective path without creating files. Managed
 installation records the path in YTL settings and can seed a new implicit file
 from the verified wheel's `config_template` even before enabling the plugin.
@@ -645,8 +663,11 @@ Never replace an existing config, initialize an explicit path on behalf of a
 plugin, or search for older defaults. [Pin old paths before rollout](README.md#pin-existing-plugin-data-before-upgrading).
 Removal uninstalls only code, never plugin databases/configuration or shared
 dependencies.
-Core does not open plugin databases. Package-operation/config folders are excluded
-from generic HTTP file serving and Git.
+Core does not open plugin databases. Serve explicit browser and plugin assets;
+the filesystem fallback for GET and HEAD accepts only regular raster images
+directly in checkout-relative configured or legacy thumbnail directories.
+Never serve directory listings, operation state or plugin data. This does
+not rebind existing media writers or rewrite saved thumbnail paths.
 
 A failed replacement may reinstall the prior wheel before activation; new
 dependencies are conservatively retained. No plugin database has been opened by

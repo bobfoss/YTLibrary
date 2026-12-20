@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from tests.library_fixture import create_library
-from yt_library import server
+from yt_library import plugin_installation, server
 from yt_library.application.paths import LibraryPaths
 from yt_library.config import load_config
 
@@ -65,8 +65,12 @@ class SchedulerTests(unittest.TestCase):
         self.assertTrue(idle._wake.is_set())
 
     def test_maintenance_pauses_all_planning_and_retries(self) -> None:
+        checkout = self.args[0].config_file.parent.parent
+        installer = plugin_installation.Installer(checkout)
+        operation = {"id": "a" * 32}
+        installer.transition(operation, "prepared", "paused")
         with (
-            patch.object(server, "maintenance_pending", return_value=True),
+            patch.object(plugin_installation, "ROOT", checkout),
             patch.object(self.scheduler._stop, "is_set", side_effect=[False, True]),
             patch.object(self.scheduler._stop, "wait") as wait,
         ):
@@ -75,6 +79,11 @@ class SchedulerTests(unittest.TestCase):
         self.plan.assert_not_called()
         self.retry.assert_not_called()
         self.broadcast.assert_not_called()
+        installer.transition(operation, "verifying", "ready")
+        plugin_installation.Installer(self.args[0].config_file.parent).transition(operation, "armed", "unrelated")
+        with patch.object(plugin_installation, "ROOT", checkout):
+            self.tick()
+        self.plan.assert_called_once()
 
     def test_retry_once_per_utc_date_even_if_update_is_not_due(self) -> None:
         for _ in range(2):

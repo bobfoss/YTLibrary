@@ -1,7 +1,7 @@
 """Exercise real queue rows and CLI polling with the service and worker edges replaced."""
 
 import argparse
-from contextlib import closing, redirect_stdout
+from contextlib import closing, redirect_stderr, redirect_stdout
 from io import BytesIO, StringIO
 import json
 from pathlib import Path
@@ -10,10 +10,10 @@ import sqlite3
 import sys
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 from tests.library_fixture import PLAYLIST, VIDEO, create_library
-from yt_library import cli, core
+from yt_library import cli, core, workers
 from yt_library.application.paths import BOUND_QUEUE_START, QUEUE_ID_HEADER, LibraryPaths
 from yt_library.config import config_path, load_config
 from yt_library.worker_runs import WorkerRunRecorder
@@ -82,7 +82,7 @@ class PlaylistCompletionTests(unittest.TestCase):
 
         with (
             patch.object(cli, "HTTPConnection") as http,
-            patch.object(cli, "WorkerQueueDispatcher", autospec=True) as local,
+            patch.object(workers, "WorkerQueueDispatcher", autospec=True) as local,
             patch.object(cli, "configure_request_pacing"),
             patch.object(cli.time, "sleep", side_effect=consume_scans) as wait,
             redirect_stdout(StringIO()) as output,
@@ -165,7 +165,7 @@ class BatchTests(unittest.TestCase):
             self.http.side_effect = [reply]
             with (
                 self.subTest(reply=reply),
-                patch.object(cli, "WorkerQueueDispatcher") as local,
+                patch.object(workers, "WorkerQueueDispatcher") as local,
                 self.assertRaisesRegex(SystemExit, "Queued tasks were retained"),
             ):
                 cli._run_queued_cli_batch(self.args, [target])
@@ -190,7 +190,7 @@ class BatchTests(unittest.TestCase):
         target = self.target()
         other = self.target(playlist=True)
         self.http.side_effect = ConnectionRefusedError
-        with patch.object(cli, "WorkerQueueDispatcher", autospec=True) as factory:
+        with patch.object(workers, "WorkerQueueDispatcher", autospec=True) as factory:
             dispatcher = factory.return_value
             dispatcher.start.return_value = {"started": True}
             dispatcher.is_alive.return_value = True
@@ -212,7 +212,7 @@ class BatchTests(unittest.TestCase):
     def test_local_start_failure_and_stopped_worker_preserve_pending_work(self) -> None:
         target = self.target()
         self.http.side_effect = ConnectionRefusedError
-        with patch.object(cli, "WorkerQueueDispatcher", autospec=True) as factory:
+        with patch.object(workers, "WorkerQueueDispatcher", autospec=True) as factory:
             dispatcher = factory.return_value
             dispatcher.start.return_value = {"started": False, "message": "paused"}
             with self.assertRaisesRegex(SystemExit, "paused"):
@@ -236,7 +236,7 @@ class BatchTests(unittest.TestCase):
             (service_reply(self.paths, dispatcher={"started": False, "blocked": True, "message": "hold"}), "hold"),
         ):
             self.http.side_effect = [service_reply(self.paths), reply]
-            with patch.object(cli, "WorkerQueueDispatcher") as local, self.assertRaisesRegex(SystemExit, reason):
+            with patch.object(workers, "WorkerQueueDispatcher") as local, self.assertRaisesRegex(SystemExit, reason):
                 cli._run_queued_cli_batch(self.args, [target])
             local.assert_not_called()
             self.assertEqual(core.worker_queue_count(self.conn), 1)
@@ -285,7 +285,7 @@ class BatchTests(unittest.TestCase):
                 self.consume(completed)
                 self.sleep.side_effect = KeyboardInterrupt
                 self.http.side_effect = running_batch(self.paths) if runner == "service" else ConnectionRefusedError
-                with patch.object(cli, "WorkerQueueDispatcher", autospec=True) as local, redirect_stdout(StringIO()) as out:
+                with patch.object(workers, "WorkerQueueDispatcher", autospec=True) as local, redirect_stdout(StringIO()) as out:
                     local.return_value.start.return_value = {"started": True}
                     local.return_value.is_alive.return_value = True
                     with self.assertRaisesRegex(SystemExit, "unfinished"):
@@ -328,19 +328,19 @@ class BatchTests(unittest.TestCase):
                 with self.assertRaisesRegex(SystemExit, "grant expired"):
                     operation(self.args)
 
-    def test_cli_shim_runs_maintenance_only_before_service_start(self) -> None:
-        events = Mock()
+    def test_shim_never_applies_packages_for_non_service_or_invalid_commands(self) -> None:
         with (
-            patch("yt_library.plugin_installation.Installer", return_value=events),
-            patch.object(cli, "main", events.run),
+            patch.object(cli, "Installer") as installer,
+            patch.object(cli, "migrate") as migrate,
+            patch.object(cli, "configure_request_pacing"),
+            redirect_stdout(StringIO()), redirect_stderr(StringIO()),
         ):
-            events.run.return_value = 0
             runpy.run_module("yt_library_manager", run_name="import_only")
-            self.assertFalse(events.method_calls)
-            for args, expected in (([], ["bootstrap", "run"]), (["serve"], ["bootstrap", "run"]),
-                                   (["migrate"], ["run"])):
-                events.reset_mock()
-                with patch.object(sys, "argv", ["yt_library_manager.py", *args]), self.assertRaises(SystemExit) as exit:
+            for args, code in ((["migrate"], 0), (["--version"], 0), (["--help"], 0),
+                               (["serve", "--help"], 0), (["serve", "--port", "bad"], 2)):
+                argv = ["yt_library_manager.py", "--config", self.cfg["_config_path"], *args]
+                with self.subTest(args=args), patch.object(sys, "argv", argv), self.assertRaises(SystemExit) as exit:
                     runpy.run_module("yt_library_manager", run_name="__main__")
-                self.assertEqual(exit.exception.code, 0)
-                self.assertEqual([event[0] for event in events.method_calls], expected)
+                self.assertEqual(exit.exception.code, code)
+            migrate.assert_called_once()
+            installer.assert_not_called()

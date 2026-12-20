@@ -5,17 +5,20 @@ from dataclasses import FrozenInstanceError, replace
 from io import StringIO
 import json
 from pathlib import Path
+import runpy
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from tests.library_fixture import create_library
 from tests.test_cookie_files import netscape_cookie
 from tests.test_library_routes import OfflineService
-from yt_library import cli, core, server, workers
+from yt_library import cli, config as settings, core, plugin_installation, server, workers
 from yt_library.application.paths import BOUND_QUEUE_START, QUEUE_ID_HEADER, LibraryPaths
-from yt_library.config import config_path, load_config
+from yt_library.config import config_path, load_config, save_config
 
 
 class ServiceEntryTests(unittest.TestCase):
@@ -28,13 +31,17 @@ class ServiceEntryTests(unittest.TestCase):
         self.http = self.enterContext(patch.object(server.http.server, "ThreadingHTTPServer"))
         self.scheduler = self.enterContext(patch.object(server, "UpdateScheduler")).return_value
         self.plugins = self.enterContext(patch.object(server, "PluginManager"))
-        self.installer = self.enterContext(patch.object(server, "Installer"))
+        self.installer = plugin_installation.Installer(self.config_file.parent)
+        self.enterContext(patch.object(settings, "DEFAULT_CONFIG_PATH", self.config_file))
+        self.enterContext(patch.object(cli, "Installer", return_value=self.installer))
+        self.enterContext(patch.object(
+            self.installer, "supported", side_effect=lambda: self.installer.running_config_matches_controller,
+        ))
         self.replacement = self.enterContext(patch.object(server, "launch_service_replacement"))
 
     def test_implicit_serve_shares_config_relative_paths_and_closes_on_interrupt(self) -> None:
         self.http.return_value.serve_forever.side_effect = KeyboardInterrupt
-        with patch.object(server, "ROOT", self.config_file.parent):
-            self.assertEqual(cli.main(["--config", str(self.config_file)]), 0)
+        self.assertEqual(cli.main(["--config", str(self.config_file)]), 0)
         address, _ = self.http.call_args.args
         self.assertEqual(address, ("127.0.0.1", 18765))
         paths, settings, manager = self.scheduler.start.call_args.args
@@ -45,7 +52,7 @@ class ServiceEntryTests(unittest.TestCase):
         self.assertEqual(self.plugins.call_args.kwargs["my_activity_cookie_file"],
                          self.config_file.parent / "my_activity_cookies.txt")
         self.assertIs(manager, self.plugins.return_value)
-        self.assertTrue(self.installer.return_value.running_config_matches_controller)
+        self.assertTrue(self.installer.running_config_matches_controller)
         self.scheduler.stop.assert_called_once()
         manager.shutdown.assert_called_once()
         self.http.return_value.server_close.assert_called_once()
@@ -79,10 +86,75 @@ class ServiceEntryTests(unittest.TestCase):
                           paths.takeout_dir), (db, cookie, thumbs, takeout))
         self.assertEqual(options["library_id"], paths.queue_identity())
         self.assertIs(runtime.config_store.config, self.scheduler.start.call_args.args[1])
-        self.assertFalse(self.installer.return_value.running_config_matches_controller)
+        self.assertFalse(self.installer.running_config_matches_controller)
         self.assertEqual(load_config(self.config_file)["database"], "yt_library.sqlite3")
         self.http.return_value.shutdown.assert_called_once()
         self.replacement.assert_called_once()
+
+    def test_implicit_and_explicit_standard_launch_apply_before_loading_plugins(self) -> None:
+        base = ["--config", str(self.config_file)]
+        for argv in ([], ["serve"], base, [*base, "serve"],
+                     [f"--config={self.config_file}", "serve", "--port", "18765",
+                      "--db", str(self.config_file.parent / "yt_library.sqlite3")]):
+            with self.subTest(argv=argv):
+                self.installer.transition({
+                    "id": "a" * 32, "plugin_id": "example", "plugin": {"name": "Example"},
+                    "previous_config": {"enabled": True},
+                }, "applying", "interrupted")
+                config = load_config(self.config_file)
+                config["plugins"] = {"example": {"enabled": True}}
+                save_config(config)
+                with patch.object(sys, "argv", ["yt_library_manager.py", *argv]), self.assertRaises(SystemExit) as exit:
+                    runpy.run_module("yt_library_manager", run_name="__main__")
+                self.assertEqual(exit.exception.code, 0)
+                self.assertEqual(self.installer.operation()["state"], "failed")
+                self.assertFalse(self.plugins.call_args.args[0]["plugins"]["example"]["enabled"])
+                self.assertTrue(self.installer.running_config_matches_controller)
+
+    def test_clean_interpreter_reaches_bootstrap_before_server_workers_or_plugins(self) -> None:
+        script = """
+import runpy
+import sys
+from unittest.mock import patch
+from yt_library.plugin_installation import Installer
+
+def check(self):
+    for name in ("yt_library.server", "yt_library.workers", "yt_library.plugins"):
+        if name in sys.modules:
+            raise AssertionError(name)
+    raise SystemExit(42)
+
+with patch.object(Installer, "bootstrap", check):
+    runpy.run_module("yt_library_manager", run_name="__main__")
+"""
+        result = subprocess.run(
+            [sys.executable, "-c", script, "--config", str(self.config_file), "serve"],
+            capture_output=True, text=True, timeout=15,
+        )
+        self.assertEqual(result.returncode, 42, result.stderr)
+
+    def test_alternate_launch_cannot_consume_package_work(self) -> None:
+        other = create_library(self.root / "cobalt", alternate=True)
+        for state in ("armed", "applying"):
+            self.installer.transition({"id": "a" * 32}, state, "untouched")
+            before = [path.read_bytes() for path in (self.installer.operation_path, self.config_file, other)]
+            for argv in (["--config", str(other)], ["--config", str(other), "serve"],
+                         ["serve", "--host", "localhost"], ["serve", "--port", "12345"],
+                         ["serve", "--db", "different.db"], ["serve", "--cookies", "other.txt"],
+                         ["serve", "--video-thumbs", "other"], ["serve", "--takeout", "exports"]):
+                with self.subTest(argv=argv), self.assertRaisesRegex(SystemExit, "maintenance"):
+                    cli.main(argv)
+                self.assertFalse(self.installer.running_config_matches_controller)
+            self.assertEqual([path.read_bytes() for path in (self.installer.operation_path, self.config_file, other)], before)
+        self.http.assert_not_called()
+        self.plugins.assert_not_called()
+
+    def test_unsupported_interpreter_cannot_apply_pending_packages(self) -> None:
+        self.installer.transition({"id": "a" * 32}, "armed", "pending")
+        with patch.object(self.installer, "supported", return_value=False), self.assertRaisesRegex(SystemExit, "maintenance"):
+            cli.main([])
+        self.assertEqual(self.installer.operation()["state"], "armed")
+        self.plugins.assert_not_called()
 
     def test_schema_failure_does_not_start_a_listener_or_workers(self) -> None:
         with (
@@ -103,7 +175,7 @@ class QueueTargetTests(unittest.TestCase):
         self.addCleanup(self.cobalt.plugins.shutdown)
         self.enterContext(patch.object(cli, "configure_request_pacing"))
         self.enterContext(redirect_stdout(StringIO()))
-        self.local = self.enterContext(patch.object(cli, "WorkerQueueDispatcher"))
+        self.local = Mock()
         self.start = self.enterContext(patch.object(self.amber.dispatcher, "start",
                                                    return_value={"started": True}))
         self.http = self.enterContext(patch.object(cli, "HTTPConnection")).return_value
@@ -117,7 +189,8 @@ class QueueTargetTests(unittest.TestCase):
         self.http.getresponse.side_effect = reply
 
     def command(self, *args: str) -> int:
-        return cli.main(["--config", str(self.amber.paths.config_file), *args])
+        with patch.object(workers, "WorkerQueueDispatcher", self.local):
+            return cli.main(["--config", str(self.amber.paths.config_file), *args])
 
     def test_bound_start_requires_expected_library_and_never_resumes_holds(self) -> None:
         paths = self.amber.paths
