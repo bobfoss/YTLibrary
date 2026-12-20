@@ -1,5 +1,6 @@
 """Host transport tests with real session construction and offline response streams."""
 
+from contextlib import closing
 from email.message import Message
 from io import BytesIO
 import json
@@ -9,12 +10,15 @@ import unittest
 from unittest.mock import Mock, patch
 import urllib.request
 
+from tests.library_fixture import VIDEO, create_library
+from tests.offline_service import OfflineService
+from tests.plugin_fixture import StatePlugin, entry
 from tests.test_cookie_files import netscape_cookie
 from tests.test_my_activity import activity_record, bootstrap_page
 from yt_library import core, my_activity, plugin_transport, plugins
+from yt_library.config import load_config, save_config
 
 
-VIDEO = "example0001"
 YT = "https://www.youtube.com"
 MUSIC = "https://music.youtube.com"
 ACTIVITY = "https://myactivity.google.com"
@@ -246,3 +250,94 @@ class TransportTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "repeated"):
             next(pages)
         self.assertEqual(self.opener.open.call_count, 4)
+
+
+class SessionPlugin(StatePlugin):
+    worker_processes = [{"id": "sample", "name": "Sample", "service": "youtube"}]
+
+    def plan_worker(self, process, context, params):
+        yield {"task_id": VIDEO, "video_id": VIDEO}
+
+    def run_worker(self, process, task, runtime):
+        if self.mode == "browse":
+            self.context.youtube_browse_session().browse(browse_id="test")
+        else:
+            self.context.youtube_video_session(task["video_id"]).request_json(self.mode, {"continuation": "test"})
+        return {"processed": 1}
+
+
+class SessionQueueTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.opener = Mock(spec=urllib.request.OpenerDirector)
+        self.enterContext(patch("urllib.request.build_opener", return_value=self.opener))
+        self.enterContext(patch("yt_library.request_pacing.pace_outbound_request"))
+
+    def setup_library(self, name: str, mode: str = "browse") -> OfflineService:
+        path = create_library(self.root / name)
+        cfg = load_config(path)
+        cfg.update(plugins={"example": True})
+        save_config(cfg)
+        provider = SessionPlugin()
+        provider.mode = mode
+        service = OfflineService(path, entry_points=(entry(provider),))
+        self.addCleanup(service.shutdown)
+        service.paths.youtube_cookies.write_bytes(netscape_cookie("youtube.com"))
+        with closing(core.connect(service.database)) as conn, conn:
+            core.record_cookie_auth_status(conn, "youtube", "valid", checked_at="2026-01-02T03:04:05Z")
+            service.plugin_manager.enqueue_process(conn, "example", "sample", {}, manual=True)
+        return service
+
+    def run_task(self, service, conn, mode: str, body: dict | list) -> tuple[str, str]:
+        row = dict(conn.execute("SELECT * FROM worker_queue").fetchone())
+        page = browse_page() if mode == "browse" else watch_page()
+        self.opener.open.side_effect = [Response(page), Response(json.dumps(body))]
+        self.opener.open.reset_mock()
+        worker = plugins.PluginTaskWorker()
+        result = worker.start(service.database, service.plugin_manager, row)
+        worker._thread.join(5)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(self.opener.open.call_count, 2)
+        run = conn.execute("SELECT status, outcome, finished_at FROM plugin_worker_runs WHERE run_id=?",
+                           (result["run_id"],)).fetchone()
+        self.assertTrue(run["finished_at"])
+        return run["status"], run["outcome"]
+
+    def test_session_rejections_keep_the_same_job_and_only_hold_its_library(self) -> None:
+        sibling = self.setup_library("sibling")
+        for mode in ("browse", "next", "get_panel"):
+            for reason, body in (
+                ("cookies_rejected", {"responseContext": {"mainAppWebResponseContext": {"loggedOut": True}}}),
+                ("short", {"responseContext": {"loggedOut": True}}),
+                ("bot_challenge", {"error": {"message": "Sign in to confirm you're not a bot."}}),
+            ):
+                with self.subTest(mode=mode, response=reason):
+                    service = self.setup_library(f"{mode}-{reason}", mode)
+                    with closing(core.connect(service.database)) as conn:
+                        before = dict(conn.execute("SELECT * FROM worker_queue").fetchone())
+                        self.assertEqual(self.run_task(service, conn, mode, body), ("interrupted", "cancelled"))
+                        self.assertEqual(dict(conn.execute("SELECT * FROM worker_queue").fetchone()), before)
+                        block = core.external_service_block(conn, "youtube")
+                        challenge = reason == "bot_challenge"
+                        self.assertEqual(block["reason_code"], "bot_challenge" if challenge else "cookies_rejected")
+                        cookie = core.cookie_auth_statuses(conn)["youtube"]
+                        self.assertEqual(cookie["status"], "valid" if challenge else "rejected")
+                        self.assertEqual(cookie["last_valid_at"], "2026-01-02T03:04:05Z")
+                        with conn:
+                            core.clear_external_service_block(conn, "youtube")
+                        self.assertEqual(self.run_task(service, conn, mode, {"responseContext": {"loggedOut": False}}),
+                                         ("complete", "complete"))
+                        self.assertEqual(core.worker_queue_count(conn), 0)
+        status = core.admin_runtime_status(sibling.database)
+        self.assertFalse(status["youtubeBlock"]["blocked"])
+        self.assertEqual(status["workerQueueCount"], 1)
+
+    def test_non_object_response_is_an_ordinary_worker_failure_not_a_hold(self) -> None:
+        for mode in ("browse", "next", "get_panel"):
+            with self.subTest(mode=mode):
+                service = self.setup_library(mode, mode)
+                with closing(core.connect(service.database)) as conn:
+                    self.assertEqual(self.run_task(service, conn, mode, []), ("error", "worker_error"))
+                    self.assertFalse(core.external_service_block(conn, "youtube")["blocked"])
+                    self.assertEqual(core.cookie_auth_statuses(conn)["youtube"]["status"], "valid")
+                    self.assertEqual(core.worker_queue_count(conn), 0)

@@ -32,6 +32,7 @@ from .broadcasts import effective_broadcast_status_sql
 from .history_projection import provider_history_event_id
 from .network import socks5_proxy_handlers, ytdlp_proxy_options
 from .plugin_storage import hosted_plugin_settings
+from .plugin_transport import require_youtube_session
 from .request_pacing import QueueRateLimitStop, reports_http_429, request_paced_youtube_dl, stop_on_http_429
 from .search_hits import normalize_search_hit
 from .time_utils import utc_now
@@ -201,13 +202,12 @@ class PluginYoutubeSession:
                 self._client_version,
                 api_path=api_path,
             )
+            require_youtube_session(response)
         response_size = len(
             json.dumps(response, ensure_ascii=False).encode("utf-8")
         )
         if response_size > PLUGIN_YOUTUBE_RESPONSE_BYTES:
             raise RuntimeError("Plugin YouTube response exceeds 16 MiB")
-        if response.get("responseContext", {}).get("mainAppWebResponseContext", {}).get("loggedOut") is True:
-            raise RuntimeError("YouTube session is signed out; refresh the cookie export")
         return response
 
 

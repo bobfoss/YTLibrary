@@ -21,6 +21,16 @@ class PluginAuthenticationError(RuntimeError):
     authentication_required = True
 
 
+def require_youtube_session(response: object) -> None:
+    """Only an explicit sign-out is evidence of rejected YouTube credentials."""
+    from .core import YouTubeAuthenticationError, walk
+
+    if not isinstance(response, dict):
+        raise RuntimeError("YouTube request failed; saved data has been retained")
+    if any(node.get("loggedOut") is True for node in walk(response)):
+        raise YouTubeAuthenticationError("YouTube session is signed out; refresh the cookie export")
+
+
 class _SameOriginRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         old = urllib.parse.urlsplit(req.full_url)
@@ -78,7 +88,7 @@ class PluginYoutubeBrowseSession:
         return body
 
     def browse(self, *, browse_id: str = "", continuation: str = "") -> dict:
-        from .core import YouTubeAuthenticationError, check_youtube_challenge_response, sapisid_auth_header, walk
+        from .core import check_youtube_challenge_response, sapisid_auth_header
         from .plugins import _worker_youtube_session
 
         if bool(browse_id) == bool(continuation):
@@ -104,10 +114,9 @@ class PluginYoutubeBrowseSession:
         with _worker_youtube_session():
             if isinstance(response, dict):
                 check_youtube_challenge_response(response)
-            if not isinstance(response, dict) or response.get("error"):
+            require_youtube_session(response)
+            if response.get("error"):
                 raise RuntimeError("YouTube browse request failed; saved data has been retained")
-            if any(node.get("loggedOut") is True for node in walk(response)):
-                raise YouTubeAuthenticationError("YouTube browse session is signed out; refresh the YouTube cookie export")
         return response
 
 

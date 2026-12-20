@@ -1895,7 +1895,11 @@ Additive host features for acquisition plugins:
 - `youtube_next_session_v1` extends the authenticated watch session with the
   read-only `next` endpoint and optional `comment_id` highlight parameter when
   opening the watch session. The host still owns cookies, context, request
-  pacing, proxy and response limits; signed-out responses fail explicitly.
+  pacing, proxy and response limits. An explicit `loggedOut: true` from
+  browse, next or get_panel interrupts the worker, retains the same task
+  and puts its library on the YouTube hold. Challenge evidence takes
+  precedence and is not a cookie verdict. An unexpected response shape
+  alone is not sign-out evidence.
 - `my_activity_session_v1` exposes `context.my_activity_session()` as a context
   manager. `request_text(relative_path, fields=None)` supports bounded product
   pages and the Google batch RPC transport at a fixed origin. The plugin owns
