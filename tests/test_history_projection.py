@@ -5,11 +5,28 @@ import urllib.parse
 from unittest.mock import Mock
 from yt_library import server
 
+from yt_library.history import history_match_type_for_identity, history_source_type_for_identity
 from yt_library.history_projection import exclusive_history_providers, normalize_events
 from yt_library.plugins import PluginManager
 from yt_library.queries import history_activity_data, history_search_data, omni_search_data
 from tests.support import migrated_connection
 from tests.test_plugins import FakeEntryPoint, FakePlugin
+
+
+class HistoryIdentityTests(unittest.TestCase):
+    def test_every_evidence_combination_including_zero_ordinal(self) -> None:
+        for identity, source, match in (
+            (("A", "T", 0), "takeout_my_activity_youtube", "video_id_time_date"),
+            (("A", "T", None), "takeout_my_activity", "video_id_time"),
+            (("A", None, 0), "my_activity_youtube", "video_id_date"),
+            ((None, "T", 0), "takeout_youtube", "video_id_date"),
+            (("A", None, None), "my_activity", "my_activity_only"),
+            ((None, "T", None), "takeout", "takeout_only"),
+            ((None, None, 0), "youtube", "youtube_only"),
+        ):
+            with self.subTest(identity=identity):
+                self.assertEqual(history_source_type_for_identity(*identity), source)
+                self.assertEqual(history_match_type_for_identity(*identity), match)
 
 
 class HistoryProjectionTests(unittest.TestCase):

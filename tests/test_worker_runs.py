@@ -24,14 +24,12 @@ class WorkerRunRecorderTests(unittest.TestCase):
             rf"(?:INSERT\s+INTO|UPDATE)\s+(?:{'|'.join(run_tables)})",
             re.IGNORECASE,
         )
-        for relative_path in (
-            "yt_library/core.py",
-            "yt_library/plugins.py",
-            "yt_library/server.py",
-            "yt_library/workers.py",
-        ):
-            source = (project_root / relative_path).read_text(encoding="utf-8")
-            with self.subTest(relative_path=relative_path):
+        package = project_root / "yt_library"
+        for module in package.rglob("*.py"):
+            if module in {package / "worker_runs.py", package / "database.py"}:
+                continue  # Recorder and schema migrations own these writes.
+            source = module.read_text(encoding="utf-8")
+            with self.subTest(relative_path=module.relative_to(project_root)):
                 self.assertIsNone(direct_write.search(source))
 
     def test_typed_recorders_start_update_and_finish_each_run_family(self) -> None:
@@ -126,6 +124,14 @@ class WorkerRunRecorderTests(unittest.TestCase):
                     metadata.update("missing", status="complete")
                 with self.assertRaisesRegex(ValueError, "Missing plugin"):
                     WorkerRunRecorder(conn, "plugin").start("missing-plugin", message="bad")
+                with self.assertRaisesRegex(ValueError, "cannot be finished"):
+                    metadata.start("bad-end", message="bad", finished_at="2026-07-03T00:00:00Z")
+                with self.assertRaisesRegex(ValueError, "set and incremented"):
+                    metadata.update("missing", processed=1, increments={"processed": 1})
+                with self.assertRaisesRegex(ValueError, "requires at least one"):
+                    metadata.update("missing")
+                with self.assertRaisesRegex(ValueError, "require a transition"):
+                    metadata.finish("missing", status="complete", message="bad", started_at="2026-07-03T00:00:00Z")
             finally:
                 conn.close()
 

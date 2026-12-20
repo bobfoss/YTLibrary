@@ -6,7 +6,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from yt_library.youtube_identity import YoutubeAccountIdentity, account_channel_id
 
@@ -69,6 +69,23 @@ class YoutubeIdentityTests(unittest.TestCase):
                 clock.return_value = 1864
                 request.return_value = page()
                 self.assertEqual(identity()["channel_id"], CHANNEL)
+
+    def test_oversize_response_is_not_decoded_or_cached_as_an_identity(self):
+        content = MagicMock()
+        content.__len__.return_value = 16 * 1024 * 1024 + 1
+        with (
+            tempfile.TemporaryDirectory() as temp,
+            patch("yt_library.youtube_identity.load_cookie_jar", return_value=http.cookiejar.CookieJar()),
+            patch("yt_library.youtube_identity.request_bytes", return_value=(content, "text/html")) as request,
+        ):
+            cookie = Path(temp) / "synthetic.txt"
+            cookie.touch()
+            identity = YoutubeAccountIdentity(cookie)
+            for _ in range(2):
+                with self.assertRaisesRegex(RuntimeError, "identity is unavailable"):
+                    identity()
+            content.decode.assert_not_called()
+            request.assert_called_once()
 
     def test_missing_cookie_does_not_reuse_cached_identity(self):
         identity = YoutubeAccountIdentity(Path("this-cookie-does-not-exist.txt"))

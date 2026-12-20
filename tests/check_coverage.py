@@ -1,0 +1,91 @@
+"""Check a fresh coverage.py JSON report before moving a production boundary."""
+
+import argparse
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+
+# Ratchet independently as characterization grows. These are floors, not targets.
+STATEMENT_FLOOR = 77.8
+BRANCH_FLOOR = 69.4
+PROTECTED = {
+    "yt_library/annotations.py", "yt_library/config.py", "yt_library/history.py",
+    "yt_library/request_pacing.py", "yt_library/worker_runs.py", "yt_library/youtube_identity.py",
+    "yt_library_manager.py", "yt_library/core.py::enqueue_library_queue_plan",
+    "yt_library/server.py::UpdateScheduler", "yt_library/server.py::enqueue_library_update",
+    "yt_library/server.py::retry_archivarix_queue", "yt_library/server.py::LibraryHandler._handle_annotation_put",
+    "yt_library/core.py::save_video_recovery", "yt_library/core.py::upsert_video",
+}
+
+
+def source_files(root: Path) -> set[str]:
+    files = set(root.glob("*.py"))
+    for folder in ("yt_library", "scripts"):
+        files.update((root / folder).rglob("*.py"))
+    return {path.relative_to(root).as_posix() for path in files}
+
+
+def check(report: dict, expected: set[str], focus: list[str]) -> list[str]:
+    if not report["meta"]["branch_coverage"]:
+        return ["Statement-only coverage is not sufficient; enable branch measurement."]
+    issues = []
+    measured = {Path(path).as_posix(): data for path, data in report["files"].items()}
+    for path in sorted(measured.keys() - expected):
+        issues.append(f"Unexpected source in denominator: {path}")
+    for path in sorted(expected - measured.keys()):
+        issues.append(f"Missing production source: {path}")
+
+    def enforce(name: str, summary: dict, statements: float, branches: float) -> None:
+        scores = []
+        for label, count, total, minimum in (
+            ("statements", "covered_lines", "num_statements", statements),
+            ("branches", "covered_branches", "num_branches", branches),
+        ):
+            covered, possible = summary[count], summary[total]
+            percent = 100 * covered / possible if possible else 100
+            scores.append(f"{label} {covered}/{possible} ({percent:.2f}%)")
+            if percent < minimum:
+                issues.append(f"{name}: {label} {percent:.2f}% below {minimum:g}%")
+        print(f"{name}: " + ", ".join(scores))
+
+    enforce("Repository", report["totals"], STATEMENT_FLOOR, BRANCH_FLOOR)
+    for key in sorted(PROTECTED.union(focus)):
+        path, _, symbol = key.partition("::")
+        data = measured.get(path)
+        if data and symbol:
+            data = data["functions"].get(symbol) or data["classes"].get(symbol)
+        if not data or not data["summary"]["num_statements"]:
+            issues.append(f"Missing or empty scope: {key}")
+            continue
+        target = 100 if key in PROTECTED else 95
+        enforce(key, data["summary"], target, target)
+    return issues
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("focus", nargs="*", help="Additional file.py or file.py::qualified_name to gate at 95%%")
+    args = parser.parse_args()
+    root = Path(__file__).resolve().parents[1]
+    coverage = [sys.executable, "-m", "coverage"]
+    with tempfile.TemporaryDirectory() as temp:
+        # A unique data file avoids combining results from different checkouts or earlier runs.
+        data = f"--data-file={Path(temp) / 'measurement'}"
+        run = subprocess.run(
+            [*coverage, "run", data, "-m", "unittest", "discover", "-s", "tests", "-v"], cwd=root,
+        )
+        if run.returncode:
+            return run.returncode
+        subprocess.run([*coverage, "json", data, "-o", "coverage.json"], cwd=root, check=True)
+    report = json.loads((root / "coverage.json").read_text(encoding="utf-8"))
+    issues = check(report, source_files(root), args.focus)
+    for message in issues:
+        print(message, file=sys.stderr)
+    return int(bool(issues))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

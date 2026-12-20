@@ -671,6 +671,27 @@ class CoreHelperTests(unittest.TestCase):
                 ydl.urlopen("https://www.youtube.com/api/timedtext")
         response.close.assert_called_once_with()
 
+    def test_ytdlp_exceptions_stop_only_queued_429_and_restore_context(self) -> None:
+        class YoutubeDL:
+            def __init__(self, options):
+                pass
+
+            def urlopen(self, error):
+                raise error
+
+        client = request_pacing.request_paced_youtube_dl(Mock(YoutubeDL=YoutubeDL), {})
+        limited = urllib.error.HTTPError("https://example.invalid", 429, "limited", {}, None)
+        with patch.object(request_pacing, "pace_outbound_request") as pace, patch.object(limited, "close") as close:
+            with request_pacing.stop_on_http_429():
+                with self.assertRaisesRegex(request_pacing.QueueRateLimitStop, "yt-dlp"):
+                    client.urlopen(limited)
+                with self.assertRaisesRegex(OSError, "offline"):
+                    client.urlopen(OSError("offline"))
+            with self.assertRaises(urllib.error.HTTPError):
+                client.urlopen(limited)
+            close.assert_called_once_with()
+            self.assertEqual(pace.call_count, 3)
+
     def test_placeholder_recovery_exposes_its_persisted_run_id(self) -> None:
         entered = threading.Event()
         release = threading.Event()
