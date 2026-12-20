@@ -100,6 +100,12 @@ use a separate loopback listener and synthetic databases with a persistent
 YouTube hold in each before queueing work. Verify both libraries, including
 the one that must not be started.
 
+[Plugin transport](test_plugin_transport.py) opens real host sessions with
+temporary synthetic cookies and offline response streams. Check request
+origins, host context, pagination, input and response limits, failure and
+stream cleanup for video, browse and My Activity separately. Pair with
+[provider entry points](test_plugin_services.py) and the queue lifecycle tests.
+
 [Batch checks](test_batch_jobs.py) exercise History stop and completion
 boundaries, overlap, progress guards and account-source failures. Test cookie
 rotation even at unchanged file size and timestamp. A slow diagnostic must
@@ -243,7 +249,7 @@ move. Paths are repository-relative with forward slashes.
 - **Goal:** at least 95% of executable statements **and** branches across
   production Python, aiming for 100% of reachable behavior. No broad
   architectural rewrite before the safety net is ready.
-- **Current floor:** 87.7% statements and 80.4% branches independently.
+- **Current floor:** 88.3% statements and 81.4% branches independently.
   Raise these as durable gains land. Do not lower them or drop untested files
   for a green result. [The checker](check_coverage.py) inventories root Python,
   the application and Python scripts recursively, including unimported files.
