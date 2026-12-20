@@ -19,7 +19,9 @@ layout is not the current implementation map.
   40 adds outcome scope to queued work and plugin runs. Preserve both fresh
   bootstrap and in-place upgrades. See [release history](CHANGELOG.md).
 - [Field ownership](design.md#source-authority-and-derived-state) matters more
-  than write order. YouTube owns current video availability. Playlist retention
+  than write order. Look in `yt_library/library/` for observation and merge
+  rules, `core.py` for the SQLite writers and the calling workflow for commit
+  or rollback. YouTube owns current video availability. Playlist retention
   and Archivarix recovery are independent evidence. A missing reaction or
   inconclusive channel page preserves the prior observation; an explicit
   `INDIFFERENT` or confirmed active channel can clear obsolete state.

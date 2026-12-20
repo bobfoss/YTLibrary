@@ -9,8 +9,8 @@ import tempfile
 
 
 # Ratchet independently as characterization grows. These are floors, not targets.
-STATEMENT_FLOOR = 79.1
-BRANCH_FLOOR = 71.0
+STATEMENT_FLOOR = 79.6
+BRANCH_FLOOR = 71.4
 PROTECTED = {
     "yt_library/annotations.py", "yt_library/config.py", "yt_library/history.py",
     "yt_library/request_pacing.py", "yt_library/worker_runs.py", "yt_library/youtube_identity.py",
@@ -33,6 +33,13 @@ PROTECTED = {
     "yt_library/plugin_installation.py::Installer.view", "yt_library/plugins.py::PluginContext.resolve_path",
     "yt_library/plugins.py::PluginManager.__init__", "yt_library/plugins.py::PluginManager._load_plugin",
     "yt_library/plugins.py::PluginManager.shutdown",
+    "yt_library/library/videos.py", "yt_library/library/channels.py",
+    "yt_library/library/playlists.py", "yt_library/library/recovery.py",
+    "yt_library/core.py::_channel_id_for_write", "yt_library/core.py::upsert_channel",
+    "yt_library/core.py::store_video_metadata", "yt_library/core.py::store_channel_metadata",
+    "yt_library/core.py::playlist_ownership_for_owner", "yt_library/core.py::_save_playlist_header",
+    "yt_library/core.py::_save_playlist_video", "yt_library/core.py::save_playlist_scan",
+    "yt_library/core.py::save_playlist_metadata_observation", "yt_library/core.py::save_liked_video_reactions",
 }
 
 

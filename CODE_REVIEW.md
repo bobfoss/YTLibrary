@@ -15,7 +15,7 @@ natural extension, not a fundamental rewrite.
 This is a risk-based review, not a claim that every line, OS path or plugin
 was exercised. References use the snapshot's file and line numbers, relative
 to `yt_library/` unless qualified. Run [the offline checks](tests/README.md)
-before acting on a finding. R1–R7 now run as regression
+before acting on a finding. R1–R8 now run as regression
 tests against temporary databases.
 
 ## Decisions in priority order
@@ -29,7 +29,7 @@ tests against temporary databases.
 | R5 | **Resolved:** scope scheduling, dispatch, status and cancellation to one library | Regression tested | L / high | R6 |
 | R6 | **Resolved:** bind paths and verify the CLI queue target | Regression tested | M / high | None |
 | R7 | **Resolved:** bind hosted plugin configuration to the library | Regression and compatibility tested | M / high | R6 |
-| R8 | Architecture: acquisition and persistence boundaries, medium | Confirmed | L / high | Characterize source transitions |
+| R8 | **Resolved:** separate source observations from acquisition and persistence | Regression and differential tested | L / high | Characterize source transitions |
 | R9 | Architecture: query contracts and paging, medium | Confirmed complexity, no new count bug established | M / high | Differential fixtures |
 | R10 | Browser isolation and testability, medium | Confirmed | M / high | Full-asset tests before extraction |
 | R11 | Operational reliability: maintenance and startup ownership, medium | Confirmed asymmetry, policy pending | M / medium | Explicit maintenance scope |
@@ -166,14 +166,24 @@ is a collection overlay (`queries.py:97,686`), not another YouTube status.
 Retain the independent recovery record. This is exposure to future drift,
 not a proposal to redo the prior availability fixes.
 
-Extract one decision at a time, with a small typed observation where a real
-ambiguity exists. Keep policy independent of downloading and SQLite; apply
-the resulting changes inside an owned transaction. Avoid a universal entity
-framework. Compare permutations of old/new, missing/explicit,
-authenticated/inconclusive, reaction removal, termination reversal, media
-absence, partial playlist visibility, retained slots and note preservation
-across worker, API, list, facet and detail. Treat every authenticated
-observation as library-local even for the same public identifier.
+**Resolved.** [Source policy](yt_library/library/) handles video priority
+and availability, channel-page authority, playlist evidence and archive
+media independently of I/O. The SQLite adapters retain caller ownership of
+transactions. Header checks and enumeration share one header writer;
+ordinary and Liked videos share ingestion but preserve their distinct
+membership and reaction rules. No schema or API change.
+
+[Source regressions](tests/test_source_observations.py) cover the priority
+matrix, classification parity, explicit clears, partial visibility,
+rollback and account-local state through worker and read paths. A separate
+comparison with the pre-extraction writers matched 1,720 deterministic
+transitions and the video, playlist, channel and search read models.
+[Recovery failure tests](tests/test_recovery_transaction.py) exposed a
+separate transaction bug: commit `618b6d5` rolls back partial identity
+writes before recording an error. The recovery worker covers all statements
+and 39/40 branches. The remaining implicit loop exhaustion is unreachable:
+at least one attempt runs and the final attempt cannot continue. No coverage
+exclusion was added.
 
 ### R9. Give search one typed request and an explicit result pipeline
 
@@ -327,38 +337,39 @@ cross-library search, UI and any access control model.
 
 ## Coverage and readiness
 
-Python 3.12, coverage.py 7.18, 38 production Python files initially and 41
-after R7. Test discovery includes a Node wrapper, not 184 more Python
+Python 3.12, coverage.py 7.18, 38 production Python files initially and 46
+after R8. Test discovery includes a Node wrapper, not 184 more Python
 tests. No new coverage exclusions.
 
-| Measure | Starting point | Initial review | After R7 | Next gate |
+| Measure | Starting point | Initial review | After R8 | Next gate |
 |---|---:|---:|---:|---|
-| Unittest cases | 733 | 780 | 847 | Full suite; no new skips |
-| Statements | 12,169/16,077 (75.69%) | 12,518/16,077 (77.86%) | 12,853/16,235 (79.17%) | ≥95% on each affected unit and ultimately overall |
-| Branches | 4,234/6,290 (67.31%) | 4,374/6,290 (69.54%) | 4,489/6,320 (71.03%) | ≥95% separately; critical transitions exercised |
+| Unittest cases | 733 | 780 | 863 | Full suite; no new skips |
+| Statements | 12,169/16,077 (75.69%) | 12,518/16,077 (77.86%) | 13,024/16,335 (79.73%) | ≥95% on each affected unit and ultimately overall |
+| Branches | 4,234/6,290 (67.31%) | 4,374/6,290 (69.54%) | 4,503/6,300 (71.48%) | ≥95% separately; critical transitions exercised |
 | Browser behavior | Node wrapper | 184/184 Node tests | 184/184 | Full-assets and browser QA before UI moves |
 
 The aggregate goal is **not** achieved. With a fixed denominator, another
-2,571 statements and 1,515 branches would be needed for 95%. No single
+2,495 statements and 1,482 branches would be needed for 95%. No single
 percentage authorizes a move. SQL executed inside a covered line still needs
 a semantic matrix: R1 was reproducible even with full line and branch coverage
 of `reconcile_missing_library_playlists`.
 
 [Run the gate](tests/README.md#coverage-contract) on both sides of a move.
-It protects 39 fully covered files or symbols and rejects missing modules.
+It protects 53 fully covered files or symbols and rejects missing modules.
 The CLI and shim, config, paths, history identity, annotations, request pacing, account
 identity, worker-run recorder, queue planning, scheduler and selected server
 and canonical write paths are protected. This includes playlist pruning,
 service entry, CLI target checks, annotation writes, the annotation PUT handler,
-queue starts, hosted storage, plugin activation and package preview/configuration.
+queue starts, hosted storage, plugin activation, package preview/configuration,
+the four observation modules and their main write adapters.
 
 | Current area | Statement / branch | Add before moving |
 |---|---:|---|
 | `WorkerQueueDispatcher` | 100.00 / 100.00 | Keep R5 interleaving, cancellation and shutdown tests with the owner |
 | `cli.py` | 100.00 / 100.00 | Verify maintenance boundaries (R11) before moving |
-| `core.py` | 74.00 / 63.96 | 780 missed branches; prioritize retention, sources, import failure, precedence and queue transitions |
+| `core.py` | 73.38 / 62.83 | 756 missed branches after extracting fully covered source policy; prioritize import failure and queue transitions |
 | `server.py` | 76.97 / 74.31 | Controller binding, rejected actions, body validation, status/event reconnect and shutdown |
-| `queries.py` | 92.64 / 85.22 | Cross-provider differential matrix (R9); omni alone is 98.58 / 95.45 |
+| `queries.py` | 92.78 / 85.57 | Cross-provider differential matrix (R9); omni alone is 98.58 / 95.45 |
 | `plugins.py` | 83.20 / 68.85 | Lifecycle, version negotiation, bounded calls, invalid contributions, teardown |
 | `plugin_transport.py` / `plugin_installation.py` | 63.04 / 43.48 and 65.24 / 48.41 | Fake HTTP/session expiry, staged install failure and rollback |
 | `scripts/service_runtime.py` | 65.56 / 47.83 | Simulate restarts, hold preservation and interrupted run state; controller QA separately |
@@ -371,7 +382,7 @@ create empty packages or rename everything now.
 ```text
 yt_library/
     application/  runtime.py  configuration.py  paths.py
-    library/      videos.py  channels.py  playlists.py  clips.py  history.py  annotations.py
+    library/      videos.py  channels.py  playlists.py  recovery.py  clips.py  history.py  annotations.py
     sources/      youtube.py  my_activity.py  takeout.py  archivarix.py  youtube_data_api.py
     queries/      search.py  filters.py  collections.py  history.py  details.py
     workers/      dispatcher.py  planning.py  metadata.py  playlists.py  history.py  recovery.py
@@ -414,9 +425,9 @@ Move code and change behavior in separate commits.
 3. **First architectural slice.** R6 path and target verification, R5
    runtime ownership and R7 hosted plugin storage are complete. Preserve
    the single-library defaults and existing browser contract.
-4. **Dispatch and source ownership.** Keep the dispatcher and runtime
-   coverage gates in place. Extract one domain decision at a time under R8. Measure and separately consider
-   R12. Compare before/after database effects, API payloads and queue events.
+4. **Dispatch and source ownership.** R8 source boundaries are complete.
+   Keep the dispatcher, runtime and source coverage gates in place. Measure
+   R12 separately. Compare database effects, API payloads and queue events.
 5. **Queries, browser, plugins.** Use R9/R10 invariants to separate request
    preparation, search, caches and rendering. Retain R7 isolation checks.
    Finish with two independent end-to-end library environments; only then

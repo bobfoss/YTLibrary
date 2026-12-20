@@ -61,7 +61,8 @@ The compatibility CLI shim is `yt_library_manager.py`. Use these owners in
 | --- | --- |
 | Commands, library paths, settings and shared preference writes | `cli.py`, `application/paths.py`, `config.py` |
 | Fresh SQLite schema and in-place upgrades | `schema.sql`, `schema.py`, `database.py` |
-| Acquisition, source merges, canonical classification and queue planning | `core.py`, `broadcasts.py`, `my_activity.py`, `youtube_data_api.py` |
+| Acquisition, SQLite write adapters and queue planning | `core.py`, `my_activity.py`, `youtube_data_api.py` |
+| Source priority, observation authority and canonical classification | `library/videos.py`, `library/channels.py`, `library/playlists.py`, `library/recovery.py`, `broadcasts.py` |
 | Membership identity and date enrichment | `playlist_membership.py`, `playlist_dates.py` |
 | History identities, merged occurrences and playback summaries | `history.py`, `history_projection.py` |
 | HTTP routing, read models, annotations and match evidence | `server.py`, `queries.py`, `annotations.py`, `search_hits.py` |
@@ -1974,9 +1975,23 @@ An atomic write prevents a partial update; it cannot make an unrelated or
 inconclusive source authoritative. Test both arrival orders and changes in
 both directions.
 
+Keep source decisions in `yt_library/library/`. Pass observations, current
+values and any required timestamp in; do not open a database, fetch data or
+choose a library there. For example, `merge_video` returns only the columns
+owned by the source merge. The writer in `core.py` resolves references and
+applies those values on the caller's connection without committing. The
+caller owns the transaction, including related rows and any queue outcome.
+
+Both playlist writers share header normalization and persistence. A header
+check can confirm a zero count, but cannot clear a missing-library marker
+or replace memberships. Enumeration only replaces the stored count with a
+positive count. Liked videos and ordinary scans share video ingestion, not
+membership semantics: Liked videos deduplicate IDs for reactions, while
+ordinary playlists retain occurrences and explicit hidden slots.
+
 | Observation | Write and read rule |
 | --- | --- |
-| YouTube availability | Use `video_availability_category()` and `video_availability_category_sql()` in `core.py`. Keep them equivalent. Return `availability_category` to consumers. Non-playable does not necessarily mean unavailable: members-only is distinct, as is accessible private content. |
+| YouTube availability | Use `video_availability_category()` and `video_availability_category_sql()` in `library/videos.py` (also available through `core.py`). Keep them equivalent. Return `availability_category` to consumers. Non-playable does not necessarily mean unavailable: members-only is distinct, as is accessible private content. |
 | Playlist state | Membership removal is not video unavailability. Count distinct unavailable video IDs and explicit unresolved slots using current collection classifications. Retained membership and `playlist_scans.unavailable_count` cannot decide current availability or automatic playlist recovery eligibility. |
 | Recovery | A playlist recovery candidate needs an ID and canonical `unavailable` state. Apply terminal-result suppression separately. Preserve explicit manual, thumbnail and metadata-worker policies. `DELETED_*` and `NOT_FOUND` are Archivarix evidence, not YouTube verdicts. Recovery may fill missing identity under source-priority rules. |
 | Archive media | A full `found` result sets `media_available` to 1 or 0 based on a nonblank URL. No authoritative check means preserve prior evidence or leave it null, including on errors, thumbnail-only work and `not_found`. |
