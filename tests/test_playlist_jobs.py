@@ -2,6 +2,7 @@
 
 from contextlib import closing
 from pathlib import Path
+import sqlite3
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -226,6 +227,87 @@ class PlaylistJobTests(unittest.TestCase):
         self.assertIn("marked unavailable", self.messages())
         self.dates.assert_not_called()
 
+    def test_tombstone_resists_late_failures_and_can_be_restored_only_by_a_scan(self) -> None:
+        self.assertEqual(core.playlist_missing_status(self.db, "new"), "unavailable")
+        with self.assertRaisesRegex(ValueError, "Unsupported playlist missing"):
+            core.save_playlist_missing_status(self.db, PLAYLIST, "other", "bad")
+        with self.assertRaisesRegex(ValueError, "Playlist ID"):
+            with self.db:
+                core.save_playlist_scan_error(self.db, "  ", "invalid")
+        with self.db:
+            core.tombstone_playlist(self.db, PLAYLIST, reason="explicit_user", observed_at="2026-01-01T00:00:00Z")
+            self.assertEqual(core.playlist_missing_status(self.db, PLAYLIST), "removed")
+            self.assertEqual(core.save_playlist_scan_error(self.db, PLAYLIST, "late error"), (0, 0))
+            self.assertEqual(core.save_playlist_missing_status(self.db, PLAYLIST, "unavailable", "404"), (0, 0))
+            self.assertFalse(self.db.execute("SELECT 1 FROM playlists WHERE playlist_id=?", (PLAYLIST,)).fetchone())
+            self.assertFalse(self.db.execute("SELECT 1 FROM playlist_scans WHERE playlist_id=?", (PLAYLIST,)).fetchone())
+            row = self.db.execute("SELECT reason, last_confirmed_at FROM playlist_tombstones").fetchone()
+            self.assertEqual(row["reason"], "explicit_user")
+            self.assertNotEqual(row["last_confirmed_at"], "2026-01-01T00:00:00Z")
+            core.save_playlist_scan(self.db, PLAYLIST, videos(VIDEO), "ok", "")
+        self.assertFalse(core.playlist_is_tombstoned(self.db, PLAYLIST))
+        self.assertEqual(len(self.members()), 1)
+
+    def test_404_uses_ownership_at_commit_after_network_work(self) -> None:
+        self.header.return_value = {}
+        self.extract.side_effect = RuntimeError("HTTP Error 404: Requested entity was not found")
+        before = self.members()
+
+        def change_owner(*args) -> None:
+            # A separate connection can still commit while artwork is being collected.
+            with self.db:
+                self.db.execute("UPDATE playlists SET ownership='others' WHERE playlist_id=?", (PLAYLIST,))
+
+        self.db.execute("PRAGMA busy_timeout=0")
+        self.enqueue()
+        with patch.object(workers.playlists, "_apply_header", side_effect=change_owner):
+            self.assertEqual(self.run_job(), ("complete", 1, 1, 0))
+        self.assertEqual(self.members(), before)
+        self.assertEqual(self.db.execute("SELECT fetch_status FROM playlists").fetchone()[0], "unavailable")
+        self.assertFalse(core.playlist_is_tombstoned(self.db, PLAYLIST))
+        self.assertIn("marked unavailable", self.messages())
+        self.dates.assert_not_called()
+
+    def test_playlist_writes_read_mutable_evidence_only_under_the_writer_reservation(self) -> None:
+        rival = self.enterContext(closing(core.connect(self.paths.database)))
+        rival.execute("PRAGMA busy_timeout=0")
+        record = {"playlist_id": PLAYLIST, "title": "Refreshed"}
+        for path, write in (
+            ("plan", lambda: workers.playlists._queue_discovery_scans(
+                self.db, [record], new_only=True, manual_dates=False,
+            )),
+            ("discover", lambda: core.save_discovered_playlists(self.db, [record])),
+            ("reconcile", lambda: core.reconcile_missing_library_playlists(self.db, set())),
+            ("header", lambda: core.save_playlist_metadata_observation(self.db, PLAYLIST, record)),
+            ("members", lambda: core.save_playlist_scan(self.db, PLAYLIST, videos(VIDEO), "ok", "", record)),
+            ("failure", lambda: core.save_playlist_scan_error(self.db, PLAYLIST, "partial")),
+            ("missing", lambda: core.save_playlist_missing_status(self.db, PLAYLIST, "unavailable", "gone")),
+        ):
+            with self.subTest(path=path):
+                attempts = []
+
+                def trace(statement: str) -> None:
+                    if not attempts and statement.lstrip().startswith("SELECT"):
+                        try:
+                            with rival:
+                                rival.execute("UPDATE playlists SET title='Competing' WHERE playlist_id=?", (PLAYLIST,))
+                        except sqlite3.OperationalError as exc:
+                            attempts.append(exc.sqlite_errorcode)
+                        else:
+                            attempts.append("committed")
+
+                self.db.set_trace_callback(trace)
+                try:
+                    write()
+                finally:
+                    self.db.set_trace_callback(None)
+                    self.db.rollback()
+                self.assertEqual(attempts, [sqlite3.SQLITE_BUSY])
+                self.assertEqual(self.db.execute("SELECT title FROM playlists").fetchone()[0], "Amber collection")
+        with rival:
+            rival.execute("UPDATE playlists SET title='After release' WHERE playlist_id=?", (PLAYLIST,))
+        self.assertEqual(self.db.execute("SELECT title FROM playlists").fetchone()[0], "After release")
+
     def test_playlist_artwork_and_duplicate_diagnostics(self) -> None:
         self.header.return_value.update(owner_channel_id=CHANNEL, owner_thumbnail_url="owner", thumbnail_url="cover")
         self.collaboration.return_value = {"collaborators": [
@@ -248,6 +330,42 @@ class PlaylistJobTests(unittest.TestCase):
         self.assertIn("1 duplicate occurrence", self.messages())
         self.assertEqual(self.db.execute("SELECT thumbnail_path FROM playlists WHERE playlist_id='PLnew'").fetchone()[0],
                          "thumbs/playlist.png")
+
+    def test_discovery_plans_from_the_same_insertions_that_were_saved(self) -> None:
+        feed = [dict(playlist_id=PLAYLIST, title="Known", video_count=5), dict(playlist_id="PLnew", title="New")]
+        with self.db:
+            stats, planned = workers.playlists._queue_discovery_scans(self.db, feed, new_only=True, manual_dates=False)
+        self.assertEqual((stats["new_ids"], stats["inserted"], planned), (["PLnew"], 1, 1))
+        self.assertEqual([(row["playlist_id"], row["manual"]) for row in core.playlist_scan_queue_rows(self.db)],
+                         [("PLnew", 1)])
+        with self.db:
+            self.db.execute("DELETE FROM worker_queue WHERE worker_type='playlist'")
+            stats, planned = workers.playlists._queue_discovery_scans(self.db, feed, new_only=False, manual_dates=True)
+        self.assertEqual((stats["new_ids"], stats["inserted"], planned), ([], 0, 2))
+        rows = core.playlist_scan_queue_rows(self.db)
+        self.assertEqual([(row["playlist_id"], row["manual"]) for row in rows], [(PLAYLIST, 0), ("PLnew", 0)])
+        self.assertTrue(all(core.worker_queue_payload(row)["date_collection_manual"] for row in rows))
+
+    def test_nonmembership_results_keep_counts_completion_and_date_checks(self) -> None:
+        with self.db:
+            self.db.execute(
+                """INSERT INTO playlist_scans(
+                       playlist_id, scanned_at, video_count, unavailable_count, membership_complete,
+                       date_checked_at, api_date_checked_at, music_date_checked_at
+                   ) VALUES (?, 'then', 5, 2, 1, 'a', 'b', 'c')""", (PLAYLIST,),
+            )
+        for status in ("error", "unavailable"):
+            with self.subTest(status=status), self.db:
+                if status == "error":
+                    counts = core.save_playlist_scan_error(self.db, PLAYLIST, "failed")
+                else:
+                    counts = core.save_playlist_missing_status(self.db, PLAYLIST, status, "failed")
+                self.assertEqual(counts, (5, 2))
+                row = self.db.execute(
+                    """SELECT scan_status, scan_error, video_count, unavailable_count, membership_complete,
+                              date_checked_at, api_date_checked_at, music_date_checked_at FROM playlist_scans"""
+                ).fetchone()
+                self.assertEqual(tuple(row), (status, "failed", 5, 2, 1, "a", "b", "c"))
 
     def test_discovery_normalizes_legacy_mode_and_leaves_work_for_next_dispatch(self) -> None:
         with self.db:

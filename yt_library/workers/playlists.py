@@ -59,6 +59,7 @@ from ..core import (
 from ..network import ProxyUnavailableError
 from ..playlist_dates import collect_playlist_dates
 from ..request_pacing import QueueRateLimitStop, stop_on_http_429
+from ..storage import begin_write
 from ..thumbnails import ThumbnailKind
 from ..time_utils import DEFAULT_DISPLAY_TIMEZONE
 from ..worker_runs import WorkerRunRecorder
@@ -140,12 +141,13 @@ class _PlaylistRun:
 def _queue_discovery_scans(
     conn: sqlite3.Connection, records: list[dict[str, Any]], *, new_only: bool, manual_dates: bool,
 ) -> tuple[dict[str, Any], int]:
-    known = {row[0] for row in conn.execute("SELECT playlist_id FROM playlists WHERE playlist_id <> ''")}
+    begin_write(conn)
     if not records and conn.execute("SELECT 1 FROM playlists WHERE in_library = 1 LIMIT 1").fetchone():
         raise RuntimeError(
             "Authenticated playlist feed returned no playlists; existing library membership was left unchanged"
         )
     stats = save_discovered_playlists(conn, records, reconcile_missing=True)
+    inserted = set(stats["new_ids"])
     changes = set(stats["change_candidate_ids"])
     verify = stats["verify_ids"]
     scans = []
@@ -162,7 +164,7 @@ def _queue_discovery_scans(
         playlist_id = record.get("playlist_id", "")
         if playlist_id in changes:
             source = "discovery_change_candidate"
-        elif new_only and playlist_id in known:
+        elif new_only and playlist_id not in inserted:
             continue
         else:
             source = "update" if new_only else ""
@@ -170,7 +172,7 @@ def _queue_discovery_scans(
     for priority, (playlist_id, title, source) in enumerate(scans, start=1):
         enqueue_playlist_scan_item(
             conn, playlist_id, title=title, source_key=source, priority=priority,
-            manual=playlist_id not in known, payload={"date_collection_manual": True} if manual_dates else None,
+            manual=playlist_id in inserted, payload={"date_collection_manual": True} if manual_dates else None,
         )
     return stats, len(scans)
 
@@ -438,7 +440,7 @@ def _enumerate_members(
         ordinary and playlist_scan_requires_exact_count(header.metadata), header.diagnostics,
     )
     if ordinary and youtube_playlist_is_missing(header.page, header.metadata, ytdlp_error):
-        scan.status = playlist_missing_status(conn, job.playlist_id)
+        scan.status = "missing"
         scan.error = "authenticated YouTube playlist request returned 404 (Requested entity was not found)"
     _apply_header(job.playlist_id, opener, header, metadata, video_thumb_dir, playlist_thumb_dir)
     if scan.status != "ok":
@@ -506,9 +508,11 @@ def _queue_followups(conn: sqlite3.Connection, job: _PlaylistJob, count: int) ->
 def _save_members(run: _PlaylistRun, job: _PlaylistJob, scan: _Enumeration) -> bool:
     """Persist membership and related jobs together. Return whether dates can be collected."""
     conn = run.conn
-    if scan.status in {"removed", "unavailable"}:
-        count, _ = save_playlist_missing_status(conn, job.playlist_id, scan.status, scan.error)
-        if scan.status == "removed":
+    if scan.status == "missing":
+        begin_write(conn)
+        status = playlist_missing_status(conn, job.playlist_id)
+        count, _ = save_playlist_missing_status(conn, job.playlist_id, status, scan.error)
+        if status == "removed":
             run.log(job, "info", "confirmed removed after authenticated YouTube 404; "
                     "tombstone recorded and canonical playlist deleted")
         else:

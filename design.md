@@ -2321,6 +2321,12 @@ Never break a tie by position when adding dates.
 
 In [playlist jobs](yt_library/workers/playlists.py), discovery reconciles
 membership and schedules verification and follow-up scans atomically.
+Derive new-versus-existing work from the IDs inserted in that transaction.
+Reserve the writer before reading mutable membership, owner or scan evidence.
+An authenticated missing result is an observation, not a deletion decision:
+choose retention from ownership after acquisition, in the save transaction.
+Failed or unavailable scans retain the prior counts, membership completeness
+and date checks unless the playlist is actually deleted.
 Metadata-only refreshes acknowledge the job with the header observation.
 Full scans commit membership, related jobs and diagnostics together. Enrich
 missing dates after that commit, then acknowledge the queue row and advance

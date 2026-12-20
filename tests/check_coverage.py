@@ -10,7 +10,7 @@ import tempfile
 
 # Ratchet independently as characterization grows. These are floors, not targets.
 STATEMENT_FLOOR = 93.1
-BRANCH_FLOOR = 87.8
+BRANCH_FLOOR = 88
 PROTECTED = {
     "yt_library/playlist_dates.py",
     "yt_library/links.py",
@@ -120,6 +120,10 @@ PROTECTED = {
     "yt_library/server.py::LibraryHandler.do_PUT", "yt_library/server.py::LibraryHandler.do_DELETE",
     "yt_library/server.py::LibraryHandler._handle_package_post", "yt_library/server.py::LibraryHandler.translate_path",
     "yt_library/server.py::LibraryHandler._handle_admin_get",
+    "yt_library/core.py::_ensure_playlist_parent", "yt_library/core.py::_record_playlist_scan_failure",
+    "yt_library/core.py::_playlist_scan_counts", "yt_library/core.py::playlist_missing_status",
+    "yt_library/core.py::save_playlist_missing_status", "yt_library/core.py::save_playlist_scan_error",
+    "yt_library/core.py::reconcile_missing_library_playlists",
     "yt_library/queries.py::_video_collection_category_sql", "yt_library/queries.py::_empty_meta_counts",
     "yt_library/queries.py::_empty_facet", "yt_library/queries.py::_video_reaction_category",
     "yt_library/queries.py::_video_playlist_membership_category", "yt_library/queries.py::_video_uploader_category",

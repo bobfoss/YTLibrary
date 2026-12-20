@@ -4514,6 +4514,7 @@ def reconcile_missing_library_playlists(
     conn: sqlite3.Connection,
     current_playlist_ids: set[str],
 ) -> dict[str, Any]:
+    begin_write(conn)
     missing_rows = conn.execute(
         """
         SELECT playlist_id, ownership
@@ -4585,11 +4586,8 @@ def save_discovered_playlists(
     *,
     reconcile_missing: bool = False,
 ) -> dict[str, Any]:
-    existing_ids = {
-        row["playlist_id"]
-        for row in conn.execute("SELECT playlist_id FROM playlists")
-    }
-    inserted = 0
+    begin_write(conn)
+    new_ids: list[str] = []
     library_owner_identity = library_playlist_owner_identity(conn)
     if not any(library_owner_identity):
         library_owner_identity = dominant_playlist_owner_identity(records)
@@ -4602,9 +4600,6 @@ def save_discovered_playlists(
         now = utc_now()
         current_playlist_ids.add(playlist_id)
         clear_playlist_tombstone(conn, playlist_id)
-        if playlist_id not in existing_ids:
-            inserted += 1
-            existing_ids.add(playlist_id)
         owner_channel_id = (record.get("owner_channel_id") or "").strip()
         if owner_channel_id:
             owner_channel_id = upsert_channel(
@@ -4624,6 +4619,8 @@ def save_discovered_playlists(
             """,
             (playlist_id,),
         ).fetchone()
+        if existing is None:
+            new_ids.append(playlist_id)
         has_video_count = (
             bool(record.get("has_video_count"))
             if "has_video_count" in record
@@ -4708,8 +4705,9 @@ def save_discovered_playlists(
         reconciliation = reconcile_missing_library_playlists(conn, current_playlist_ids)
     return {
         "discovered": len(records),
-        "inserted": inserted,
-        "updated": max(0, len(records) - inserted),
+        "inserted": len(new_ids),
+        "new_ids": new_ids,
+        "updated": len(records) - len(new_ids),
         "change_candidate_ids": change_candidate_ids,
         **reconciliation,
     }
@@ -6064,6 +6062,7 @@ def save_playlist_scan(
     error: str,
     playlist_metadata: dict[str, Any] | None = None,
 ) -> tuple[int, int]:
+    begin_write(conn)
     previous_signature = _playlist_change_signature(conn, playlist_id)
     previous_scan = conn.execute(
         "SELECT scan_status, membership_complete FROM playlist_scans WHERE playlist_id = ?",
@@ -6158,6 +6157,7 @@ def save_playlist_metadata_observation(
     playlist_id: str,
     playlist_metadata: dict[str, Any],
 ) -> bool:
+    begin_write(conn)
     existing_playlist = conn.execute(
         "SELECT ownership, owner_channel_id, youtube_updated_date FROM playlists WHERE playlist_id = ?",
         (playlist_id,),
@@ -6210,40 +6210,42 @@ def save_liked_video_reactions(
     return len(deduped), unavailable_count
 
 
+def _playlist_scan_counts(conn: sqlite3.Connection, playlist_id: str) -> tuple[int, int]:
+    row = conn.execute(
+        "SELECT video_count, unavailable_count FROM playlist_scans WHERE playlist_id = ?",
+        (playlist_id,),
+    ).fetchone()
+    return (int(row["video_count"]), int(row["unavailable_count"])) if row else (0, 0)
+
+
+def _record_playlist_scan_failure(
+    conn: sqlite3.Connection, playlist_id: str, now: str, status: str, error: str,
+) -> None:
+    # No membership observation: retain prior counts, completeness and date evidence.
+    conn.execute(
+        """
+        INSERT INTO playlist_scans(playlist_id, scanned_at, scan_status, scan_error)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(playlist_id) DO UPDATE SET
+          scanned_at=excluded.scanned_at,
+          scan_status=excluded.scan_status,
+          scan_error=excluded.scan_error
+        """,
+        (playlist_id, now, status, error),
+    )
+
+
 def save_playlist_scan_error(
     conn: sqlite3.Connection,
     playlist_id: str,
     error: str,
 ) -> tuple[int, int]:
+    begin_write(conn)
     now = utc_now()
-    previous = conn.execute(
-        """
-        SELECT video_count, unavailable_count
-        FROM playlist_scans
-        WHERE playlist_id = ?
-        """,
-        (playlist_id,),
-    ).fetchone()
-    video_count = int(previous["video_count"] or 0) if previous else 0
-    unavailable_count = int(previous["unavailable_count"] or 0) if previous else 0
-    if not _ensure_playlist_parent(conn, playlist_id, updated_at=now):
-        return video_count, unavailable_count
-    conn.execute(
-        """
-        INSERT INTO playlist_scans(
-          playlist_id, scanned_at, video_count, unavailable_count, scan_status, scan_error
-        )
-        VALUES (?, ?, ?, ?, 'error', ?)
-        ON CONFLICT(playlist_id) DO UPDATE SET
-          scanned_at=excluded.scanned_at,
-          video_count=playlist_scans.video_count,
-          unavailable_count=playlist_scans.unavailable_count,
-          scan_status=excluded.scan_status,
-          scan_error=excluded.scan_error
-        """,
-        (playlist_id, now, video_count, unavailable_count, error),
-    )
-    return video_count, unavailable_count
+    counts = _playlist_scan_counts(conn, playlist_id)
+    if _ensure_playlist_parent(conn, playlist_id, updated_at=now):
+        _record_playlist_scan_failure(conn, playlist_id, now, "error", error)
+    return counts
 
 
 def playlist_missing_status(conn: sqlite3.Connection, playlist_id: str) -> str:
@@ -6268,56 +6270,28 @@ def save_playlist_missing_status(
 ) -> tuple[int, int]:
     if status not in {"removed", "unavailable"}:
         raise ValueError(f"Unsupported playlist missing status: {status}")
+    begin_write(conn)
     now = utc_now()
-    previous = conn.execute(
-        """
-        SELECT video_count, unavailable_count
-        FROM playlist_scans
-        WHERE playlist_id = ?
-        """,
-        (playlist_id,),
-    ).fetchone()
-    video_count = int(previous["video_count"] or 0) if previous else 0
-    unavailable_count = int(previous["unavailable_count"] or 0) if previous else 0
+    counts = _playlist_scan_counts(conn, playlist_id)
     if status == "removed":
-        tombstone_playlist(
-            conn,
-            playlist_id,
-            reason="authenticated_missing",
-            observed_at=now,
+        tombstone_playlist(conn, playlist_id, reason="authenticated_missing", observed_at=now)
+    elif _ensure_playlist_parent(conn, playlist_id, updated_at=now):
+        conn.execute(
+            """
+            UPDATE playlists
+            SET in_library=0, library_missing_at=NULL,
+                fetch_status = ?, fetch_error = ?, updated_at = ?
+            WHERE playlist_id = ?
+            """,
+            (status, error, now, playlist_id),
         )
-        return video_count, unavailable_count
-    if not _ensure_playlist_parent(conn, playlist_id, updated_at=now):
+        _record_playlist_scan_failure(conn, playlist_id, now, status, error)
+    else:
         conn.execute(
             "UPDATE playlist_tombstones SET last_confirmed_at=? WHERE playlist_id=?",
             (now, playlist_id),
         )
-        return video_count, unavailable_count
-    conn.execute(
-        """
-        UPDATE playlists
-        SET in_library=0, library_missing_at=NULL,
-            fetch_status = ?, fetch_error = ?, updated_at = ?
-        WHERE playlist_id = ?
-        """,
-        (status, error, now, playlist_id),
-    )
-    conn.execute(
-        """
-        INSERT INTO playlist_scans(
-          playlist_id, scanned_at, video_count, unavailable_count, scan_status, scan_error
-        )
-        VALUES (?, ?, ?, ?, ?, ?)
-        ON CONFLICT(playlist_id) DO UPDATE SET
-          scanned_at=excluded.scanned_at,
-          video_count=playlist_scans.video_count,
-          unavailable_count=playlist_scans.unavailable_count,
-          scan_status=excluded.scan_status,
-          scan_error=excluded.scan_error
-        """,
-        (playlist_id, now, video_count, unavailable_count, status, error),
-    )
-    return video_count, unavailable_count
+    return counts
 
 
 def rebuild_playlist_reconciliation(
