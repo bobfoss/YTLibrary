@@ -10,11 +10,10 @@ from pathlib import Path
 from ..core import (
     log_live_history_event,
     log_worker_event,
-    probe_youtube_authentication_ytdlp,
     youtube_cookie_diagnostics,
-    YouTubeAuthenticationError,
-    YouTubeBotChallenge,
 )
+from ..sources.youtube_access import YouTubeAuthenticationError, YouTubeBotChallenge
+from ..sources.ytdlp import probe_youtube_authentication_ytdlp
 from ..youtube_identity import cookie_observation_key
 
 

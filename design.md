@@ -68,6 +68,7 @@ The compatibility CLI shim is `yt_library_manager.py`. Use these owners in
 | My Activity response checks, events and pagination for CLI, worker and plugin sessions | `sources/my_activity.py` |
 | Takeout archive selection, playlist, subscription and watch-history readers | `sources/takeout.py` |
 | Archivarix full-text and event-stream readers for video and channel lookups | `sources/archivarix.py` |
+| Disposable yt-dlp sessions for playlists, plugins and diagnostics; shared access signals | `sources/ytdlp.py`, `sources/youtube_access.py` |
 | External media links and channel references | `links.py` |
 | UTC instants, timezone validation and local calendar dates | `time_utils.py` |
 | Source priority, observation authority and canonical classification | `library/videos.py`, `library/channels.py`, `library/playlists.py`, `library/recovery.py`, `library/broadcasts.py` |
@@ -1922,6 +1923,11 @@ those host-owned options. The configured cookie export is never passed to
 yt-dlp directly and may not be modified by it. This is an architectural
 ownership boundary rather than a security sandbox; plugins remain trusted
 local Python packages.
+
+Playlist extraction, the diagnostic probe and plugin calls use the same
+per-call session. Determine whether a request supplied cookies from that
+session, not a later check of the configured path. Keep retry budgets,
+progress hooks and diagnostic logging with their respective callers.
 
 Return a result object with an ID-shaped `outcome` and optional nonnegative
 `processed`, `found`, `failed`, `skipped`, and `message` values. Defaults are

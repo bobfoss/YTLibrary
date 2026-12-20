@@ -15,7 +15,8 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Iterator, Mapping, NoReturn, Protocol
 
-from .core import YouTubeAuthenticationError, check_youtube_challenge_page
+from .core import check_youtube_challenge_page
+from .sources.youtube_access import YouTubeAuthenticationError
 from .sources.my_activity import (
     MY_ACTIVITY_CONTINUATION_PATH, MY_ACTIVITY_ORIGIN, MY_ACTIVITY_YOUTUBE_PATH,
     MyActivityAuthenticationError, MyActivityPage, _my_activity_opener, _request_headers,

@@ -10,10 +10,8 @@ import hashlib
 import html
 import http.cookiejar
 import http.server
-import importlib.metadata
 import json
 import re
-import shutil
 import sqlite3
 import sys
 import tempfile
@@ -24,7 +22,7 @@ import urllib.parse
 import urllib.request
 from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
-from contextlib import closing, contextmanager
+from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -42,7 +40,6 @@ from .network import (
     proxy_unavailable_error,
     read_response_bytes,
     socks5_proxy_handlers,
-    ytdlp_proxy_options,
 )
 from .database import (
     CHANNEL_NOTIFICATION_CAPTURE_START as CHANNEL_NOTIFICATION_CAPTURE_START,
@@ -121,8 +118,6 @@ from .library.videos import (
 )
 from .request_pacing import (
     QueueRateLimitStop,
-    check_http_rate_limit,
-    reports_http_429,
     queue_rate_limit_stop,
     RequestPacer as RequestPacer,
     configure_request_pacing as configure_request_pacing,
@@ -140,6 +135,14 @@ from .time_utils import (
     utc_days_ago,
     utc_now,
     valid_timezone_name as valid_timezone_name,
+)
+from .sources.youtube_access import YouTubeAuthenticationError, YouTubeBotChallenge, youtube_bot_challenge_message
+from .sources.ytdlp import (
+    extract_playlist_info,
+    probe_youtube_authentication_ytdlp as probe_youtube_authentication_ytdlp,
+    temporary_ytdlp_cookie_file as temporary_ytdlp_cookie_file,
+    youtube_ytdlp_access_error as youtube_ytdlp_access_error,
+    youtube_ytdlp_probe_diagnostics as youtube_ytdlp_probe_diagnostics,
 )
 from .sources import takeout
 from .sources.archivarix import (
@@ -461,126 +464,6 @@ def youtube_cookie_diagnostics(cookie_file: Path, now: float | None = None) -> s
     )
 
 
-@contextmanager
-def temporary_ytdlp_cookie_file(cookie_file: Path) -> Iterator[Path | None]:
-    """Give yt-dlp a disposable cookie jar so it cannot rewrite the configured export."""
-    if not cookie_file.exists():
-        yield None
-        return
-    with tempfile.TemporaryDirectory(prefix="yt-library-ytdlp-") as temp_dir:
-        working_cookie_file = Path(temp_dir) / "cookies.txt"
-        shutil.copy2(cookie_file, working_cookie_file)
-        yield working_cookie_file
-
-
-def youtube_ytdlp_probe_diagnostics(
-    messages: list[str],
-    *,
-    succeeded: bool,
-    deno_available: bool,
-    ejs_available: bool,
-) -> str:
-    combined = "\n".join(messages)
-    lowered = combined.lower()
-    if "cookies are no longer valid" in lowered or "likely been rotated" in lowered:
-        status = "cookies_rotated"
-    elif (
-        "confirm you're not a bot" in lowered
-        or "confirm you’re not a bot" in lowered
-        or "protect our community" in lowered
-        or "captcha" in lowered
-    ):
-        status = "bot_challenge"
-    elif (
-        "login_required" in lowered
-        or "login details are needed" in lowered
-        or "sign in" in lowered
-    ):
-        status = "login_required"
-    elif succeeded:
-        status = "authenticated"
-    else:
-        status = "error"
-    clients: list[str] = []
-    for client in re.findall(
-        r"\b([a-z][a-z0-9_]*) player response playability status",
-        lowered,
-    ):
-        if client not in clients:
-            clients.append(client)
-    parts = [
-        f"yt_dlp_probe={status}",
-        f"deno={'available' if deno_available else 'missing'}",
-        f"ejs={'available' if ejs_available else 'missing'}",
-    ]
-    if clients:
-        parts.append(f"clients={','.join(clients)}")
-    return "; ".join(parts)
-
-
-def probe_youtube_authentication_ytdlp(cookie_file: Path, proxy_url: str = "") -> str:
-    """Use yt-dlp's authenticated history extractor as a low-volume independent probe."""
-    try:
-        import yt_dlp  # type: ignore
-    except ImportError:
-        return "yt_dlp_probe=unavailable; reason=not_installed"
-
-    messages: list[str] = []
-
-    class YtdlpProbeLogger:
-        @staticmethod
-        def _append(message: str) -> None:
-            if len(messages) < 250:
-                messages.append(str(message)[:2000])
-
-        def debug(self, message: str) -> None:
-            self._append(message)
-
-        def info(self, message: str) -> None:
-            self._append(message)
-
-        def warning(self, message: str) -> None:
-            self._append(message)
-
-        def error(self, message: str) -> None:
-            self._append(message)
-
-    deno_available = bool(shutil.which("deno"))
-    try:
-        importlib.metadata.version("yt-dlp-ejs")
-        ejs_available = True
-    except importlib.metadata.PackageNotFoundError:
-        ejs_available = False
-    succeeded = False
-    try:
-        with temporary_ytdlp_cookie_file(cookie_file) as working_cookie_file:
-            options = {
-                "cookiefile": str(working_cookie_file) if working_cookie_file else None,
-                "extract_flat": "in_playlist",
-                "extractor_retries": 0,
-                "fragment_retries": 0,
-                "logger": YtdlpProbeLogger(),
-                "noprogress": True,
-                "playlistend": 1,
-                "quiet": True,
-                "retries": 0,
-                "skip_download": True,
-                "socket_timeout": 15,
-                **ytdlp_proxy_options(proxy_url),
-            }
-            with request_paced_youtube_dl(yt_dlp, options) as ydl:
-                info = ydl.extract_info(":ythistory", download=False)
-            succeeded = bool(info)
-    except Exception as exc:
-        messages.append(str(exc)[:2000])
-    return youtube_ytdlp_probe_diagnostics(
-        messages,
-        succeeded=succeeded,
-        deno_available=deno_available,
-        ejs_available=ejs_available,
-    )
-
-
 def youtube_session_status(
     cookie_file: Path,
     now: float | None = None,
@@ -640,37 +523,6 @@ def youtube_page_requires_login(html_text: str) -> bool:
     if login_state is not None:
         return not login_state
     return any(marker in (html_text or "") for marker in ("ServiceLogin", *_HISTORY_SIGNED_OUT))
-
-
-class YouTubeAuthenticationError(RuntimeError):
-    def __init__(
-        self, message: str, diagnostics: str = "", *, status: Literal["expired", "rejected"] = "rejected",
-    ) -> None:
-        super().__init__(message)
-        self.diagnostics = diagnostics
-        self.status = status
-
-
-class YouTubeBotChallenge(YouTubeAuthenticationError):
-    """An explicit anti-bot response, independent of cookie validity."""
-
-    def __init__(self) -> None:
-        super().__init__("YouTube requested verification that the viewer is not a bot.")
-
-
-def youtube_bot_challenge_message(message: str) -> bool:
-    text = message.casefold().replace("’", "'")
-    return "confirm you're not a bot" in text or "our systems have detected unusual traffic" in text
-
-
-def youtube_ytdlp_access_error(message: str, *, has_cookies: bool) -> YouTubeAuthenticationError | None:
-    if reports_http_429(message):
-        check_http_rate_limit(429, "yt-dlp")
-    if has_cookies and "the provided youtube account cookies are no longer valid" in message.casefold():
-        return YouTubeAuthenticationError("yt-dlp reports that YouTube rejected the supplied account cookies.")
-    if youtube_bot_challenge_message(message):
-        return YouTubeBotChallenge()
-    return None
 
 
 def check_youtube_challenge_response(payload: dict[str, Any]) -> None:
@@ -3728,54 +3580,8 @@ def scan_playlist_ytdlp(
     playlist_id: str,
     cookie_file: Path,
     proxy_url: str = "",
-) -> tuple[list[dict[str, Any]], dict[str, str]]:
-    try:
-        import yt_dlp  # type: ignore
-    except ImportError as exc:
-        raise RuntimeError("yt-dlp is not installed") from exc
-
-    url = f"https://www.youtube.com/playlist?list={urllib.parse.quote(playlist_id)}"
-    messages: list[str] = []
-
-    class YtdlpLogger:
-        def debug(self, message: str) -> None:
-            return
-
-        def warning(self, message: str) -> None:
-            error = youtube_ytdlp_access_error(message, has_cookies=working_cookie_file is not None)
-            if error:
-                raise error
-            messages.append(message)
-
-        def error(self, message: str) -> None:
-            self.warning(message)
-
-    try:
-        with temporary_ytdlp_cookie_file(cookie_file) as working_cookie_file:
-            options = {
-                "cookiefile": str(working_cookie_file) if working_cookie_file else None,
-                "extract_flat": "in_playlist",
-                "ignoreerrors": True,
-                "logger": YtdlpLogger(),
-                "quiet": True,
-                "skip_download": True,
-                **ytdlp_proxy_options(proxy_url),
-            }
-            with request_paced_youtube_dl(yt_dlp, options) as ydl:
-                info = ydl.extract_info(url, download=False)
-    except Exception as exc:
-        if isinstance(exc, YouTubeAuthenticationError):
-            raise
-        access_error = youtube_ytdlp_access_error(str(exc), has_cookies=cookie_file.is_file())
-        if access_error:
-            raise access_error from exc
-        proxy_error = proxy_unavailable_error(exc, proxy_url)
-        if proxy_error:
-            raise proxy_error from exc
-        raise
-    if not info:
-        text = "\n".join(messages).strip()
-        raise RuntimeError(text or "yt-dlp returned no playlist data")
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    info = extract_playlist_info(playlist_id, cookie_file, proxy_url)
     metadata = playlist_metadata_from_ytdlp_info(info, playlist_id)
     entries = [entry for entry in info.get("entries") or [] if isinstance(entry, dict)]
     videos: list[dict[str, Any]] = []

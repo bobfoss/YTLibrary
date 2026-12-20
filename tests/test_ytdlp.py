@@ -166,6 +166,16 @@ class YtdlpTests(unittest.TestCase):
             with self.assertRaises(request_pacing.QueueRateLimitStop):
                 self.runtime().run_youtube_ytdlp(VIDEO, {}, download=False)
 
+    def test_playlist_errors_are_classified_against_the_cookie_copy_used_at_launch(self) -> None:
+        path = self.root / "rotating"
+        self.failure = ValueError(COOKIE_ERROR)
+        self.callbacks = [lambda _: path.write_bytes(b"example")]
+        with self.assertRaises(ValueError):
+            self.scan(path)
+        self.callbacks = [lambda _: path.rename(self.root / "retired")]
+        with self.assertRaises(core.YouTubeAuthenticationError):
+            self.scan(path)
+
     def test_optional_dependency_is_diagnostic_only_for_the_probe(self) -> None:
         with patch.dict(sys.modules, {"yt_dlp": None}):
             with self.assertRaisesRegex(RuntimeError, "not installed"):

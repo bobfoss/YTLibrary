@@ -8,7 +8,7 @@ from collections.abc import (
     Iterable as IterableCollection,
     Mapping,
 )
-from contextlib import closing, nullcontext
+from contextlib import closing
 from contextvars import copy_context
 from functools import partial
 import importlib.metadata as importlib_metadata
@@ -24,13 +24,15 @@ from typing import Any, Iterable, NoReturn
 
 from . import plugin_transport
 from .database import connect
-from .core import YouTubeAuthenticationError, record_queue_rate_limit, record_youtube_access_failure
+from .core import record_queue_rate_limit, record_youtube_access_failure
 from .history_projection import provider_history_event_id
 from .library.broadcasts import effective_broadcast_status_sql
-from .network import ytdlp_proxy_options
+from .links import youtube_video_url
 from .plugin_storage import hosted_plugin_settings
 from .plugin_transport import PluginYoutubeSession as PluginYoutubeSession, YOUTUBE_VIDEO_ID
-from .request_pacing import QueueRateLimitStop, reports_http_429, request_paced_youtube_dl, stop_on_http_429
+from .request_pacing import QueueRateLimitStop, reports_http_429, stop_on_http_429
+from .sources.youtube_access import YouTubeAuthenticationError
+from .sources.ytdlp import youtube_ytdlp_access_error, ytdlp_session
 from .search_hits import normalize_search_hit
 from .storage import begin_write
 from .storage.entities import upsert_video
@@ -523,17 +525,10 @@ class PluginWorkerRuntime:
             )
         if self.stop_requested():
             raise PluginWorkerStopped("Stopped before yt-dlp retrieval started")
-        try:
-            import yt_dlp  # type: ignore
-        except ImportError as exc:
-            raise RuntimeError("yt-dlp is not installed") from exc
-
-        from .core import temporary_ytdlp_cookie_file, youtube_ytdlp_access_error
-
         runtime = self
 
         def check_access(message: str) -> None:
-            failure = youtube_ytdlp_access_error(message, has_cookies=working_cookie_file is not None)
+            failure = youtube_ytdlp_access_error(message, has_cookies=session.cookie_file is not None)
             if failure:
                 self._interrupt_access_failure(failure)
 
@@ -559,33 +554,19 @@ class PluginWorkerRuntime:
                 raise PluginWorkerStopped("Stopped during yt-dlp retrieval")
 
         try:
-            cookie_context = (
-                temporary_ytdlp_cookie_file(self._cookie_file)
-                if self._cookie_file is not None
-                else nullcontext(None)
-            )
-            with cookie_context as working_cookie_file:
-                host_options = dict(options)
-                host_options.update(
-                    {
-                        "cookiefile": (
-                            str(working_cookie_file) if working_cookie_file else None
-                        ),
-                        "extractor_retries": 2,
-                        "fragment_retries": 3,
-                        "logger": PluginYtdlpLogger(),
-                        "noprogress": True,
-                        "progress_hooks": [stop_hook],
-                        "quiet": True,
-                        "retries": 2,
-                        "socket_timeout": 30,
-                        **ytdlp_proxy_options(self._proxy_url),
-                    }
-                )
-                url = f"https://www.youtube.com/watch?v={normalized_video_id}"
+            with ytdlp_session(self._cookie_file, self._proxy_url) as session:
+                host_options = {
+                    **options,
+                    "extractor_retries": 2,
+                    "fragment_retries": 3,
+                    "logger": PluginYtdlpLogger(),
+                    "noprogress": True,
+                    "progress_hooks": [stop_hook],
+                    "retries": 2,
+                    "socket_timeout": 30,
+                }
                 try:
-                    with request_paced_youtube_dl(yt_dlp, host_options) as ydl:
-                        info = ydl.extract_info(url, download=download)
+                    info = session.extract(youtube_video_url(normalized_video_id), host_options, download=download)
                 except Exception as exc:
                     if not self.stop_requested():
                         check_access(str(exc))
