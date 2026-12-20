@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import ANY, Mock, patch
 
 from tests.library_fixture import CHANNEL, CLIP, PLAYLIST, VIDEO, create_library
-from yt_library import annotations, core, server
+from yt_library import annotations, core, server, workers
 from yt_library.config import ConfigStore, config_path, load_config
 from yt_library.plugins import PluginManager
 
@@ -205,6 +205,101 @@ class LibraryRouteTests(unittest.TestCase):
                     service.database, config_path(cfg, "youtube_cookies"), config_path(cfg, "video_thumbnail_dir"),
                     cfg, service.plugins, status["lastResult"]["inserted"],
                 )])
+
+    def run_due_update(self) -> None:
+        cfg = self.amber.config
+        cfg["update_frequency"] = "hourly"
+        scheduler = server.UpdateScheduler()
+        self.enterContext(patch.object(server, "UPDATE_SCHEDULER", scheduler))
+        dispatcher = workers.WorkerQueueDispatcher()
+        self.enterContext(patch.object(server, "WORKER_QUEUE_DISPATCHER", dispatcher))
+        self.launch = self.enterContext(patch.object(dispatcher, "_start_background", return_value={"started": True}))
+        with patch.object(server.threading, "Thread"):
+            scheduler.start(
+                self.amber.database, config_path(cfg, "youtube_cookies"),
+                config_path(cfg, "video_thumbnail_dir"), cfg, self.amber.plugins,
+            )
+        self.addCleanup(scheduler.stop)
+        scheduler._next_run_at = datetime(2000, 1, 1, tzinfo=timezone.utc)
+        with patch.object(scheduler._stop, "is_set", side_effect=[False, True]):
+            scheduler._run()
+
+    def admin_status(self) -> dict:
+        return self.api(self.amber, "/api/admin/status?queue_limit=0&include_logs=0")
+
+    def assert_scheduled_block(self, kind: str, message: str) -> dict:
+        self.launch.assert_not_called()
+        status = self.admin_status()
+        schedule = status["settings"]["updateSchedule"]
+        self.assertFalse(status["workerQueueRunning"])
+        self.assertGreater(status["workerQueueCount"], 0)
+        self.assertEqual(schedule["lastResult"]["inserted"], status["workerQueueCount"])
+        self.assertEqual(schedule["lastResult"]["source"], "scheduled")
+        self.assertEqual(schedule["lastResult"]["queuedAt"], schedule["lastQueuedAt"])
+        self.assertGreater(schedule["nextRunAt"], schedule["lastQueuedAt"])
+        self.assertEqual(schedule["lastError"], message)
+        self.assertEqual(schedule["lastErrorKind"], kind)
+        return schedule
+
+    def test_scheduled_youtube_hold_survives_proxy_retry_until_explicit_resume(self) -> None:
+        with closing(core.connect(self.amber.database)) as conn, conn:
+            core.record_cookie_auth_status(conn, "youtube", "rejected")
+            hold = core.external_service_block(conn, "youtube")
+        self.run_due_update()
+        schedule = self.assert_scheduled_block("youtube", hold["message"])
+        server.UPDATE_SCHEDULER.clear_resolved_start_error()
+        self.assertEqual(self.admin_status()["settings"]["updateSchedule"], schedule)
+        for path in ("queue/start", "proxy/retry"):
+            result = self.api(self.amber, "/api/admin/" + path, method="POST")
+            self.assertEqual(result["dispatcher"]["blocked_by"], "youtube")
+            self.assertFalse(result["dispatcher"]["started"])
+        with closing(core.connect(self.amber.database)) as conn, conn:
+            core.set_external_service_block(conn, "proxy", "proxy_unavailable", "offline")
+        with patch.object(workers, "probe_socks5_proxy", return_value=(False, "offline")):
+            refused = self.api(self.amber, "/api/admin/queue/resume", method="POST")
+        self.assertEqual(refused["dispatcher"]["blocked_by"], "proxy")
+        self.assertEqual(self.admin_status()["youtubeBlock"], hold)
+        self.assertEqual(self.admin_status()["settings"]["updateSchedule"], schedule)
+        self.launch.assert_not_called()
+        resumed = self.api(self.amber, "/api/admin/queue/resume", method="POST")
+        self.assertTrue(resumed["dispatcher"]["started"])
+        self.launch.assert_called_once()
+        status = self.admin_status()
+        self.assertFalse(status["youtubeBlock"]["blocked"])
+        self.assertFalse(status["proxyBlock"]["blocked"])
+        self.assertEqual(status["settings"]["updateSchedule"], {**schedule, "lastError": "", "lastErrorKind": ""})
+        self.assertEqual(status["workerQueueCount"], schedule["lastResult"]["inserted"])
+
+    def test_failed_proxy_probe_records_hold_and_retry_clears_only_proxy_error(self) -> None:
+        self.amber.config.update(use_proxy=True, proxy="socks5h://127.0.0.1:1081")
+        with patch("yt_library.network._load_socks_module") as socks:
+            socks.return_value.create_connection.side_effect = ConnectionRefusedError("offline")
+            self.run_due_update()
+            socks.return_value.create_connection.assert_called_once()
+        block = self.admin_status()["proxyBlock"]
+        self.assertEqual(block["reason_code"], "proxy_unavailable")
+        schedule = self.assert_scheduled_block("proxy", block["message"])
+        with patch.object(workers, "probe_socks5_proxy", return_value=(True, "")):
+            retry = self.api(self.amber, "/api/admin/proxy/retry", method="POST")
+        self.assertTrue(retry["cleared"])
+        self.assertTrue(retry["ok"])
+        self.launch.assert_called_once()
+        status = self.admin_status()
+        self.assertFalse(status["proxyBlock"]["blocked"])
+        self.assertEqual(status["settings"]["updateSchedule"], {**schedule, "lastError": "", "lastErrorKind": ""})
+        self.assertEqual(status["workerQueueCount"], schedule["lastResult"]["inserted"])
+
+    def test_maintenance_between_planning_and_dispatch_is_a_distinct_refusal(self) -> None:
+        with patch("yt_library.plugin_installation.maintenance_pending", return_value=True):
+            self.run_due_update()
+            result = self.api(self.amber, "/api/admin/queue/start", method="POST")
+        refusal = result["dispatcher"]
+        self.assertTrue(refusal["blocked"])
+        self.assertEqual(refusal["blocked_by"], "maintenance")
+        schedule = self.assert_scheduled_block("maintenance", refusal["message"])
+        retry = self.api(self.amber, "/api/admin/proxy/retry", method="POST")
+        self.assertTrue(retry["dispatcher"]["started"])
+        self.assertEqual(self.admin_status()["settings"]["updateSchedule"], schedule)
 
     def test_retry_race_does_not_resume_queue_but_explicit_retry_still_can(self) -> None:
         cfg = self.cobalt.config

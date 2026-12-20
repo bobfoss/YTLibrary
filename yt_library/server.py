@@ -739,12 +739,11 @@ class UpdateScheduler:
             self._archivarix_checked_utc_date = ""
         self._wake.set()
 
-    def clear_proxy_error(self) -> None:
+    def clear_resolved_start_error(self, *, resume_holds: bool = False) -> None:
         with self._lock:
-            if self._last_error_kind != "proxy":
-                return
-            self._last_error = ""
-            self._last_error_kind = ""
+            if self._last_error_kind == "proxy" or (resume_holds and self._last_error_kind == "youtube"):
+                self._last_error = ""
+                self._last_error_kind = ""
 
     def record_update_result(
         self,
@@ -791,6 +790,7 @@ class UpdateScheduler:
                 "lastQueuedAt": self._last_queued_at,
                 "lastResult": dict(self._last_result),
                 "lastError": self._last_error,
+                "lastErrorKind": self._last_error_kind,
             }
 
     @staticmethod
@@ -882,7 +882,7 @@ class UpdateScheduler:
                 dispatcher = result["dispatcher"]
                 if dispatcher.get("blocked"):
                     error = str(dispatcher.get("message") or "Worker queue could not start")
-                    error_kind = "proxy"
+                    error_kind = str(dispatcher.get("blocked_by") or "update")
             except Exception as exc:
                 error = str(exc)
                 error_kind = "proxy" if isinstance(exc, ProxyUnavailableError) else "update"
@@ -1055,7 +1055,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             if resume_holds else WORKER_QUEUE_DISPATCHER.start(*args)
         )
         if not dispatcher.get("blocked"):
-            UPDATE_SCHEDULER.clear_proxy_error()
+            UPDATE_SCHEDULER.clear_resolved_start_error(resume_holds=resume_holds)
         return dispatcher
 
     def _enqueue_and_start(

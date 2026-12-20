@@ -2093,6 +2093,14 @@ logs, retry policy, and error classification remain owned by each worker.
 - Metadata tasks fetch channel pages directly when keyed by channel and watch pages directly when keyed by video. They never use YouTube's search interface as a metadata fallback.
 - An HTTP 429 during queued work stops the current dispatch run and is logged. The interrupted job stays queued, and the next regular queue start can retry it. Cookie validity is tracked separately.
 - A YouTube account cookie rejection, expiry, or explicit bot challenge places the entire worker queue on hold. The host records cookie rejections from its yt-dlp service and keeps the last successful check time. A bot challenge alone leaves the cookie verdict intact. Interrupted work stays queued. The hold survives scheduled updates and service restarts until the operator chooses **Start queue** in Admin (`POST /api/admin/queue/resume`). Automatic starts use `POST /api/admin/queue/start` and respect the hold.
+- A refused queue start returns `blocked: true`, a `blocked_by` cause
+  (`youtube`, `proxy` or `maintenance`) and a display message. An already
+  running dispatcher is not blocked. Scheduled updates report the cause
+  in `settings.updateSchedule.lastErrorKind` alongside `lastError`; planning
+  failures use `update` unless the proxy failed. Keep the committed plan's
+  counts and next run even when dispatch is blocked. A successful proxy
+  retry clears only a proxy error; a YouTube hold requires explicit resume.
+  Schedule results are in memory, distinct from persistent service holds.
 - Playlist tasks normally start with yt-dlp and fall back to the web parser.
   Compare the exposed rows to the page header before replacing a fuller scan.
   For a foreign playlist, preserve the best nonzero visible set and log the

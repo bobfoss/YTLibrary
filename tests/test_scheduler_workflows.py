@@ -84,7 +84,8 @@ class SchedulerTests(unittest.TestCase):
         self.retry.side_effect = [server.ProxyUnavailableError("offline"), None]
         self.tick(due=False)
         self.assertEqual(self.scheduler.status(self.config)["lastError"], "offline")
-        self.scheduler.clear_proxy_error()
+        self.assertEqual(self.scheduler.status(self.config)["lastErrorKind"], "proxy")
+        self.scheduler.clear_resolved_start_error()
         self.assertEqual(self.scheduler.status(self.config)["lastError"], "")
         self.tick(due=False)
         self.assertEqual(self.retry.call_count, 2)
@@ -92,9 +93,10 @@ class SchedulerTests(unittest.TestCase):
     def test_update_failure_preserves_non_proxy_error_without_claiming_success(self) -> None:
         self.plan.side_effect = RuntimeError("cannot plan")
         self.tick().assert_not_called()
-        self.scheduler.clear_proxy_error()
+        self.scheduler.clear_resolved_start_error(resume_holds=True)
         status = self.scheduler.status(self.config)
         self.assertEqual(status["lastError"], "cannot plan")
+        self.assertEqual(status["lastErrorKind"], "update")
         self.assertEqual(status["lastResult"], {})
         self.assertTrue(status["nextRunAt"])
         self.plan.side_effect = None
@@ -103,11 +105,30 @@ class SchedulerTests(unittest.TestCase):
 
     def test_failed_optional_retry_does_not_hide_blocked_dispatch_or_queued_count(self) -> None:
         self.broadcast.side_effect = RuntimeError("provider unavailable")
-        self.plan.return_value["dispatcher"] = {"blocked": True, "message": "on hold"}
+        self.plan.return_value["dispatcher"] = {"blocked": True, "message": "check proxy settings"}
         with self.assertLogs(server.__name__, level="ERROR") as messages:
             self.tick()
         self.assertIn("provider unavailable", messages.output[0])
         status = self.scheduler.status(self.config)
-        self.assertEqual(status["lastError"], "on hold")
+        self.assertEqual(status["lastError"], "check proxy settings")
+        self.assertEqual(status["lastErrorKind"], "update")
+        self.scheduler.clear_resolved_start_error()
+        self.assertEqual(self.scheduler.status(self.config), status)
         self.assertEqual(status["lastResult"]["inserted"], 3)
         self.assertEqual(status["lastResult"]["source"], "scheduled")
+
+    def test_next_scheduled_update_distinguishes_already_running_from_a_refusal(self) -> None:
+        self.plan.return_value["dispatcher"] = {
+            "started": False, "blocked": True, "blocked_by": "maintenance", "message": "paused",
+        }
+        self.tick()
+        self.assertEqual(self.scheduler.status(self.config)["lastErrorKind"], "maintenance")
+        self.plan.return_value = {
+            "queue": {"inserted": 0, "already_queued": 3},
+            "dispatcher": {"started": False, "message": "Worker queue dispatcher already running"},
+        }
+        self.tick()
+        status = self.scheduler.status(self.config)
+        self.assertEqual((status["lastErrorKind"], status["lastError"]), ("", ""))
+        self.assertEqual(status["lastResult"]["alreadyQueued"], 3)
+        self.assertTrue(status["nextRunAt"])

@@ -35,8 +35,10 @@ browser rendering, service lifecycle or simultaneous live dispatchers.
 
 The original review probes now run as regression tests: [playlist retention
 (R1)](test_playlist_retention.py), [CLI completion and interruption
-(R2)](test_cli_workflows.py), and [annotation transactions (R3)](test_annotations.py).
-R3 also exercises request rollback through the HTTP handler.
+(R2)](test_cli_workflows.py), [annotation transactions (R3)](test_annotations.py)
+and [scheduled starts (R4)](test_scheduler_workflows.py). The HTTP tests
+also exercise request rollback and check that Admin reports the right
+cause, counts and retry behavior when a scheduled start is blocked.
 
 ## Coverage contract
 

@@ -15,7 +15,7 @@ from collections import Counter
 from collections.abc import Callable, Collection
 from contextvars import copy_context
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from .config import (
     config_path,
@@ -2791,6 +2791,12 @@ def run_optional_account_sync(
     }
 
 
+def _blocked_queue_start(
+    blocked_by: Literal["maintenance", "youtube", "proxy"], message: str,
+) -> dict[str, Any]:
+    return {"started": False, "blocked": True, "blocked_by": blocked_by, "message": message}
+
+
 class WorkerQueueDispatcher(_ThreadWorkerLifecycle):
     def __init__(self) -> None:
         super().__init__()
@@ -2866,7 +2872,7 @@ class WorkerQueueDispatcher(_ThreadWorkerLifecycle):
 
         config = config_data or {}
         if maintenance_pending(config):
-            return {"started": False, "message": "Plugin maintenance is pausing queue dispatch"}
+            return _blocked_queue_start("maintenance", "Plugin maintenance is pausing queue dispatch")
         dispatch_mode = configured_dispatch_mode(config)
         job_dispatch_delay = configured_job_dispatch_delay(config)
         youtube_max_in_flight = configured_youtube_max_in_flight(config)
@@ -2877,7 +2883,7 @@ class WorkerQueueDispatcher(_ThreadWorkerLifecycle):
         try:
             hold = external_service_block(conn, "youtube")
             if hold["blocked"] and (not resume_holds or self.is_alive()):
-                return {"started": False, "blocked": True, "message": hold["message"]}
+                return _blocked_queue_start("youtube", hold["message"])
             proxy_block = external_service_block(conn, "proxy")
             if proxy_url or proxy_block["blocked"]:
                 proxy_available, proxy_message = probe_socks5_proxy(proxy_url)
@@ -2906,11 +2912,7 @@ class WorkerQueueDispatcher(_ThreadWorkerLifecycle):
                             ),
                         )
                 if not proxy_available:
-                    return {
-                        "started": False,
-                        "blocked": True,
-                        "message": proxy_message,
-                    }
+                    return _blocked_queue_start("proxy", proxy_message)
             if hold["blocked"]:
                 with conn:
                     clear_external_service_block(conn, "youtube")
