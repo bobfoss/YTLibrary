@@ -9,8 +9,8 @@ import tempfile
 
 
 # Ratchet independently as characterization grows. These are floors, not targets.
-STATEMENT_FLOOR = 89.6
-BRANCH_FLOOR = 82.9
+STATEMENT_FLOOR = 89.7
+BRANCH_FLOOR = 83.0
 PROTECTED = {
     "yt_library/playlist_dates.py",
     "yt_library/links.py",
@@ -56,6 +56,7 @@ PROTECTED = {
     "yt_library/plugin_transport.py", "yt_library/core.py::request_bytes",
     "yt_library/network.py::read_response_bytes",
     "yt_library/sources/my_activity.py",
+    "yt_library/database.py::connect", "yt_library/core.py::existing_takeout_history_event_keys",
     "yt_library/core.py::_activity_takeout_pairs", "yt_library/core.py::_load_history_pairs",
     "yt_library/core.py::save_my_activity_events", "yt_library/core.py::merge_my_activity_takeout_duplicates",
     "yt_library/core.py::rebuild_history_reconciliation", "yt_library/core.py::history_instant_key",
@@ -117,6 +118,8 @@ PROTECTED = {
     "yt_library/application/check_storage.py",
     "yt_library/application/service_target.py",
     "yt_library/sources/takeout.py", "yt_library/core.py::import_takeout_playlists",
+    "yt_library/core.py::import_history", "yt_library/core.py::refresh_exact_history_dates",
+    "yt_library/core.py::local_date_for_utc_instant", "yt_library/core.py::valid_timezone_name",
     "yt_library/core.py::save_takeout_playlist_header", "yt_library/core.py::import_takeout_playlists_zip",
     "yt_library/time_utils.py", "yt_library/core.py::_import_playlist_export",
     "yt_library/core.py::_import_takeout_members",

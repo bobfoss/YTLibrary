@@ -2105,6 +2105,10 @@ Source parsers provide evidence for one best-known current state:
 - Takeout supplies exported watch times, playlist and subscription evidence
   and recovery input. It can seed membership and enrich existing dates; it
   does not replace newer confirmed membership merely because it was imported later.
+  Takeout and My Activity store exact watch instants in UTC. Derive their
+  calendar day with `local_date_for_utc_instant` in the library display
+  timezone, including on timezone changes. Leave unknown times undated and
+  keep date-only plays on their observed dates.
 - My Activity supplies exact watch and subscription records. Reconcile matching
   live and exported events instead of counting the same occurrence twice.
   The reader validates record identity for page progress independently from

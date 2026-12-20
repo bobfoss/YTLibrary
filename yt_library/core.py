@@ -10280,6 +10280,8 @@ def import_history(args: argparse.Namespace) -> dict[str, Any]:
                 if stats["source_found"]:
                     playlist_stats = stats
                     break
+        begin_write(conn)
+        timezone_name = effective_display_timezone(getattr(args, "config_data", {}))
         existing_events = existing_takeout_history_event_keys(conn)
         for _source_path, history_key, watch_text in sources:
             imported_keys.append(history_key)
@@ -10292,8 +10294,7 @@ def import_history(args: argparse.Namespace) -> dict[str, Any]:
                     duplicate_watch_rows += 1
                     continue
                 row_hash = history_row_hash(row)
-                if row["video_id"]:
-                    distinct_video_ids.add(row["video_id"])
+                distinct_video_ids.add(row["video_id"])
                 channel_id = upsert_channel(
                     conn,
                     row.get("channel_id") or youtube_channel_id_from_url(row["channel_url"]),
@@ -10327,7 +10328,7 @@ def import_history(args: argparse.Namespace) -> dict[str, Any]:
                         f"takeout:{history_key}:{row_key}",
                         row["video_id"],
                         watched_at_iso,
-                        watched_at_iso[:10] if watched_at_iso else None,
+                        local_date_for_utc_instant(watched_at_iso, timezone_name) or None,
                         "exact" if watched_at_iso else "unknown",
                         history_key,
                         row_key,
@@ -10337,7 +10338,6 @@ def import_history(args: argparse.Namespace) -> dict[str, Any]:
                 )
                 inserted_watch_rows += 1
                 existing_events.add(event_key)
-        timezone_name = effective_display_timezone(getattr(args, "config_data", {}))
         merge_stats = merge_my_activity_takeout_duplicates(conn)
         stats = rebuild_history_reconciliation(conn, timezone_name)
     result = {

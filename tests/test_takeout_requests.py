@@ -14,6 +14,7 @@ from tests.library_fixture import create_library
 from tests.offline_service import OfflineService
 from yt_library import cli, core, server
 from yt_library.database import connect
+from yt_library.plugin_history import history_snapshot
 
 
 class TakeoutRequestTests(unittest.TestCase):
@@ -129,3 +130,65 @@ class TakeoutRequestTests(unittest.TestCase):
         result = self.submit(200)
         self.assertEqual(result["total_watch_rows"], 0)
         self.assertEqual(self.rows("live_history_worker_runs")[0]["status"], "complete")
+
+    def api(self, path: str, method: str = "GET") -> dict:
+        with self.service.request(path, method=method) as response:
+            data = json.load(response)
+            self.assertEqual(response.status, 200, data)
+            return data
+
+    def assert_midnight_date(self, date: str, instant: str) -> None:
+        row, = [r for r in self.rows("history_events") if r["video_id"] == "imported001"]
+        self.assertEqual((row["watch_date"], row["watched_at"]), (date, instant))
+        watch, = self.api("/api/history/search?q=Midnight")["watch"]
+        self.assertEqual((watch["watch_date"], watch["watched_at"]), (date, instant))
+        self.assertEqual(self.api("/api/history/activity?q=Midnight")["activity"], [
+            {"watch_date": date, "watch_count": 1, "offset": 0},
+        ])
+        hit, = self.api("/api/search?q=Midnight&kinds=video&watch_timeline=1")["results"]
+        self.assertEqual(hit["item"]["watch_dates"], [date])
+        snapshot = history_snapshot(self.service.database, {}, self.service.config["display_timezone"])
+        match, = [r for r in snapshot["rows"] if r["video_id"] == "imported001"]
+        self.assertEqual((match["watch_date"], match["watched_at"]), (date, instant))
+        date_only, = [r for r in self.rows("history_events") if r["event_id"] == "earlier"]
+        self.assertEqual((date_only["watch_date"], date_only["watch_progress_percent"]), ("2026-07-01", 40))
+
+    def test_admin_zip_uses_local_watch_day_and_preserves_unknown_time_and_reimport(self) -> None:
+        self.api("/api/settings/timezone?value=America%2FLos_Angeles", "POST")
+        with zipfile.ZipFile(self.archive, "w") as zf:
+            zf.writestr("history/watch-history.json", json.dumps([
+                {"title": "Watched unavailable video", "time": "2026-02-03T03:01:07Z"},
+                {"titleUrl": "https://youtu.be/imported001", "title": "Watched Midnight", "time": "2026-02-03T03:01:07Z"},
+                {"titleUrl": "https://youtu.be/imported002", "title": "Watched Another", "time": "not recorded"},
+            ]))
+        report = self.submit(200)
+        self.assertEqual((report["total_watch_rows"], report["inserted_watch_rows"], report["distinct_video_ids"]), (2, 2, 2))
+        self.assert_midnight_date("2026-02-02", "2026-02-03T03:01:07Z")
+        self.assertEqual(self.submit(200)["duplicate_watch_rows"], 2)
+        self.api("/api/settings/timezone?value=UTC", "POST")
+        self.assert_midnight_date("2026-02-03", "2026-02-03T03:01:07Z")
+        unknown, = [r for r in self.rows("history_events") if r["video_id"] == "imported002"]
+        self.assertEqual((unknown["time_precision"], unknown["watch_date"]), ("unknown", None))
+
+    def test_cli_extracted_html_uses_library_zone_and_normalizes_the_export_offset(self) -> None:
+        self.api("/api/settings/timezone?value=Asia%2FTokyo", "POST")
+        source = self.directory / "history" / "watch-history.html"
+        source.parent.mkdir(parents=True)
+        source.write_text(
+            'Watched <a href="https://youtube.com/watch">Missing</a><br>Jul 2, 2026, 2:10:00 PM PDT<br>'
+            'Watched <a href="https://youtu.be/imported001">Midnight</a><br>Jul 2, 2026, 2:10:00 PM PDT<br>',
+            encoding="utf-8",
+        )
+        with patch.object(cli, "configure_request_pacing"):
+            self.assertEqual(cli.main(["--config", str(self.path), "import-history"]), 0)
+        self.assertIn("1 rows scanned, 1 distinct videos", self.output.getvalue())
+        self.assert_midnight_date("2026-07-03", "2026-07-02T21:10:00Z")
+
+    def test_timezone_errors_do_not_replace_the_previous_library_setting(self) -> None:
+        with self.service.request("/api/settings/timezone?value=Not%2FAZone", method="POST") as response:
+            self.assertEqual(response.status, 400)
+        self.assertEqual(self.service.config["display_timezone"], "UTC")
+        self.assertEqual(core.local_date_for_utc_instant("", "UTC"), "")
+        self.assertEqual(core.local_date_for_utc_instant("2026-01-01T03:00:00", "America/Los_Angeles"), "2025-12-31")
+        self.assertEqual(core.local_date_for_utc_instant("not a date", "UTC"), "not a date")
+        self.assertEqual(core.local_date_for_utc_instant("2026-01-01T03:00:00Z", "Not/AZone"), "2026-01-01")

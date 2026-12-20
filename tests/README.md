@@ -150,6 +150,9 @@ Run the same midnight boundary through two different library timezones;
 compare the progress and remaining unmatched rows as well as the totals.
 For Takeout, span multiple pair batches with a collision at the boundary.
 Validate unmatched timestamps too, without loading unrelated playback data.
+Across [Admin ZIP and CLI folder imports](test_takeout_requests.py), check
+the local day on both sides of UTC midnight in History, the heatmap, Search
+and plugin snapshots. Reimport and change timezone without moving date-only plays.
 
 [Feed discovery](test_feed_discovery.py) exercises raw synthetic page sequences
 through the real worker and CLI write paths. Compare stored rows, tombstones,
@@ -287,7 +290,7 @@ move. Paths are repository-relative with forward slashes.
 - **Goal:** at least 95% of executable statements **and** branches across
   production Python, aiming for 100% of reachable behavior. No broad
   architectural rewrite before the safety net is ready.
-- **Current floor:** 89.6% statements and 82.9% branches independently.
+- **Current floor:** 89.7% statements and 83.0% branches independently.
   Raise these as durable gains land. Do not lower them or drop untested files
   for a green result. [The checker](check_coverage.py) inventories root Python,
   the application and Python scripts recursively, including unimported files.
