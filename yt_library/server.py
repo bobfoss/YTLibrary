@@ -171,6 +171,7 @@ COLLECTION_CARD_JS = load_template("collection-card.js")
 ENTITY_CARD_EXTENSIONS_JS = load_template("entity-card-extensions.js")
 SEARCH_RESULT_PRESENTATIONS_JS = load_template("search-result-presentations.js")
 HISTORY_WORKFLOW_JS = load_template("history-workflow.js")
+BROWSER_STATE_JS = load_template("browser-state.js")
 INDEX_JS = load_template("index.js")
 ADMIN_TRANSPORT_JS = load_template("admin-transport.js")
 ADMIN_JS = load_template("admin.js")
@@ -1090,6 +1091,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
                 HISTORY_WORKFLOW_JS,
                 "text/javascript; charset=utf-8",
             ),
+            "/browser-state.js": (BROWSER_STATE_JS, "text/javascript; charset=utf-8"),
             "/index.js": (INDEX_JS, "text/javascript; charset=utf-8"),
             "/admin-transport.js": (
                 ADMIN_TRANSPORT_JS,
@@ -2940,6 +2942,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             '<script src="/entity-card-extensions.js"></script>'
             '<script src="/search-result-presentations.js"></script>'
             '<script src="/history-workflow.js"></script>'
+            '<script src="/browser-state.js"></script>'
         )
         shell = template.replace("{{YTL_VERSION}}", __version__)
         shell = shell.replace("{{YTL_TITLE_SUFFIX}}", " - {{YTL_HEADING}}" if view_label else "")

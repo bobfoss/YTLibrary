@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
+const browserState = require('./browser-state');
 
 const source = fs.readFileSync(path.join(process.cwd(), 'yt_library/templates/index.js'), 'utf8');
 const browserSections = {
@@ -11,6 +12,7 @@ const browserSections = {
   playlists: {label: 'Playlists', detailLabel: 'Playlist'}, channels: {label: 'Channels', detailLabel: 'Channel'},
 };
 function load(context, ...names) {
+  context.browserState ??= browserState({ clearTimeout });
   context.browserSections = browserSections;
   context.searchScopes = Object.keys(browserSections).filter(kind => kind !== 'history');
   vm.createContext(context);
@@ -35,7 +37,7 @@ function setup() {
     paginationParams: () => new URLSearchParams('page=2'),
     appendUrlParams: (base, params) => `${base}?${params}`,
     applyPaginationParams: () => {},
-    pluginSearchFilters: new Map(), collectionFilterCounts: new Map(), filterPreferenceEnabled: () => false,
+    pluginSearchFilters: new Map(), filterPreferenceEnabled: () => false,
     syncPluginOptionGroups: () => {},
   };
   load(context, 'browserPluginSearchFilters', 'applyPluginSearchFilterLocation', 'appendPluginSearchFilterParams',
@@ -131,12 +133,12 @@ test('future plugin collection uses the shared title before fetch and rejects st
   let release;
   plugin.collection.fetch = () => new Promise(resolve => { release = resolve; });
   Object.assign(c, {
-    renderGeneration: 0, pendingPageBoundaryLanding: '', currentPage: 2, viewTop: {classList: {toggle() {}, remove() {}}},
+    pendingPageBoundaryLanding: '', currentPage: 2, viewTop: {classList: {toggle() {}, remove() {}}},
     meta: {}, empty: {}, grid: {replaceChildren() {}}, viewContext: {querySelector: () => null, replaceChildren() {}},
-    searchResultsRendered: true, cancelAdjacentPagePrefetch() {}, syncSearchFiltersForSelection() {},
+    searchResultsRendered: true, syncSearchFiltersForSelection() {},
     stopSearchProgress() {}, stopSearchMetaProgress() {}, unmountBrowserPage() {}, syncSidebarSelection() {},
     scopedVideoDetailSearchActive: () => false, showSearchProgress() {}, browserPluginHost: () => ({}),
-    browserPagePlugins: () => [{id: 'analysis'}], renderBrowserPage() {}, viewDataCache: new Map(),
+    browserPagePlugins: () => [{id: 'analysis'}], renderBrowserPage() {},
     prepareBrowserSearchResultPresentations: async () => new Map(), stopSearchFilterProgress() {},
     rightPanelListMetaHtml: () => '', searchResultsSortHtml: () => '', appendPluginSearchWarnings() {},
     renderCollectionSearchFilters() {}, refreshBrowserFilterCounts() {}, applyCardLayout() {},
@@ -190,7 +192,7 @@ test('opt-in search fields honor defaults and round-trip explicit selections thr
     pluginSearchVisibility: new Map(), defaultSearchMetaVisibility: {}, searchMetaVisibility: {},
     browserSearchPlugin: () => plugin, searchOptInKeys: () => [],
     searchSortOptions: new Set(['newest']), currentBrowserUrl: () => '/search',
-    rememberSearchUrl() {}, updateSearchUrl() {},
+    updateSearchUrl() {},
   });
   load(context, 'registerBrowserPluginSearchField', 'activeSearchFields', 'applicableSearchFields',
     'searchFieldParamValue', 'resetSearchMetaVisibility', 'applySearchLocation', 'applyMetaFilterParam',
@@ -286,7 +288,7 @@ test('home-only search field defaults keep scoped fields enabled and explicit ho
     applySearchPresetState() {}, pluginSearchVisibility: new Map(), searchOptInKeys: () => [],
     searchMetaVisibility: {},
     searchSortOptions: new Set(['newest']), currentBrowserUrl: () => '/search',
-    rememberSearchUrl() {}, updateSearchUrl() {},
+    updateSearchUrl() {},
   });
   load(context, 'registerBrowserPluginSearchField', 'activeSearchFields', 'applicableSearchFields',
     'searchFieldParamValue', 'applySearchLocation', 'applyMetaFilterParam', 'searchSortAllowed');
@@ -324,7 +326,7 @@ test('a saved empty video facet cannot disable Videos on the home page', () => {
     browserVideoFacetDefinition: item => item?.search?.videoFacet,
     browserVideoFacetState: () => facet, searchKindFacetKeys: () => [], searchOptInKeys: () => [],
     searchSortOptions: new Set(['newest']), currentBrowserUrl: () => '/search',
-    rememberSearchUrl() {}, updateSearchUrl() {},
+    updateSearchUrl() {},
   });
   load(context, 'defaultBrowserVideoFacetVisibility', 'resetSearchMetaVisibility', 'applySearchPresetState',
     'browserVideoFacetPresetBaseline', 'applySearchLocation', 'applyMetaFilterParam', 'searchSortAllowed',
@@ -616,7 +618,7 @@ test('optional provider counts update the shared facets without applying a stale
   });
   const renders = [];
   Object.assign(context, {
-    renderGeneration: 1, renderedSearchFilterPayload: {pluginFilterCounts: {music: {sample: 7}}},
+    renderedSearchFilterPayload: {pluginFilterCounts: {music: {sample: 7}}},
     browserVideoFilterPlugins: () => [plugin], browserPluginHost: () => ({}),
     fetchViewData: url => new Promise(resolve => {
       const params = new URL(url, 'http://example.test').searchParams;
@@ -629,6 +631,7 @@ test('optional provider counts update the shared facets without applying a stale
     renderCollectionSearchFilters: (collection, counts) => renders.push(counts),
   });
   load(context, 'fetchBrowserFilterCounts', 'refreshBrowserFilterCounts');
+  context.browserState.invalidateView();
   context.search.value = 'before';
   context.refreshBrowserFilterCounts(null, 'before', 1, 'q=before&video_type=livestream');
   context.search.value = 'after';
@@ -952,7 +955,7 @@ test('default-on result providers preserve an explicit off choice across Search 
     browserSearchPlugin: () => plugin, searchFields: [],
     searchOptInKeys: () => [], historyNavigationDate: '', pendingHistoryDate: '',
     searchSortOptions: new Set(['newest']), currentBrowserUrl: () => '/search',
-    rememberSearchUrl() {}, updateSearchUrl() {},
+    updateSearchUrl() {},
   });
   load(context, 'resetSearchMetaVisibility', 'setSearchKindFilter', 'applySearchLocation', 'applyMetaFilterParam', 'searchSortAllowed');
   context.applySearchPresetState = () => context.resetSearchMetaVisibility();

@@ -81,6 +81,29 @@ pages. A matching page alone does not verify the full eligible population.
 Use [the large-page baseline](../CODE_REVIEW.md#r9-give-search-one-typed-request-and-an-explicit-result-pipeline)
 when evaluating SQL changes.
 
+## Browser documents
+
+Use Node 24 and pnpm with this checkout's Python virtual environment. Install
+the locked, test-only dependencies once and run the suite from the repo root:
+
+```powershell
+pnpm --dir tests/browser install --frozen-lockfile --ignore-scripts
+pnpm --dir tests/browser test
+```
+
+[R10](browser/documents.test.js) loads the [offline handler's HTML, scripts
+and example responses](browser_fixture.py) in jsdom. Exercise public events
+with controlled clocks, fetches and event streams. Include missing and failing
+providers, rapid navigation, partial reads, canceled work that completes late,
+independent documents, back/forward restoration and interrupted Admin polling.
+Prefer event-driven tests over extracting functions or matching source text.
+
+[Istanbul](browser/coverage.js) instruments whole served assets and gates the
+state module and named integration scopes at 95% each for statements and
+branches. Update scopes with the owners. This supplements the dependency-free
+`tests/js` suite in unittest; it does not measure every renderer, installed
+plugins or browser layout. Test the real UI separately on an isolated service.
+
 ## Coverage contract
 
 Install [development requirements](../requirements-dev.txt) in this checkout.
@@ -98,7 +121,7 @@ move. Paths are repository-relative with forward slashes.
 - **Goal:** at least 95% of executable statements **and** branches across
   production Python, aiming for 100% of reachable behavior. No broad
   architectural rewrite before the safety net is ready.
-- **Current floor:** 80.7% statements and 72.5% branches independently.
+- **Current floor:** 80.9% statements and 72.6% branches independently.
   Raise these as durable gains land. Do not lower them or drop untested files
   for a green result. [The checker](check_coverage.py) inventories root Python,
   the application and Python scripts recursively, including unimported files.

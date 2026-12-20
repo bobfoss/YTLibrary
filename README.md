@@ -442,6 +442,7 @@ key or OAuth setup.
 See [Testing guidelines](AGENTS.md#testing-guidelines) for the full commands.
 The Python `unittest` suite includes browser JavaScript checks using Node.js.
 Tests use local fixtures, never real cookies, network requests or personal data.
+For browser changes also run the [full-document tests and JavaScript coverage gate](tests/README.md#browser-documents).
 
 ## Data Notes
 

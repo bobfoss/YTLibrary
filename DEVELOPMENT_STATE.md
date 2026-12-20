@@ -76,6 +76,10 @@ layout is not the current implementation map.
   The shared pager adds page numbers to the title, not the heading. Keep the
   prior page visible while loading and reject old responses, including after
   browser sleep and wake.
+- `templates/browser-state.js` owns document reads, prefetch, render generations,
+  tab Search retention and reusable request slots. Admin keeps separate status,
+  log and stream lifetimes. Run the [full-document tests](tests/README.md#browser-documents)
+  for these changes; the dependency-free Node suite alone is not that check.
 
 ## Optional integrations
 

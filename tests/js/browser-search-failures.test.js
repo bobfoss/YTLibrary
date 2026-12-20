@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
+const browserState = require('./browser-state');
 
 const source = fs.readFileSync(path.join(process.cwd(), 'yt_library/templates/index.js'), 'utf8');
 function load(context, ...names) {
@@ -27,16 +28,13 @@ function setup(fetch) {
     browserVideoFilterPlugins: () => [], browserClipFilterPlugins: () => [],
     browserClipFacetSearchActive: () => false,
     browserVideoSearchFieldPlugins: () => [], browserClipSearchFieldPlugins: () => [],
-    metaFilterParamValue: () => '', allMetaFiltersEnabled: () => true, adjacentPageCacheLimit: 6,
+    metaFilterParamValue: () => '', allMetaFiltersEnabled: () => true,
     fetchBrowserPluginSearches: async () => ({remaining: 50, coreOffset: 0, total: 0,
       totalIsExact: true, results: [], counts: {}, errors: []}),
     fetch,
   };
-  for (const name of ['omniSearchCache', 'omniMetaCountsCache', 'omniVideoTypeCountsCache',
-    'omniBroadcastStatusCountsCache', 'omniAiDisclosureCountsCache', 'omniVideoPluginFacetCountsCache',
-    'omniClipPluginFacetCountsCache', 'omniReactionCountsCache', 'omniCompletionCountsCache',
-    'omniPlaylistMembershipCountsCache', 'omniUploaderCategoryCountsCache']) context[name] = new Map();
-  return load(context, 'trimRequestCache', 'cachedRequest', 'videoSearchParams',
+  context.browserState = browserState();
+  return load(context, 'videoSearchParams',
     'appendVideoSearchFacetParams', 'fetchOmniSearch');
 }
 
@@ -50,13 +48,12 @@ test('partial search is explicit and is not cached as a complete result or facet
   assert.equal(partial.totalIsExact, false);
   assert.equal(partial.countsAreExact, false);
   assert.equal(partial.results[0].kind, 'video');
-  assert.equal(context.omniSearchCache.size, 0);
-  assert.equal(context.omniMetaCountsCache.size, 0);
+  assert.equal(context.browserState.reads.search.pages.size, 0);
   const recovered = await context.fetchOmniSearch('needle');
   assert.equal(recovered.total, 2);
   assert.equal(recovered.totalIsExact, true);
   assert.equal(recovered.metaCounts.videos.public, 2);
-  assert.equal(context.omniSearchCache.size, 1);
+  assert.equal(context.browserState.reads.search.pages.size, 1);
   await context.fetchOmniSearch('needle');
   assert.equal(calls, 2);
 });
@@ -99,7 +96,7 @@ test('restrictive search failures show the server explanation and are retryable'
   const context = setup(async () => ({ok: false, status: 503,
     json: async () => ({error: 'Video filter unavailable', message: 'Selected filter cannot be applied. Retry.'})}));
   await assert.rejects(context.fetchOmniSearch('needle'), /Selected filter cannot be applied/);
-  assert.equal(context.omniSearchCache.size, 0);
+  assert.equal(context.browserState.reads.search.pages.size, 0);
   context.fetch = async () => ({ok: false, status: 503, json: async () => { throw new Error('not json'); }});
   await assert.rejects(context.fetchOmniSearch('needle'), /Search failed: 503/);
 });
@@ -171,12 +168,11 @@ test('fatal search removes stale cards and pager but keeps author and sort contr
   assert.match(failure, /searchResultsSortHtml/);
   assert.match(failure, /grid.replaceChildren\(\)/);
   assert.match(failure, /renderPager\(\{ total: 0 \}\)/);
-  assert.match(failure, /generation !== renderGeneration/);
 });
 
 test('fatal-search recovery UI runs with unavailable plugin counts', async () => {
   const context = vm.createContext({
-    generation: 1, renderGeneration: 1, query: 'needle', collection: null,
+    generation: 1, browserState: { generation: 1 }, query: 'needle', collection: null,
     fetchOmniSearch: async () => { throw new Error('Selected filter cannot be applied'); },
     stopSearchFilterProgress: () => {}, stopSearchProgress: () => {}, searchResultsRendered: true,
     title: {}, meta: {}, empty: {}, grid: {replaceChildren() { this.cleared = true; }},

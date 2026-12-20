@@ -172,9 +172,7 @@ const logState = {
   keys: new Set(),
   total: 0,
   ready: false,
-  generation: 0,
-  loadingGeneration: null,
-  requestController: null,
+  request: window.YTLibraryBrowserState.requestSlot(),
 };
 const logPageSize = 100;
 const maxLiveLogRows = 500;
@@ -602,49 +600,33 @@ function applyLogs(data) {
 }
 
 function resetLogState() {
-  logState.requestController?.abort();
-  logState.requestController = null;
-  logState.generation += 1;
+  logState.request.cancel();
   logState.rows = [];
   logState.keys.clear();
   logState.total = 0;
   logState.ready = false;
-  logState.loadingGeneration = null;
   fields.logPanel.scrollTop = 0;
   renderLogs();
 }
 
 async function loadLogPage(reset = false) {
   if (reset) resetLogState();
-  const generation = logState.generation;
-  if (logState.loadingGeneration === generation) return;
   if (logState.ready && logState.rows.length >= logState.total) return;
-  logState.loadingGeneration = generation;
   const params = new URLSearchParams({
     limit: String(logPageSize),
     offset: String(logState.rows.length),
     source: selectedLogSource(),
     level: selectedLogLevel(),
   });
-  const controller = new AbortController();
-  logState.requestController = controller;
-  try {
-    const payload = await fetchStatusJson(
-      `/api/admin/logs?${params}`,
-      controller,
-      logRequestTimeoutMs,
-    );
-    if (generation !== logState.generation) return;
-    addLogRows(payload.rows || []);
-    logState.total = Math.max(Number(payload.total || 0), logState.rows.length);
-    logState.ready = true;
-    renderLogs();
-  } catch (error) {
-    if (error?.name !== 'AbortError') throw error;
-  } finally {
-    if (logState.loadingGeneration === generation) logState.loadingGeneration = null;
-    if (logState.requestController === controller) logState.requestController = null;
-  }
+  await logState.request.run(
+    controller => fetchStatusJson(`/api/admin/logs?${params}`, controller, logRequestTimeoutMs),
+    payload => {
+      addLogRows(payload.rows || []);
+      logState.total = Math.max(Number(payload.total || 0), logState.rows.length);
+      logState.ready = true;
+      renderLogs();
+    },
+  );
 }
 
 function loadMoreLogsIfNeeded() {
@@ -1222,13 +1204,13 @@ function renderServiceUnavailable(error) {
   fields.stopWorkerQueue.classList.remove('danger');
 }
 
-const runtimeStatusRequest = { controller: null, generation: 0, promise: null };
-const statusRequest = { controller: null, generation: 0, promise: null };
+const runtimeStatusRequest = window.YTLibraryBrowserState.requestSlot();
+const statusRequest = window.YTLibraryBrowserState.requestSlot();
 
-let operationPollTimer = null;
+let operationPoll = null;
 let operationPollsRemaining = 0;
-let queueEventStream = null;
-let logEventStream = null;
+const queueEvents = { field: fields.commonQueueCount, label: 'Queue', stream: null };
+const logEvents = { field: fields.logs, label: 'Log', stream: null };
 let adminPageSuspended = document.visibilityState === 'hidden';
 let resumeRefreshPromise = null;
 
@@ -1236,31 +1218,26 @@ function adminPageIsActive() {
   return !adminPageSuspended && document.visibilityState !== 'hidden';
 }
 
-function cancelStatusRequest(state) {
-  state.generation += 1;
-  state.controller?.abort();
-  state.controller = null;
-  state.promise = null;
-}
-
 function scheduleActionPolls() {
   operationPollsRemaining = Math.max(operationPollsRemaining, 10);
-  if (operationPollTimer !== null || !adminPageIsActive()) return;
-  const poll = () => {
-    operationPollTimer = null;
-    if (!adminPageIsActive()) return;
-    Promise.allSettled([
+  if (operationPoll || !adminPageIsActive()) return;
+  const cycle = {};
+  operationPoll = cycle;
+  const poll = async () => {
+    if (operationPoll !== cycle) return;
+    await Promise.allSettled([
       loadRuntimeStatus({ force: true }),
       loadStatus({ force: true }),
-    ])
-      .finally(() => {
-        operationPollsRemaining -= 1;
-        if (operationPollsRemaining > 0 && adminPageIsActive()) {
-          operationPollTimer = window.setTimeout(poll, 1000);
-        }
-      });
+    ]);
+    if (operationPoll !== cycle) return;
+    operationPollsRemaining -= 1;
+    if (operationPollsRemaining > 0 && adminPageIsActive()) {
+      cycle.timer = window.setTimeout(poll, 1000);
+    } else {
+      operationPoll = null;
+    }
   };
-  operationPollTimer = window.setTimeout(poll, 500);
+  cycle.timer = window.setTimeout(poll, 500);
 }
 
 async function fetchStatusJson(endpoint, controller, timeoutMs) {
@@ -1286,39 +1263,10 @@ async function fetchStatusJson(endpoint, controller, timeoutMs) {
   }
 }
 
-function runStatusRequest(state, endpoint, timeoutMs, apply, options = {}) {
-  const force = Boolean(options.force);
-  if (state.promise && !force) return state.promise;
-  if (force) cancelStatusRequest(state);
-
-  const generation = state.generation + 1;
-  const controller = new AbortController();
-  state.generation = generation;
-  state.controller = controller;
-  const promise = fetchStatusJson(endpoint, controller, timeoutMs)
-    .then(data => {
-      if (state.generation === generation) apply(data);
-      return data;
-    })
-    .catch(error => {
-      if (error?.name === 'AbortError' || state.generation !== generation) return null;
-      throw error;
-    })
-    .finally(() => {
-      if (state.generation !== generation) return;
-      state.controller = null;
-      state.promise = null;
-    });
-  state.promise = promise;
-  return promise;
-}
-
 function loadRuntimeStatus(options = {}) {
   const requestStartedAt = performance.now();
-  return runStatusRequest(
-    runtimeStatusRequest,
-    '/api/admin/runtime/status',
-    runtimeStatusRequestTimeoutMs,
+  return runtimeStatusRequest.run(
+    controller => fetchStatusJson('/api/admin/runtime/status', controller, runtimeStatusRequestTimeoutMs),
     data => {
       syncServerClock(data.service?.serverTime, requestStartedAt);
       renderRuntimeStatus(data);
@@ -1331,10 +1279,8 @@ function loadRuntimeStatus(options = {}) {
 }
 
 function loadStatus(options = {}) {
-  return runStatusRequest(
-    statusRequest,
-    '/api/admin/status?queue_limit=0&include_logs=0',
-    statusRequestTimeoutMs,
+  return statusRequest.run(
+    controller => fetchStatusJson('/api/admin/status?queue_limit=0&include_logs=0', controller, statusRequestTimeoutMs),
     render,
     options,
   );
@@ -2075,88 +2021,78 @@ for (const button of document.querySelectorAll('.save-cookie')) {
   button.addEventListener('click', () => saveCookieFile(button.dataset.cookieKind || '', button));
 }
 
-function connectQueueEvents() {
-  if (queueEventStream || !adminPageIsActive()) return;
-  const stream = new EventSource('/api/admin/queue/events');
-  queueEventStream = stream;
-  stream.addEventListener('queue_reset', event => {
-    const payload = JSON.parse(event.data);
-    resetQueueState(payload.total || 0);
-  });
-  stream.addEventListener('queue_snapshot', event => {
-    const payload = JSON.parse(event.data);
-    applyQueueSnapshot(payload.rows || [], payload.total || 0);
-  });
-  stream.addEventListener('queue_ready', event => {
-    const payload = JSON.parse(event.data);
-    queueState.ready = true;
-    queueState.total = Number(payload.total || queueState.rowsById.size);
-    fields.commonQueueCount.textContent = queueState.total;
-    scheduleQueueRender();
-  });
-  stream.addEventListener('queue_delta', event => {
-    applyQueueDelta(JSON.parse(event.data));
-  });
+function adminEvents(path, target, handlers) {
+  const stream = new EventSource(path);
+  for (const [type, receive] of Object.entries(handlers)) {
+    stream.addEventListener(type, event => {
+      if (stream === target.stream) receive(event);
+    });
+  }
   stream.onerror = () => {
-    if (queueEventStream !== stream) return;
-    fields.commonQueueCount.title = 'Queue event stream reconnecting';
+    if (stream === target.stream) target.field.title = target.label + ' event stream reconnecting';
   };
   stream.onopen = () => {
-    if (queueEventStream !== stream) return;
-    fields.commonQueueCount.title = '';
+    if (stream === target.stream) target.field.title = '';
   };
+  return stream;
 }
 
-function connectLogEvents() {
-  if (logEventStream || !adminPageIsActive()) return;
-  const stream = new EventSource('/api/admin/logs/events');
-  logEventStream = stream;
-  stream.addEventListener('log_reset', () => {
-    loadLogPage(true).catch(error => { fields.logs.title = error.message; });
+function connectAdminEventStreams() {
+  queueEvents.stream ??= adminEvents('/api/admin/queue/events', queueEvents, {
+    queue_reset(event) {
+      resetQueueState(JSON.parse(event.data).total || 0);
+    },
+    queue_snapshot(event) {
+      const payload = JSON.parse(event.data);
+      applyQueueSnapshot(payload.rows || [], payload.total || 0);
+    },
+    queue_ready(event) {
+      const payload = JSON.parse(event.data);
+      queueState.ready = true;
+      queueState.total = Number(payload.total || queueState.rowsById.size);
+      fields.commonQueueCount.textContent = queueState.total;
+      scheduleQueueRender();
+    },
+    queue_delta: event => applyQueueDelta(JSON.parse(event.data)),
   });
-  stream.addEventListener('log_delta', event => {
-    applyLogs(JSON.parse(event.data));
+  logEvents.stream ??= adminEvents('/api/admin/logs/events', logEvents, {
+    log_reset: () => loadLogPage(true).catch(error => { fields.logs.title = error.message; }),
+    log_delta: event => applyLogs(JSON.parse(event.data)),
   });
-  stream.onerror = () => {
-    if (logEventStream !== stream) return;
-    fields.logs.title = 'Log event stream reconnecting';
-  };
-  stream.onopen = () => {
-    if (logEventStream !== stream) return;
-    fields.logs.title = '';
-  };
 }
 
 function disconnectAdminEventStreams() {
-  queueEventStream?.close();
-  logEventStream?.close();
-  queueEventStream = null;
-  logEventStream = null;
+  for (const target of [queueEvents, logEvents]) {
+    const stream = target.stream;
+    target.stream = null;
+    stream?.close();
+  }
 }
 
 function suspendAdminPage() {
   adminPageSuspended = true;
   disconnectAdminEventStreams();
-  cancelStatusRequest(runtimeStatusRequest);
-  cancelStatusRequest(statusRequest);
-  logState.requestController?.abort();
-  if (operationPollTimer !== null) {
-    window.clearTimeout(operationPollTimer);
-    operationPollTimer = null;
-  }
+  runtimeStatusRequest.cancel();
+  statusRequest.cancel();
+  logState.request.cancel();
+  resumeRefreshPromise = null;
+  window.clearTimeout(operationPoll?.timer);
+  operationPoll = null;
 }
 
 function resumeAdminPage() {
   if (document.visibilityState === 'hidden') return;
   adminPageSuspended = false;
-  connectQueueEvents();
-  connectLogEvents();
+  connectAdminEventStreams();
   if (operationPollsRemaining > 0) scheduleActionPolls();
   if (resumeRefreshPromise) return;
-  resumeRefreshPromise = Promise.allSettled([
+  const refresh = Promise.allSettled([
     loadRuntimeStatus({ force: true }),
     loadStatus({ force: true }),
-  ]).finally(() => { resumeRefreshPromise = null; });
+  ]).finally(() => {
+    if (resumeRefreshPromise === refresh) resumeRefreshPromise = null;
+  });
+  resumeRefreshPromise = refresh;
 }
 
 updateCurrentDateTime();

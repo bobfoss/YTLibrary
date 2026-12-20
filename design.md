@@ -199,6 +199,23 @@ showing category facets. Detail navigation retains the last omni-search URL in
 session state so returning to Search restores the prior query, counts, filters,
 sort, and page.
 
+`browser-state.js` creates the document's request and cache owner. The last
+Search URL is tab-local (session storage with an in-memory fallback); theme
+is a device preference. Keep both out of result caches. A new render invalidates
+old DOM work and adjacent-page prefetch, not reusable reads. Search and History
+keep separate six-page caches; History activity, other views and channel tab
+counts have their own limits. A known zero is a cached count, not a miss.
+Native, video-provider and clip-provider snapshots use separate context keys;
+incomplete responses cannot seed them.
+
+Capture the read owner and request inputs before awaiting provider work.
+Refresh replaces the read owners together so late completions cannot populate
+new caches. Annotation saves invalidate detail and search reads; plugin
+`refreshSearch()` resets Search results and facets. Returning from browser
+page cache reloads the bootstrap unless it would discard an unsaved note.
+This is not an in-document library switch: a different library would also
+need a fresh navigation, preference and plugin context.
+
 The old named shortcuts such as Liked, Playlisted, Subscribed, and Terminated
 are not separate views or navigation entries. Their behavior is expressed by
 the applicable category facets. Playlist and channel group trees remain real
@@ -295,6 +312,12 @@ ordinary actions refresh status and schedule follow-up polling, queue stop
 updates its controls before the request, and restart-sensitive settings wait
 for a replacement service. Cookie replacement remains a separate raw-text
 request because its body and security handling are meaningfully different.
+
+Bootstrap, Admin runtime status (5 seconds), full status (30 seconds) and
+paged logs have independent request slots. A forced refresh cancels only the
+previous request in that slot. Check ownership on settlement even after abort.
+Suspending Admin retires both event streams and the current action-poll cycle;
+resume starts fresh requests. Queue snapshots and deltas are not status polls.
 
 SQLite is the source of truth for local state. Cached thumbnails and avatars are derived local assets. Cookie files, Takeout zips, databases, logs, and thumbnail folders are private runtime data and should remain uncommitted.
 

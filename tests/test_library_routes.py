@@ -65,6 +65,16 @@ class LibraryRouteTests(unittest.TestCase):
             self.assertEqual(response.headers.get_content_type(), "application/json")
             return json.load(response)
 
+    def test_full_browser_fixture_serves_both_shells_and_all_referenced_assets(self) -> None:
+        from tests.browser_fixture import fixture
+
+        browser = fixture(self.amber)
+        for path, entry in (("/search", "/index.js"), ("/admin", "/admin.js")):
+            with self.subTest(path=path):
+                self.assertIn(f'src="{entry}"', browser["pages"][path])
+                self.assertTrue(browser["scripts"][entry])
+        self.assertEqual(browser["responses"]["/api/history/search"]["totals"]["watch_rows"], 2)
+
     def test_identical_ids_agree_with_facets_detail_membership_and_history(self) -> None:
         for service, label, category, watches in (
             (self.amber, "Amber", "public", 2), (self.cobalt, "Cobalt", "unlisted", 1),

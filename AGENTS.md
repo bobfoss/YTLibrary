@@ -320,6 +320,8 @@ For schema, import, or worker changes, also verify a fresh temporary database in
 
 For UI changes, exercise the reported case and representative sibling views
 in a browser, including rapid changes, reload persistence and console errors.
+For browser state, assets and handlers run the [full-document tests](tests/README.md#browser-documents)
+alongside unittest; its built-in Node wrapper does not include the DOM suite.
 For docs-only work, check links and examples against the current contract;
 no service restart or live-data change is needed.
 

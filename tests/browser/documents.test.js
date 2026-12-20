@@ -1,0 +1,820 @@
+const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
+const path = require('node:path');
+const test = require('node:test');
+const { Script } = require('node:vm');
+const { JSDOM, VirtualConsole } = require('jsdom');
+
+const cwd = path.resolve(__dirname, '../..');
+const python = path.join(cwd, '.venv', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
+const { pages, scripts, responses } = JSON.parse(execFileSync(python, ['-m', 'tests.browser_fixture'], {
+  cwd, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024,
+}));
+const coverage = require('./coverage');
+test.after(coverage.check);
+const assets = new Map(Object.entries(scripts).map(([src, code]) => [src, coverage.compile(src, code)]));
+const settle = () => new Promise(resolve => setImmediate(resolve));
+
+async function open(t, route, options = {}) {
+  const errors = [];
+  const virtualConsole = new VirtualConsole();
+  virtualConsole.on('jsdomError', error => errors.push(error.detail || error));
+  virtualConsole.on('error', (...args) => errors.push(args));
+  const dom = new JSDOM(pages[route === '/admin' ? '/admin' : '/search'], {
+    url: 'http://library.test' + route, runScripts: 'outside-only', pretendToBeVisual: true, virtualConsole,
+  });
+  const { window } = dom;
+  window.__coverage__ = coverage.hits;
+  t.after(() => {
+    window.close();
+    assert.deepEqual(errors, []);
+  });
+  const { document } = window;
+  const $ = selector => document.querySelector(selector);
+  const clicks = selector => {
+    const element = $(selector);
+    assert.ok(element, selector);
+    element.click();
+  };
+  const pending = [];
+  const streams = [];
+  const timers = new Map();
+  let timerId = 0;
+  function schedule(callback, delay, repeat = false) {
+    timers.set(++timerId, { callback, delay: delay || 0, repeat });
+    return timerId;
+  }
+  async function tick(ms, repeat = false) {
+    for (const [id, timer] of [...timers]) {
+      if (timer.delay !== ms || timer.repeat !== repeat || !timers.has(id)) continue;
+      if (!repeat) timers.delete(id);
+      timer.callback();
+    }
+    await settle();
+  }
+  Object.assign(window, {
+    // Keep both fixture watches in the current heatmap, regardless of the host clock.
+    Date: class extends Date {
+      static now() { return Date.UTC(2026, 11, 20, 12); }
+      constructor(...args) { super(...(args.length ? args : [Date.UTC(2026, 11, 20, 12)])); }
+    },
+    setTimeout: schedule, clearTimeout: id => timers.delete(id),
+    setInterval: (cb, delay) => schedule(cb, delay, true), clearInterval: id => timers.delete(id),
+    requestAnimationFrame: cb => schedule(cb, 16), cancelAnimationFrame: id => timers.delete(id),
+    CSS: { escape: value => value },
+    matchMedia: () => ({ matches: false, addEventListener() {} }),
+    ResizeObserver: class { observe() {} },
+    EventSource: class extends window.EventTarget {
+      constructor(url) { super(); this.url = url; streams.push(this); }
+      close() { this.closed = true; }
+      send(type, data) { this.dispatchEvent(new window.MessageEvent(type, { data: JSON.stringify(data) })); }
+    },
+    fetch: (href, init = {}) => {
+      const { pathname, searchParams } = new URL(href, window.location);
+      const { resolve, reject, promise } = Promise.withResolvers();
+      const request = {
+        path: pathname, params: searchParams, ...init, reject,
+        reply(payload = responses[pathname], status = 200) {
+          assert.notEqual(payload, undefined, pathname);
+          resolve({ ok: status === 200, status,
+            json: async () => typeof payload === 'string' ? JSON.parse(payload) : structuredClone(payload) });
+        },
+      };
+      pending.push(request);
+      if (pathname === '/api/bootstrap' && !options.holdBootstrap) request.reply();
+      return promise;
+    },
+  });
+  window.HTMLElement.prototype.scrollIntoView = () => {};
+  function requests(path) { return pending.filter(request => request.path === '/api/' + path); }
+  function last(path) {
+    const request = requests(path).at(-1);
+    assert.ok(request, path + ': ' + JSON.stringify(pending.map(req => req.path)) + ' ' + $('#view-meta')?.textContent);
+    return request;
+  }
+  const context = dom.getInternalVMContext();
+  options.setup?.(window);
+  for (const script of document.scripts) {
+    const src = script.getAttribute('src');
+    (src ? assets.get(src) : new Script(script.textContent)).runInContext(context);
+    if (!src) Object.assign(window.YT_LIBRARY_CONFIG, options.config);
+  }
+  await settle();
+  await tick(16);
+  return { window, document, $, click: clicks, last, requests, tick, streams,
+    timer: ms => [...timers.values()].find(item => item.delay === ms && !item.repeat)?.callback };
+}
+
+test('search renders grouped matches, History keeps both watches', async t => {
+  const { $, click, last } = await open(t, '/search?q=session');
+  last('search').reply();
+  await settle();
+  assert.match($('#grid').textContent, /Amber session/);
+  assert.equal($('#grid').querySelectorAll('.card').length, 1);
+  assert.equal(last('search').params.get('group_video_matches'), '1');
+  click('#history-nav');
+  await settle();
+  last('history/search').reply();
+  last('history/activity').reply();
+  await settle();
+  assert.match($('#view-meta').textContent, /2 history events/);
+  assert.equal($('#grid').querySelectorAll('.history-card').length, 2);
+  assert.ok($('.history-heatmap'));
+  assert.equal($('[data-search-meta-filter]'), null);
+});
+
+test('Admin starts two polls and two streams', async t => {
+  const { $, last, streams } = await open(t, '/admin');
+  last('admin/runtime/status').reply();
+  last('admin/status').reply();
+  last('admin/cookies/status').reply();
+  await settle();
+  assert.equal(streams.length, 2);
+  assert.match($('#serviceStatus').textContent, /^Running/);
+  streams[0].send('queue_reset', { total: 2 });
+  streams[0].send('queue_snapshot', { rows: [{ queue_id: 7 }, { queue_id: 8 }], total: 2 });
+  streams[0].send('queue_ready', { total: 2 });
+  streams[0].send('queue_delta', { removals: [7], total: 1 });
+  assert.equal($('#commonQueueCount').textContent, '1');
+});
+
+const publicFilter = '[data-search-meta-filter="videos:public"]';
+function searchResult(title, extra = {}) {
+  const payload = structuredClone(responses['/api/search']);
+  payload.results[0].item.title = title;
+  payload.results[0].item.metadata_title = title;
+  return { ...payload, ...extra };
+}
+
+async function input(page, value) {
+  const search = page.$('#search');
+  search.value = value;
+  search.dispatchEvent(new page.window.Event('input', { bubbles: true }));
+  await page.tick(250);
+  await page.tick(16);
+}
+
+test('newer queries win even when the old request finishes last', async t => {
+  const page = await open(t, '/search?q=old');
+  const { last, $, requests } = page;
+  const old = last('search');
+  await input(page, 'new');
+  assert.equal(requests('search').length, 2);
+  last('search').reply(searchResult('New result'));
+  await settle();
+  old.reply(searchResult('Wrong result'));
+  await settle();
+  assert.equal($('#grid .playlist-title').textContent, 'New result');
+  assert.ok($('#loading-status').hidden);
+});
+
+test('rapid filter changes retain counts and reuse the original page', async t => {
+  const { $, click, last, requests } = await open(t, '/search?q=session');
+  last('search').reply();
+  await settle();
+  const count = () => $(publicFilter).parentElement.querySelector('.meta-filter-count').textContent;
+  const initial = count();
+  assert.match(initial, /1/);
+  click(publicFilter);
+  await settle();
+  const filtered = last('search');
+  assert.equal(requests('search').length, 2);
+  assert.match($('#grid').textContent, /Amber session/);
+  click(publicFilter);
+  await settle();
+  assert.equal(requests('search').length, 2);
+  filtered.reply({ ...responses['/api/search'], total: 0, results: [], metaCounts: {} });
+  await settle();
+  assert.ok($(publicFilter).checked);
+  assert.match($('#grid').textContent, /Amber session/);
+  click(publicFilter);
+  await settle();
+  assert.equal(count(), initial);
+  assert.equal($('#grid .card'), null);
+});
+
+test('failed and partial responses are retried without reusing incomplete counts', async t => {
+  const page = await open(t, '/search?q=one');
+  const { last, $, requests } = page;
+  last('search').reply({ message: 'offline' }, 503);
+  await settle();
+  assert.equal($('#empty').textContent, 'offline');
+  assert.equal($('#view-title').textContent, 'Search unavailable');
+  await input(page, 'one');
+  last('search').reply(searchResult('Partial', {
+    pluginErrors: [{ id: 'example', message: 'offline' }], metaCounts: {},
+  }));
+  await settle();
+  assert.match($('#view-meta').textContent, /incomplete/);
+  assert.match($('#grid').textContent, /Partial/);
+  await input(page, 'one');
+  last('search').reply();
+  await settle();
+  assert.equal(requests('search').length, 3);
+  assert.match($('#grid').textContent, /Amber session/);
+  assert.doesNotMatch($('#view-meta').textContent, /incomplete/);
+  assert.ok($(publicFilter));
+});
+
+async function traverse(page, direction) {
+  const moved = new Promise(resolve => page.window.addEventListener('popstate', resolve, { once: true }));
+  page.window.history[direction]();
+  await page.tick(0);
+  await page.tick(0);
+  await page.tick(0);
+  await moved;
+  await settle();
+  await page.tick(16);
+}
+
+test('back and forward restore the query, filters, layout and cached history', { timeout: 5000 }, async t => {
+  const page = await open(t, '/search?q=session', { config: { searchCardLayout: 'detailed' } });
+  const { click, $, last, requests } = page;
+  last('search').reply();
+  await settle();
+  click(publicFilter);
+  await settle();
+  last('search').reply();
+  await settle();
+  const href = page.window.location.href;
+  click('#history-nav');
+  await settle();
+  last('history/search').reply();
+  last('history/activity').reply();
+  await settle();
+  await traverse(page, 'back');
+  assert.equal(page.window.location.href, href);
+  assert.equal($('#search').value, 'session');
+  assert.equal($(publicFilter).checked, false);
+  assert.equal($('.card-layout-button.active').dataset.cardLayout, 'detailed');
+  await traverse(page, 'forward');
+  assert.equal(page.window.location.pathname, '/history');
+  assert.ok($('.history-heatmap'));
+  assert.equal(requests('history/search').length, 1);
+  assert.equal(requests('history/activity').length, 1);
+});
+
+for (const target of ['videos/example0001', 'clips/UgkxExampleClip']) {
+  test(target + ' hides filters and restores tab search without another detail request', async t => {
+    const seed = '/search?q=session&sort=title';
+    const { click, window, $, last, requests, tick } = await open(t, '/' + target, {
+      setup: win => win.sessionStorage.setItem('yt-library-retained-search-url', seed),
+    });
+    last(target).reply();
+    await settle();
+    assert.ok($('#search-filters').hidden);
+    assert.equal($('[data-search-meta-filter]'), null);
+    assert.equal(requests('search').length, 0);
+    assert.match($('#grid').textContent, /Amber/);
+    click('#search-nav');
+    await tick(16);
+    assert.equal(window.location.pathname + window.location.search, seed);
+    assert.equal(last('search').params.get('q'), 'session');
+    assert.equal(last('search').params.get('sort'), 'title');
+    assert.equal(requests(target).length, 1);
+  });
+}
+
+test('refresh separates playlist counts from the old read, even before the fresh response', async t => {
+  const page = await open(t, '/playlists/PLexample?q=session');
+  const { $, last, click, requests } = page;
+  const path = 'playlists/PLexample/videos';
+  last('playlists/PLexample').reply();
+  last(path).reply();
+  await settle();
+  await input(page, '');
+  const old = last(path);
+  click('#refresh');
+  await settle();
+  assert.equal(requests('bootstrap').length, 2);
+  const fresh = last(path);
+  assert.notEqual(fresh, old);
+  old.reply({ ...responses['/api/' + path], reactionCounts: { liked: 99 } });
+  await settle();
+  last('playlists/PLexample').reply();
+  fresh.reply();
+  await settle();
+  const liked = $('[data-search-meta-filter="reactions:liked"]');
+  assert.ok(liked);
+  assert.doesNotMatch(liked.parentElement.textContent, /99/);
+});
+
+test('immediate resume starts fresh polls; timers stay independent and late completions stay silent', async t => {
+  const { $, window, last, requests, tick, streams } = await open(t, '/admin');
+  const runtime = 'admin/runtime/status';
+  const full = 'admin/status';
+  const before = last(runtime);
+  const previous = last(full);
+  await tick(5000, true);
+  assert.equal(requests(runtime).length, 1);
+  window.dispatchEvent(new window.Event('pagehide'));
+  assert.ok(before.signal.aborted && previous.signal.aborted && streams.every(stream => stream.closed));
+  await tick(30000, true);
+  assert.equal(requests(full).length, 1);
+  window.dispatchEvent(new window.Event('pageshow'));
+  window.dispatchEvent(new window.Event('online'));
+  assert.equal(requests(runtime).length, 2);
+  assert.equal(requests(full).length, 2);
+  last(runtime).reply();
+  last(full).reply();
+  await settle();
+  const status = $('#serviceStatus').textContent;
+  before.reply({ service: { status: 'stopped', pid: 3 } });
+  previous.reject(new Error('stale'));
+  await settle();
+  assert.equal($('#serviceStatus').textContent, status);
+  await tick(5000, true);
+  assert.equal(requests(runtime).length, 3);
+  assert.equal(requests(full).length, 2);
+  await tick(30000, true);
+  assert.equal(requests(full).length, 3);
+});
+
+test('a closed event stream cannot reset a newer queue or log page', async t => {
+  const { $, window, last, streams, requests } = await open(t, '/admin');
+  last('admin/status').reply();
+  last('admin/runtime/status').reply();
+  await settle();
+  window.dispatchEvent(new window.Event('pagehide'));
+  window.dispatchEvent(new window.Event('pageshow'));
+  assert.equal(streams.length, 4);
+  streams[2].send('queue_reset', { total: 1 });
+  streams[0].send('queue_delta', { total: 88 });
+  streams[1].send('log_reset');
+  assert.equal($('#commonQueueCount').textContent, '1');
+  assert.equal(requests('admin/logs').length, 0);
+});
+
+test('channel History and lazy counts share zero, retry failures and keep the active total', async t => {
+  const { $, click, last, requests } = await open(t, '/channels/UCexample');
+  last('channels/UCexample').reply();
+  await settle();
+  last('history/activity').reply();
+  last('history/search').reply();
+  await settle();
+  assert.match($('[data-channel-tab="history"]').textContent, /2/);
+  last('channels/UCexample/videos').reply({ total: 0 });
+  last('channels/UCexample/playlists').reject(new Error('unavailable'));
+  await settle();
+  assert.match($('[data-channel-tab="playlisted-videos"]').textContent, /\(0\)/);
+  click('[data-channel-tab="playlists"]');
+  await settle();
+  last('channels/UCexample/playlists').reply();
+  await settle();
+  assert.equal(requests('history/search').length, 1);
+  assert.equal(requests('channels/UCexample/videos').length, 1);
+  assert.match($('[data-channel-tab="playlists"]').textContent, /1/);
+});
+
+test('Admin recovers from HTTP, timeout and forced request failures, without overlapping polls', async t => {
+  const { $, last, requests, tick, window, streams, document } = await open(t, '/admin');
+  const path = 'admin/runtime/status';
+  const full = 'admin/status';
+  last(path).reply({}, 503);
+  last(full).reply();
+  await settle();
+  assert.equal($('#serviceStatus').textContent, 'Unavailable');
+  await tick(5000, true);
+  const slow = last(path);
+  await tick(5000, true);
+  assert.equal(requests(path).length, 2);
+  await tick(5000);
+  assert.ok(slow.signal.aborted);
+  slow.reject(new window.DOMException('Aborted', 'AbortError'));
+  await settle();
+  assert.match($('#serviceStatus').title, /timed out/);
+  await tick(5000, true);
+  const cancelled = last(path);
+  window.dispatchEvent(new window.Event('online'));
+  assert.ok(cancelled.signal.aborted);
+  cancelled.reject(new window.DOMException('Aborted', 'AbortError'));
+  last(path).reply();
+  last(full).reply();
+  await settle();
+  assert.match($('#serviceStatus').textContent, /^Running/);
+  assert.equal(streams.length, 2);
+  Object.defineProperty(document, 'visibilityState', { value: 'hidden' });
+  document.dispatchEvent(new window.Event('visibilitychange'));
+  window.dispatchEvent(new window.Event('online'));
+  assert.equal(streams.length, 2);
+});
+
+test('log reset cancels a page, ignores stale rows, coalesces scrolling and allows retry', async t => {
+  const { $, streams, window, last, requests } = await open(t, '/admin');
+  const logs = streams[1];
+  const scroll = () => $('#logPanel').dispatchEvent(new window.Event('scroll'));
+  logs.send('log_reset');
+  const stale = last('admin/logs');
+  scroll();
+  assert.equal(requests('admin/logs').length, 1);
+  $('#logLevelFilter').dispatchEvent(new window.Event('change'));
+  assert.ok(stale.signal.aborted);
+  stale.reply({ rows: [{ id: 1, message: 'old' }], total: 1 });
+  last('admin/logs').reject(new Error('offline'));
+  await settle();
+  assert.equal($('#logs').title, 'offline');
+  scroll();
+  last('admin/logs').reply({ rows: [{ id: 2, message: 'fresh' }], total: 2 });
+  await settle();
+  assert.doesNotMatch($('#logs').textContent, /old/);
+  assert.match($('#logs').textContent, /fresh/);
+  scroll();
+  assert.equal(last('admin/logs').params.get('offset'), '1');
+  last('admin/logs').reply({});
+  await settle();
+  scroll();
+  assert.equal(requests('admin/logs').length, 4);
+  logs.send('log_delta', {});
+  logs.send('log_reset');
+  last('admin/logs').reject(new Error('reset failed'));
+  await settle();
+  assert.equal($('#logs').title, 'reset failed');
+});
+
+test('adjacent prefetch shares the pending page and does not keep warming after navigation', async t => {
+  const page = await open(t, '/search?q=session&page=2');
+  const { $, last, tick, requests, click } = page;
+  const size = Number(last('search').params.get('limit'));
+  const payload = searchResult('Second', { total: 3 * size });
+  last('search').reply(payload);
+  await settle();
+  assert.match(page.document.title, /2/);
+  await tick(150);
+  const warm = last('search');
+  assert.equal(warm.params.get('offset'), String(2 * size));
+  assert.equal($('#loading-status').hidden, false);
+  click('#bottom-pager [data-page="3"]');
+  await settle();
+  assert.equal(requests('search').length, 2);
+  warm.reply(searchResult('Third', { total: 3 * size }));
+  await settle();
+  assert.equal(requests('search').length, 2);
+  assert.equal($('#grid .playlist-title').textContent, 'Third');
+  click('#history-nav');
+  await settle();
+  await tick(150);
+  assert.equal(requests('search').length, 2);
+});
+
+test('page eviction skips pending reads and failed speculative pages can retry', async t => {
+  const page = await open(t, '/search?q=old');
+  const { $, requests, last, tick } = page;
+  const first = last('search');
+  for (let i = 0; i < 7; i++) {
+    await input(page, 'query' + i);
+    last('search').reply({ total: 500, results: [] });
+    await settle();
+  }
+  await tick(150);
+  last('search').reject(new Error('speculative'));
+  await settle();
+  assert.ok($('#loading-status').hidden);
+  await input(page, 'old');
+  assert.equal(requests('search').length, 9);
+  first.reply(searchResult('Kept'));
+  await settle();
+  assert.equal($('#grid .playlist-title').textContent, 'Kept');
+  await input(page, 'query0');
+  assert.equal(requests('search').length, 10);
+});
+
+test('annotations invalidate detail and Search while retaining tab navigation without storage', async t => {
+  const page = await open(t, '/search?q=session', {
+    setup: window => Object.defineProperty(window, 'sessionStorage', { get() { throw new Error('blocked'); } }),
+  });
+  const { window, last, requests, click, tick, $ } = page;
+  last('search').reply();
+  await settle();
+  window.history.pushState({}, '', '/videos/example0001');
+  window.dispatchEvent(new window.PopStateEvent('popstate'));
+  await settle();
+  const path = 'videos/example0001';
+  last(path).reply();
+  await settle();
+  $('[data-annotation-editor] textarea').value = 'new note';
+  click('[data-annotation-editor] button[type=submit]');
+  last('annotations/video/example0001').reply({ note: 'new note' });
+  await settle();
+  assert.equal(requests(path).length, 2);
+  last(path).reply({ ...responses['/api/' + path], note: 'new note' });
+  await settle();
+  assert.equal($('[data-annotation-editor] textarea').value, 'new note');
+  click('#search-nav');
+  await tick(16);
+  assert.equal(requests('search').length, 2);
+  assert.equal(last('search').params.get('q'), 'session');
+});
+
+test('a failed refresh preserves the last result and allows a later complete refresh', async t => {
+  const { $, click, last, tick } = await open(t, '/search?q=session', { holdBootstrap: true });
+  last('bootstrap').reply({ plugins: [] });
+  await settle();
+  await tick(16);
+  last('search').reply();
+  await settle();
+  click('#refresh');
+  last('bootstrap').reply({}, 500);
+  await settle();
+  assert.equal($('#refresh').disabled, false);
+  assert.match($('#grid').textContent, /Amber session/);
+  click('#refresh');
+  last('bootstrap').reply({});
+  await settle();
+  last('search').reply(searchResult('Updated'));
+  await settle();
+  assert.equal($('#grid .playlist-title').textContent, 'Updated');
+});
+
+test('inactive channel History count retries and a late old tab count cannot seed refreshed tabs', async t => {
+  const { $, click, last, requests } = await open(t, '/channels/UCexample?tab=playlists');
+  const channel = 'channels/UCexample';
+  last(channel).reply();
+  await settle();
+  last(channel + '/playlists').reply();
+  await settle();
+  const previous = last('history/search');
+  assert.equal(previous.params.get('limit'), '1');
+  click('#refresh');
+  await settle();
+  previous.reply({ totals: { watch_rows: 87 } });
+  await settle();
+  last(channel).reply();
+  await settle();
+  last(channel + '/playlists').reply();
+  await settle();
+  assert.equal(requests('history/search').length, 2);
+  last('history/search').reply({}, 500);
+  await settle();
+  assert.doesNotMatch($('[data-channel-tab="history"]').textContent, /87/);
+  click('[data-channel-tab="history"]');
+  await settle();
+  last('history/search').reply();
+  last('history/activity').reply();
+  await settle();
+  assert.match($('[data-channel-tab="history"]').textContent, /2/);
+});
+
+test('Admin stream errors and action polls follow the active document', async t => {
+  const { $, window, streams, last, tick, click, requests, timer } = await open(t, '/admin');
+  const [queue, logs] = streams;
+  for (const [stream, selector] of [[queue, '#commonQueueCount'], [logs, '#logs']]) {
+    stream.onerror();
+    assert.match($(selector).title, /reconnecting/);
+    stream.onopen();
+    assert.equal($(selector).title, '');
+  }
+  queue.send('queue_reset', {});
+  queue.send('queue_snapshot', {});
+  queue.send('queue_ready', {});
+  logs.send('log_reset');
+  last('admin/logs').reject(new window.DOMException('Stopped', 'AbortError'));
+  await settle();
+  click('#scanPlaylists');
+  last('admin/playlists/start').reply({});
+  await settle();
+  const oldTimer = timer(500);
+  click('#scanPlaylists');
+  last('admin/playlists/start').reply({});
+  await settle();
+  assert.equal(timer(500), oldTimer);
+  window.dispatchEvent(new window.Event('pagehide'));
+  for (const stream of [queue, logs]) {
+    stream.onerror();
+    stream.onopen();
+  }
+  assert.equal($('#commonQueueCount').title, '');
+  window.dispatchEvent(new window.Event('pageshow'));
+  const before = requests('admin/status').length;
+  await oldTimer();
+  assert.equal(requests('admin/status').length, before);
+  await tick(500);
+  assert.equal(requests('admin/status').length, before + 1);
+  const stale = last('admin/status');
+  window.dispatchEvent(new window.Event('pagehide'));
+  window.dispatchEvent(new window.Event('pageshow'));
+  stale.reply();
+  requests('admin/runtime/status').at(-2).reply();
+  await settle();
+  await tick(1000);
+  assert.equal(requests('admin/status').length, before + 2);
+  for (let i = 0; i < 10; i++) {
+    await tick(i === 0 ? 500 : 1000);
+    last('admin/runtime/status').reply();
+    last('admin/status').reply();
+    await settle();
+  }
+  await tick(1000);
+  assert.equal(requests('admin/status').length, before + 12);
+});
+
+test('scoped and broad searches accept sparse and contributed counts', async t => {
+  const page = await open(t, '/videos?q=session');
+  const { last, window, click, $, tick } = page;
+  const metaCounts = { videoPlugins: { example: { present: 1 } }, clipPlugins: { other: { absent: 2 } } };
+  last('search').reply(searchResult('Scoped', { metaCounts }));
+  await settle();
+  await input(page, 'test');
+  assert.equal(window.sessionStorage.length, 0);
+  last('search').reply({ results: [], total: 0 });
+  await settle();
+  window.history.pushState({}, '', '/playlists/PLexample');
+  window.dispatchEvent(new window.PopStateEvent('popstate'));
+  await settle();
+  const path = 'playlists/PLexample/videos';
+  last('playlists/PLexample').reply();
+  last(path).reply({ total: 0, results: [], resultsIncomplete: true });
+  await settle();
+  await input(page, 'one');
+  last(path).reply({ total: 0, results: [], metaCounts });
+  await settle();
+  await input(page, 'two');
+  last(path).reply({ total: 0, results: [] });
+  await settle();
+  click('#search-nav');
+  await tick(16);
+  assert.equal(window.location.pathname, '/search');
+  last('search').reply();
+  await settle();
+  assert.ok($(publicFilter));
+});
+
+test('independent channel tabs retry a failed count and handle a zero fallback', async t => {
+  const { $, click, last, requests } = await open(t, '/channels/UCexample?tab=playlists');
+  last('channels/UCexample').reply();
+  await settle();
+  last('channels/UCexample/playlists').reply();
+  await settle();
+  last('history/search').reply({}, 503);
+  await settle();
+  click('[data-channel-tab="playlisted-videos"]');
+  await settle();
+  last('videos').reply({ total: 0, results: [] });
+  await settle();
+  assert.equal(requests('history/search').length, 2);
+  last('history/search').reply({});
+  await settle();
+  assert.match($('[data-channel-tab="history"]').textContent, /\(0\)/);
+});
+
+test('back-forward cache restore rejects the old bootstrap, results and loading cleanup', async t => {
+  const { window, $, last, tick, requests } = await open(t, '/search?q=session', { holdBootstrap: true });
+  const hide = () => window.dispatchEvent(new window.PageTransitionEvent('pagehide', { persisted: true }));
+  const show = () => window.dispatchEvent(new window.PageTransitionEvent('pageshow', { persisted: true }));
+  const initial = last('bootstrap');
+  hide();
+  show();
+  initial.reply();
+  await settle();
+  assert.equal(requests('search').length, 0);
+  assert.equal($('#refresh').disabled, true);
+  last('bootstrap').reply();
+  await settle();
+  await tick(16);
+  const stale = last('search');
+  hide();
+  show();
+  last('bootstrap').reply();
+  await settle();
+  await tick(16);
+  last('search').reply(searchResult('Cobalt', { metaCounts: { videos: { public: 2 } } }));
+  await settle();
+  stale.reply(searchResult('Amber', { metaCounts: { videos: { public: 87 } } }));
+  await settle();
+  assert.equal(requests('search').length, 2);
+  assert.equal($('#grid .playlist-title').textContent, 'Cobalt');
+  assert.equal($(publicFilter).parentElement.querySelector('.meta-filter-count').textContent, '2');
+  assert.equal($('#refresh').disabled, false);
+});
+
+test('a plugin refresh starts a new search and stale results cannot seed its facets', async t => {
+  const { window, $, last, tick, requests } = await open(t, '/search?q=session', { holdBootstrap: true });
+  let host;
+  window.YTLibraryBrowserPlugins.register({
+    id: 'example',
+    search: { label: 'Example', defaultEnabled: true, fetch: async (_, api) => {
+      host = api;
+      return { total: 0, results: [] };
+    } },
+  });
+  last('bootstrap').reply({ plugins: [{ id: 'example', enabled: true, state: 'ready' }] });
+  await settle();
+  await tick(16);
+  const stale = last('search');
+  const fresh = host.refreshSearch();
+  await tick(16);
+  assert.equal(requests('search').length, 2);
+  stale.reply(searchResult('Old', { metaCounts: { videos: { public: 77 } } }));
+  await settle();
+  last('search').reply();
+  await fresh;
+  assert.equal($('#grid .playlist-title').textContent, 'Amber session');
+  assert.equal($(publicFilter).parentElement.querySelector('.meta-filter-count').textContent, '1');
+});
+
+test('group memberships and restored disclosure survive load; a detail error can be retried', async t => {
+  const page = await open(t, '/videos/example0001', {
+    holdBootstrap: true, config: { navigationGroupTreeCollapsed: ['channel-group:top'] },
+  });
+  const { $, click, last } = page;
+  const groups = [
+    { group_key: 'top', name: 'Parent' }, { group_key: 'other', name: 'Sibling' },
+    { group_key: 'sub', parent_key: 'top', name: 'Child' },
+  ];
+  const bootstrap = {
+    groups, channelGroups: groups,
+    memberships: ['p1', 'p2'].map(playlist_id => ({ group_key: 'sub', playlist_id })),
+    channelMemberships: ['a', 'b'].map(channel_id => ({ group_key: 'sub', channel_id })),
+  };
+  const path = 'videos/example0001';
+  last('bootstrap').reply(bootstrap);
+  await settle();
+  assert.equal($('[data-group-tree-toggle="channel-group:top"]').getAttribute('aria-expanded'), 'false');
+  assert.equal($('[data-group-key="top"] .count').textContent, '2');
+  for (const [error, expected] of [
+    [{ message: 'missing' }, 'missing'], [{ error: 'not found' }, 'not found'], [{}, 'View fetch failed: 404'],
+  ]) {
+    last(path).reply(error, 404);
+    await settle();
+    assert.equal($('#empty').textContent, expected);
+    click('#refresh');
+    last('bootstrap').reply(bootstrap);
+    await settle();
+  }
+  last(path).reply('not json', 502);
+  await settle();
+  assert.equal($('#empty').textContent, 'View fetch failed: 502');
+  click('#refresh');
+  last('bootstrap').reply(bootstrap);
+  await settle();
+  last(path).reply();
+  await settle();
+  assert.match($('#grid').textContent, /Amber session/);
+});
+
+test('a restored document keeps an unsaved note intact', async t => {
+  const { window, $, requests, last } = await open(t, '/videos/example0001');
+  last('videos/example0001').reply();
+  await settle();
+  const editor = $('[data-annotation-editor] textarea');
+  editor.value = 'draft';
+  for (const type of ['pagehide', 'pageshow']) {
+    window.dispatchEvent(new window.PageTransitionEvent(type, { persisted: true }));
+  }
+  await settle();
+  assert.equal(requests('bootstrap').length, 1);
+  assert.equal($('[data-annotation-editor] textarea').value, 'draft');
+});
+
+test('two browser instances isolate identical keys and protect newer counts from older loads', async t => {
+  const { window } = await open(t, '/search');
+  const { createBrowser } = window.YTLibraryBrowserState;
+  const amber = createBrowser();
+  const cobalt = createBrowser();
+  const a = amber.reads.channelCounts;
+  const b = cobalt.reads.channelCounts;
+  const key = 'example:history';
+  const old = a.read(key, async () => 88);
+  a.store(key, 2);
+  b.store(key, 1);
+  await old;
+  assert.equal(a.peek(key), 2);
+  assert.equal(b.peek(key), 1);
+  const failed = a.read('other', async () => { throw new Error('late'); });
+  a.store('other', 0);
+  await assert.rejects(failed, /late/);
+  assert.equal(a.peek('other'), 0);
+  const { facets } = amber.reads.search;
+  const partial = { resultsIncomplete: true, metaCounts: { videos: { public: 99 } } };
+  assert.equal(facets.search(partial, 'q', 'video', 'clip'), partial);
+  assert.equal(facets.search(responses['/api/search'], 'q', 'video', 'clip').metaCounts.videos.public, 1);
+  amber.refresh();
+  assert.equal(amber.reads.channelCounts.peek(key), null);
+  assert.equal(cobalt.reads.channelCounts.peek(key), 1);
+});
+
+test('retired History activity cannot select a page or extend speculative work after navigation', async t => {
+  const { window, click, last, requests, tick, $ } = await open(t, '/history?date=2026-07-02');
+  const first = last('history/activity');
+  click('#search-nav');
+  await tick(16);
+  first.reply();
+  last('search').reply();
+  await settle();
+  assert.equal(requests('history/search').length, 0);
+  assert.equal(window.location.pathname, '/search');
+  click('#history-nav');
+  await settle();
+  last('history/search').reply();
+  await settle();
+  assert.ok($('.history-heatmap'));
+  await tick(150);
+  const warm = last('history/activity');
+  assert.notEqual(warm, first);
+  click('#search-nav');
+  await tick(16);
+  warm.reply({ activity: [{ watch_date: '2025-07-02', offset: 500 }] });
+  await settle();
+  assert.equal(requests('history/search').length, 1);
+  assert.equal(window.location.pathname, '/search');
+  assert.ok($('#loading-status').hidden);
+});

@@ -15,8 +15,8 @@ natural extension, not a fundamental rewrite.
 This is a risk-based review, not a claim that every line, OS path or plugin
 was exercised. References use the snapshot's file and line numbers, relative
 to `yt_library/` unless qualified. Run [the offline checks](tests/README.md)
-before acting on a finding. R1–R9 now run as regression
-tests against temporary databases.
+before acting on a finding. R1–R10 now have regression tests using temporary databases and, for R10,
+complete browser documents.
 
 ## Decisions in priority order
 
@@ -31,7 +31,7 @@ tests against temporary databases.
 | R7 | **Resolved:** bind hosted plugin configuration to the library | Regression and compatibility tested | M / high | R6 |
 | R8 | **Resolved:** separate source observations from acquisition and persistence | Regression and differential tested | L / high | Characterize source transitions |
 | R9 | **Resolved:** type search requests and separate the result stages | Regression and differential tested | M / high | Differential fixtures |
-| R10 | Browser isolation and testability, medium | Confirmed | M / high | Full-asset tests before extraction |
+| R10 | **Resolved:** isolate browser reads, tab state and request coordination | Full-document and live QA tested | M / high | Keep separate JS gate |
 | R11 | Operational reliability: maintenance and startup ownership, medium | Confirmed asymmetry, policy pending | M / medium | Explicit maintenance scope |
 | R12 | Optional: playlist date matching cost, low | Measured synthetically | S / conditional | Equivalence test |
 
@@ -221,24 +221,25 @@ planner guarantees.
 
 ### R10. Isolate browser state by responsibility, not by plugin
 
-`templates/index.js:1016–1057,1086–1101,1193,3412,3500,5525,5688–5752`
-owns several caches, generations, in-flight work and a retained Search URL.
-A future library change within one document must invalidate all related
-state, including stale promises settling after cancellation. Retain separate
-lifetimes for view results, option counts and history activity. A retained
-URL belongs to the tab; theme may remain device-wide. Reuse the recursive
-filter and contribution path (`index.js:105–228`) and card builders. Admin
-queue deltas and runtime vs full status polling
-(`templates/admin.js:790,1289,1316,1333,2078`) have different costs and
-cadences. Share request coordination, not a single polling interval.
+**Resolved.** `templates/browser-state.js` owns bounded page reads, independent
+History activity, view and tab-count caches, native and plugin facet snapshots,
+render/prefetch lifetimes and the tab's Search URL. The old playlist path
+could write some counts into fresh maps after Refresh. A separate channel
+History map could also suppress a fresh tab lookup. Requests now retain their
+original read owner. The active History total and lazy count share one cache.
 
-First test full-asset loading and behavior through public events. Current
-Node tests sometimes extract named source (`tests/js/browser-assets.test.js:25`);
-a rename can break them even when behavior is unchanged. Assert two
-out-of-order responses, rejected loads, back/forward, rapid filters, restored
-preferences, hidden detail filters, grouped cards, repeated history and no
-stale updates after reload. Preserve URLs and API compatibility. This is
-future readiness, not evidence of a present cross-account display.
+Bootstrap, Admin status and log reads share cancellation and settlement checks.
+Admin keeps separate runtime, full status and action cadences and incremental
+queue and log streams. A canceled resume cannot suppress the next refresh;
+retired stream callbacks cannot overwrite its data. No URL, plugin API, schema
+or profile-selection change. The recursive tree and card builders stay shared.
+
+[Full-document regressions](tests/README.md#browser-documents) reproduced
+both late-count writes and the Admin resume and stream races before the move.
+The original measured units exceeded 95% on both measures. Afterward the new
+module and [selected integration scopes](tests/browser/coverage.js) reached
+100% statements and branches. This does **not** cover all of `index.js` or
+`admin.js`. Keep the independent DOM gate and real browser checks.
 
 ### R11. Make maintenance and startup boundaries explicit
 
@@ -352,38 +353,38 @@ cross-library search, UI and any access control model.
 ## Coverage and readiness
 
 Python 3.12, coverage.py 7.18, 38 production Python files initially and 47
-after R9. Test discovery includes a Node wrapper, not 184 more Python
-tests. No new coverage exclusions.
+after R10. Discovery includes a Node wrapper. The separate browser suite
+uses the same offline handler. No new coverage exclusions.
 
-| Measure | Starting point | Initial review | After R9 | Next gate |
+| Measure | Starting point | Initial review | After R10 | Next gate |
 |---|---:|---:|---:|---|
-| Unittest cases | 733 | 780 | 877 | Full suite; no new skips |
-| Statements | 12,169/16,077 (75.69%) | 12,518/16,077 (77.86%) | 13,280/16,428 (80.84%) | ≥95% on each affected unit and ultimately overall |
-| Branches | 4,234/6,290 (67.31%) | 4,374/6,290 (69.54%) | 4,567/6,288 (72.63%) | ≥95% separately; critical transitions exercised |
-| Browser behavior | Node wrapper | 184/184 Node tests | 184/184 | Full-assets and browser QA before UI moves |
+| Unittest cases | 733 | 780 | 878 | Full suite; no new skips |
+| Statements | 12,169/16,077 (75.69%) | 12,518/16,077 (77.86%) | 13,307/16,429 (81.00%) | ≥95% on each affected unit and ultimately overall |
+| Branches | 4,234/6,290 (67.31%) | 4,374/6,290 (69.54%) | 4,574/6,288 (72.74%) | ≥95% separately; critical transitions exercised |
+| Browser behavior | Node wrapper | 184/184 Node tests | 183 Node + 28 DOM | Run both suites and live QA; retained URL tested through navigation instead of a source match |
 
 The aggregate goal is **not** achieved. With a fixed denominator, another
-2,327 statements and 1,407 branches would be needed for 95%. No single
+2,301 statements and 1,400 branches would be needed for 95%. No single
 percentage authorizes a move. SQL executed inside a covered line still needs
 a semantic matrix: R1 was reproducible even with full line and branch coverage
 of `reconcile_missing_library_playlists`.
 
 [Run the gate](tests/README.md#coverage-contract) on both sides of a move.
-It protects 91 fully covered files or symbols and rejects missing modules.
+It protects 93 fully covered files or symbols and rejects missing modules.
 The CLI and shim, config, paths, history identity, annotations, request pacing, account
 identity, worker-run recorder, queue planning, scheduler and selected server
 and canonical write paths are protected. This includes playlist pruning,
 service entry, CLI target checks, annotation writes, the annotation PUT handler,
 queue starts, hosted storage, plugin activation, package preview/configuration,
 the four observation modules, their main write adapters, the request parser,
-the library GET router and the search pipeline.
+the page and library GET routers, shell rendering and the search pipeline.
 
 | Current area | Statement / branch | Add before moving |
 |---|---:|---|
 | `WorkerQueueDispatcher` | 100.00 / 100.00 | Keep R5 interleaving, cancellation and shutdown tests with the owner |
 | `cli.py` | 100.00 / 100.00 | Verify maintenance boundaries (R11) before moving |
 | `core.py` | 73.38 / 62.83 | 756 missed branches after extracting fully covered source policy; prioritize import failure and queue transitions |
-| `server.py` | 83.69 / 82.87 | Controller binding, rejected actions, body validation, status/event reconnect and shutdown |
+| `server.py` | 85.08 / 84.09 | Controller binding, rejected actions, body validation, status/event reconnect and shutdown |
 | `queries.py` | 94.29 / 89.40 | Preserve R9 matrix; check list, detail and History units individually before moving |
 | `plugins.py` | 83.33 / 69.16 | Lifecycle, version negotiation, bounded calls, invalid contributions, teardown |
 | `plugin_transport.py` / `plugin_installation.py` | 63.04 / 43.48 and 65.24 / 48.41 | Fake HTTP/session expiry, staged install failure and rollback |
@@ -426,7 +427,7 @@ Move code and change behavior in separate commits.
 | 5. Concurrency | Scheduler, queue plans, worker starts, R4 and R5 interruption matrix | Recheck ownership at each subsequent extraction |
 | 6. Reads | Search, occurrence projection, counts, detail, synthetic timing | R9 differential and performance checks |
 | 7. HTTP | In-memory requests for details, search, Admin, edits and Update | Events, maintenance, target selection and shutdown |
-| 8. Browser | Request state, filter and paging paths, 184 Node tests | Whole-document behavior and separate JS coverage |
+| 8. Browser | Request state, filters, paging, full documents and scoped JS coverage | Maintain R10 checks; other renderers still need coverage |
 | 9. Extensions | Host and seven plugin boundaries, core fake providers | Per-repository deeper workflow reviews and tests |
 | 10. Maintainability | Coverage inventory, gaps, brittle name and file checks | Raise independent floors; incremental typing at new seams |
 | 11. Operations | Controller, queue intent, package lifecycle, service startup | Non-production controller, backup/restore and rollback rehearsal |
@@ -443,8 +444,8 @@ Move code and change behavior in separate commits.
 4. **Dispatch and source ownership.** R8 source boundaries are complete.
    Keep the dispatcher, runtime and source coverage gates in place. Measure
    R12 separately. Compare database effects, API payloads and queue events.
-5. **Queries, browser, plugins.** R9 request and query stages are complete.
-   Separate caches and rendering under R10. Retain R7 isolation checks.
+5. **Queries, browser, plugins.** R9 query stages and R10 browser state are complete.
+   Retain the R7 isolation checks and R10 browser gate.
    Finish with two independent end-to-end library environments; only then
    make multi-profile product decisions.
 
