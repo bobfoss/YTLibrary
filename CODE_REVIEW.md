@@ -204,7 +204,11 @@ positions, partial/failed providers, exclusion, projected videos, overlapping
 matches and exclusive tracks. Separate comparisons against `b8436d5` matched
 532 serialized query inputs (adapting old keywords to the new model) and
 all 561 HTTP statuses and serialized JSON responses, including count-only
-and failure paths.
+and failure paths. The combined facet pass now owns empty buckets and totals;
+SQL returns observed buckets only. Removing the retired list counters kept
+576 serialized pages identical across native, projected and hidden rows.
+The regression matrix also checks empty results, dynamic categories and
+stable counts across native filter changes and pagination.
 
 **Large-page baseline:** add 10,000 public videos to Amber, each in one
 playlist, 100 tied titles, alternate likes, a watch every third video.

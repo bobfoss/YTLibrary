@@ -308,3 +308,47 @@ class SearchPipelineTests(unittest.TestCase):
                         include_unavailable=False, include_members_only=True, **base,
                     )
                     self.assertEqual(wire, json.loads(json.dumps(direct)))
+
+
+    def test_search_facets_are_complete_before_and_after_native_filters_and_paging(self) -> None:
+        with self.conn:
+            self.conn.execute("UPDATE videos SET uploader_category = 'Travel' WHERE video_id = ?", (VIDEO,))
+
+        def facets(page: dict) -> dict:
+            return {key: value for key, value in page.items() if key.endswith("Counts")}
+
+        baseline = self.api("search")
+        counts = facets(baseline)
+        self.assertEqual({kind: group["total"] for kind, group in counts["metaCounts"].items()},
+                         {"videos": 4, "clips": 1, "playlists": 1, "channels": 1})
+        self.assertEqual(counts["uploaderCategoryCounts"], {"total": 4, "__no_category__": 3, "Travel": 1})
+        self.assertEqual(counts["broadcastStatusCounts"]["total"], 0)
+        for name in ("reaction", "videoType", "aiDisclosure", "completion", "playlistMembership"):
+            group = counts[name + "Counts"]
+            self.assertEqual(group["total"], 4)  # Three canonical videos plus one hidden slot.
+            self.assertEqual(sum(value for key, value in group.items() if key != "total"), 4)
+        for selection in ("video_meta", "video_reaction", "video_type", "video_ai_disclosure",
+                          "video_playlist_membership", "video_uploader_category", "video_completion",
+                          "video_notes", "channel_status", "channel_subscription", "channel_notes",
+                          "clip_ownership", "clip_notes", "playlist_meta", "playlist_ownership", "playlist_notes"):
+            with self.subTest(selection=selection):
+                filtered = self.api("search?limit=1&" + selection + "=__none__")
+                self.assertLess(filtered["total"], baseline["total"])
+                self.assertEqual(facets(filtered), counts)
+
+        empty = facets(self.api("search?kinds=__none__"))
+        for key, group in counts.items():
+            if key == "metaCounts":
+                self.assertEqual(empty[key], {kind: dict.fromkeys(values, 0) for kind, values in group.items()})
+            else:
+                self.assertEqual(empty[key], dict.fromkeys(group, 0))
+
+    def test_supplemental_reactions_count_once_before_selection(self) -> None:
+        request = queries._normalize_search(SearchRequest(video=VideoFilters(reaction={"liked"})), ())
+        candidates = [
+            queries._omni_result("video", 0, dict(video_id=key, reaction=reaction), matched_description=False)
+            for key, reaction in (("virtual0001", "LIKE"), ("virtual0002", "DISLIKE"), ("virtual0003", ""))
+        ]
+        rows, counts = queries._filter_omni_candidates(self.conn, request, SearchEvidence(), candidates, {}, ())
+        self.assertEqual([row["item"]["video_id"] for row in rows], ["virtual0001"])
+        self.assertEqual(counts["reactionCounts"], {"total": 3, "liked": 1, "disliked": 1, "none": 1})

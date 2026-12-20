@@ -322,15 +322,6 @@ def _playlist_ownership_category(playlist: dict[str, Any]) -> str:
     return ownership if ownership in {"mine", "others"} else "ownership_unknown"
 
 
-def _playlist_list_category(playlist: dict[str, Any]) -> str:
-    availability = _playlist_availability_category(playlist)
-    if availability != "unknown":
-        return availability
-    if _playlist_ownership_category(playlist) == "others":
-        return "others"
-    return "unknown"
-
-
 def playlist_list_data(
     conn: sqlite3.Connection,
     *,
@@ -686,15 +677,6 @@ AI_DISCLOSURE_CATEGORIES = ("made_with_ai", "no_disclosure", "unknown")
 NO_UPLOADER_CATEGORY_FILTER = "__no_category__"
 
 
-def _video_collection_category(item: dict[str, Any]) -> str:
-    if (
-        item.get("source_quality") == "takeout"
-        and item.get("match_type") == "ambiguous_hidden_candidate"
-    ):
-        return "removed"
-    return _video_availability_category(item)
-
-
 def _video_type_category(item: Mapping[str, Any]) -> str:
     video_type = str(item.get("video_type") or "").strip().lower()
     return video_type if video_type in VIDEO_TYPE_CATEGORIES[:-1] else "unknown"
@@ -728,17 +710,6 @@ def _video_completion_category(item: dict[str, Any]) -> str:
     if int(item.get("watch_count") or 0) > 0:
         return "unknown"
     return "never_watched"
-
-
-def _video_matches_completion_filter(
-    item: dict[str, Any],
-    selected_filters: set[str],
-    partial_min_percent: int,
-) -> bool:
-    return (
-        _video_completion_filter_category(item, partial_min_percent)
-        in selected_filters
-    )
 
 
 def _video_completion_filter_category(
@@ -1398,12 +1369,6 @@ def _hydrate_collection_page(
     return results
 
 
-def _channel_list_category(channel: dict[str, Any]) -> str:
-    if _channel_status_category(channel) == "terminated":
-        return "terminated"
-    return _channel_subscription_category(channel)
-
-
 def _channel_subscription_category(channel: dict[str, Any]) -> str:
     return "subscribed" if int(channel.get("subscribed") or 0) else "non_subscribed"
 
@@ -1944,56 +1909,26 @@ def _assign_omni_meta_categories(
         result["metaCategory"] = category
 
 
-def _omni_meta_counts(results: list[dict[str, Any]]) -> dict[str, dict[str, int]]:
-    counts = {
-        f"{kind}s": {
-            "total": 0,
-            **{category: 0 for category in categories},
-        }
-        for kind, categories in OMNI_SEARCH_META_FILTERS.items()
-    }
-    counts["channels"] = {
-        "total": 0,
-        **{category: 0 for category in OMNI_SEARCH_NOTE_FILTERS},
-        **{category: 0 for category in OMNI_SEARCH_CHANNEL_SUBSCRIPTION_FILTERS},
-        **{category: 0 for category in OMNI_SEARCH_CHANNEL_NOTIFICATION_FILTERS},
-        **{category: 0 for category in OMNI_SEARCH_CHANNEL_STATUS_FILTERS},
-    }
-    counts["clips"] = {
-        "total": 0,
-        **{category: 0 for category in OMNI_SEARCH_NOTE_FILTERS},
-        **{category: 0 for category in OMNI_SEARCH_CLIP_OWNERSHIP_FILTERS},
-    }
-    counts["playlists"].update(
-        {
-            **{category: 0 for category in OMNI_SEARCH_NOTE_FILTERS},
-            **{category: 0 for category in OMNI_SEARCH_PLAYLIST_OWNERSHIP_FILTERS},
-        }
-    )
-    counts["videos"].update(
-        {category: 0 for category in OMNI_SEARCH_NOTE_FILTERS}
-    )
-    for result in results:
-        group = counts[f"{result['kind']}s"]
-        group["total"] += 1
-        group[result["notePresence"]] += 1
-        if result["kind"] == "channel":
-            group[result["channelSubscription"]] += 1
-            if "channelNotification" in result:
-                group[result["channelNotification"]] += 1
-            group[result["channelStatus"]] += 1
-        elif result["kind"] == "playlist":
-            group[result["metaCategory"]] += 1
-            group[result["playlistOwnership"]] += 1
-        elif result["kind"] == "clip":
-            group[result["clipOwnership"]] += 1
-        else:
-            group[result["metaCategory"]] += 1
-    return counts
+def _empty_facet(*categories: str) -> dict[str, int]:
+    return dict.fromkeys(("total", *categories), 0)
 
 
-def _omni_video_reaction_category(result: dict[str, Any]) -> str:
-    reaction = str(result["item"].get("reaction") or "").strip().upper()
+def _empty_meta_counts() -> dict[str, dict[str, int]]:
+    return {
+        "videos": _empty_facet(*OMNI_SEARCH_META_FILTERS["video"], *OMNI_SEARCH_NOTE_FILTERS),
+        "playlists": _empty_facet(
+            *OMNI_SEARCH_META_FILTERS["playlist"], *OMNI_SEARCH_NOTE_FILTERS, *OMNI_SEARCH_PLAYLIST_OWNERSHIP_FILTERS,
+        ),
+        "channels": _empty_facet(
+            *OMNI_SEARCH_NOTE_FILTERS, *OMNI_SEARCH_CHANNEL_SUBSCRIPTION_FILTERS,
+            *OMNI_SEARCH_CHANNEL_NOTIFICATION_FILTERS, *OMNI_SEARCH_CHANNEL_STATUS_FILTERS,
+        ),
+        "clips": _empty_facet(*OMNI_SEARCH_NOTE_FILTERS, *OMNI_SEARCH_CLIP_OWNERSHIP_FILTERS),
+    }
+
+
+def _video_reaction_category(item: Mapping[str, Any]) -> str:
+    reaction = str(item.get("reaction") or "").strip().upper()
     if reaction == "LIKE":
         return "liked"
     if reaction == "DISLIKE":
@@ -2001,129 +1936,14 @@ def _omni_video_reaction_category(result: dict[str, Any]) -> str:
     return "none"
 
 
-def _omni_reaction_counts(results: list[dict[str, Any]]) -> dict[str, int]:
-    counts = {
-        "total": 0,
-        **{category: 0 for category in OMNI_SEARCH_REACTION_FILTERS},
-    }
-    for result in results:
-        if result["kind"] != "video":
-            continue
-        counts["total"] += 1
-        counts[_omni_video_reaction_category(result)] += 1
-    return counts
-
-
-def _omni_video_completion_category(
-    result: dict[str, Any],
-    partial_min_percent: int = 1,
-) -> str:
-    return _video_completion_filter_category(
-        result["item"],
-        partial_min_percent,
-    )
-
-
-def _omni_completion_counts(
-    results: list[dict[str, Any]],
-    partial_min_percent: int = 1,
-) -> dict[str, int]:
-    partial_min_percent = _bounded_partial_min_percent(partial_min_percent)
-    counts = {
-        "total": 0,
-        **{category: 0 for category in OMNI_SEARCH_COMPLETION_FILTERS},
-    }
-    for result in results:
-        if result["kind"] != "video":
-            continue
-        counts["total"] += 1
-        counts[_omni_video_completion_category(result, partial_min_percent)] += 1
-    return counts
-
-
-def _omni_video_playlist_membership_category(result: dict[str, Any]) -> str:
-    item = result["item"]
+def _video_playlist_membership_category(item: Mapping[str, Any]) -> str:
     if not item.get("video_id") or int(item.get("playlist_count") or 0) > 0:
         return "member"
     return "non_member"
 
 
-def _omni_playlist_membership_counts(results: list[dict[str, Any]]) -> dict[str, int]:
-    counts = {
-        "total": 0,
-        **{category: 0 for category in OMNI_SEARCH_PLAYLIST_MEMBERSHIP_FILTERS},
-    }
-    for result in results:
-        if result["kind"] != "video":
-            continue
-        counts["total"] += 1
-        counts[_omni_video_playlist_membership_category(result)] += 1
-    return counts
-
-
-def _omni_video_uploader_category(result: dict[str, Any]) -> str:
-    return (
-        str(result["item"].get("uploader_category") or "").strip()
-        or NO_UPLOADER_CATEGORY_FILTER
-    )
-
-
-def _omni_video_type_category(result: dict[str, Any]) -> str:
-    return _video_type_category(result["item"])
-
-
-def _omni_video_type_counts(results: list[dict[str, Any]]) -> dict[str, int]:
-    counts = {
-        "total": 0,
-        **{category: 0 for category in OMNI_SEARCH_VIDEO_TYPE_FILTERS},
-    }
-    for result in results:
-        if result["kind"] != "video":
-            continue
-        counts["total"] += 1
-        counts[_omni_video_type_category(result)] += 1
-    return counts
-
-
-def _omni_video_broadcast_status_category(result: dict[str, Any]) -> str:
-    return _video_broadcast_status_category(result["item"])
-
-
-def _omni_video_broadcast_status_counts(
-    results: list[dict[str, Any]],
-) -> dict[str, int]:
-    counts = {
-        "total": 0,
-        **{category: 0 for category in OMNI_SEARCH_BROADCAST_STATUS_FILTERS},
-    }
-    for result in results:
-        if result["kind"] != "video":
-            continue
-        category = _omni_video_broadcast_status_category(result)
-        if category == "not_applicable":
-            continue
-        counts["total"] += 1
-        counts[category] += 1
-    return counts
-
-
-def _omni_video_ai_disclosure_category(result: dict[str, Any]) -> str:
-    return _video_ai_disclosure_category(result["item"])
-
-
-def _omni_video_ai_disclosure_counts(
-    results: list[dict[str, Any]],
-) -> dict[str, int]:
-    counts = {
-        "total": 0,
-        **{category: 0 for category in OMNI_SEARCH_AI_DISCLOSURE_FILTERS},
-    }
-    for result in results:
-        if result["kind"] != "video":
-            continue
-        counts["total"] += 1
-        counts[_omni_video_ai_disclosure_category(result)] += 1
-    return counts
+def _video_uploader_category(item: Mapping[str, Any]) -> str:
+    return str(item.get("uploader_category") or "").strip() or NO_UPLOADER_CATEGORY_FILTER
 
 
 def _known_uploader_categories(conn: sqlite3.Connection) -> tuple[str, ...]:
@@ -2139,25 +1959,6 @@ def _known_uploader_categories(conn: sqlite3.Connection) -> tuple[str, ...]:
         if str(row[0]).strip()
     }
     return tuple(sorted(categories, key=str.casefold))
-
-
-def _omni_uploader_category_counts(
-    results: list[dict[str, Any]],
-    known_categories: Collection[str],
-) -> dict[str, int]:
-    counts = {
-        "total": 0,
-        NO_UPLOADER_CATEGORY_FILTER: 0,
-        **{category: 0 for category in known_categories},
-    }
-    for result in results:
-        if result["kind"] != "video":
-            continue
-        category = _omni_video_uploader_category(result)
-        counts["total"] += 1
-        counts.setdefault(category, 0)
-        counts[category] += 1
-    return counts
 
 
 def _playlist_links_by_video(
@@ -2433,7 +2234,7 @@ def _populate_omni_video_facet_table(
 
 def _omni_video_sql_data(
     conn: sqlite3.Connection, request: SearchRequest, matches: ProviderMatches, playables: _PlayableMatches,
-    *, params: dict[str, Any], known_uploader_categories: Collection[str],
+    *, params: dict[str, Any],
     has_annotation_search_matches: bool, annotation_search_match_sql: str,
     video_search_match_sql: str | None,
 ) -> dict[str, Any]:
@@ -2723,28 +2524,11 @@ def _omni_video_sql_data(
         """,
         sql_params,
     ).fetchall()
-    counts = {
-        "meta": {category: 0 for category in OMNI_SEARCH_META_FILTERS["video"]},
-        "reaction": {category: 0 for category in OMNI_SEARCH_REACTION_FILTERS},
-        "completion": {category: 0 for category in OMNI_SEARCH_COMPLETION_FILTERS},
-        "membership": {
-            category: 0 for category in OMNI_SEARCH_PLAYLIST_MEMBERSHIP_FILTERS
-        },
-        "video_type": {category: 0 for category in OMNI_SEARCH_VIDEO_TYPE_FILTERS},
-        "broadcast_status": {
-            category: 0 for category in OMNI_SEARCH_BROADCAST_STATUS_FILTERS
-        },
-        "ai_disclosure": {
-            category: 0 for category in OMNI_SEARCH_AI_DISCLOSURE_FILTERS
-        },
-        "uploader_category": {
-            NO_UPLOADER_CATEGORY_FILTER: 0,
-            **{category: 0 for category in known_uploader_categories},
-        },
-        "note": {category: 0 for category in OMNI_SEARCH_NOTE_FILTERS},
-    }
+    # SQL supplies only observed buckets. The combined facet pass owns
+    # totals and zeroes, including when no native video query ran.
+    counts: dict[str, dict[str, int]] = {}
     for row in count_rows:
-        counts[row["count_type"]][row["category"]] = int(row["count"] or 0)
+        counts.setdefault(row["count_type"], {})[row["category"]] = int(row["count"])
 
     native_total = int(
         conn.execute(
@@ -3624,7 +3408,7 @@ def _hidden_slot_candidates(conn: sqlite3.Connection, params: dict[str, Any]) ->
 
 def _select_omni_candidates(
     conn: sqlite3.Connection, request: SearchRequest, evidence: SearchEvidence,
-    playables: _PlayableMatches, known_uploader_categories: Collection[str],
+    playables: _PlayableMatches,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     query, active_search_fields, active_result_kinds = request.query, request.fields, request.scope.kinds
     video_channel_id = request.scope.channel_id
@@ -3696,7 +3480,6 @@ def _select_omni_candidates(
     ):
         video_sql_data = _omni_video_sql_data(
             conn, request, evidence.videos, playables, params=params,
-            known_uploader_categories=known_uploader_categories,
             has_annotation_search_matches=bool(annotation_matches.get("video")),
             annotation_search_match_sql=annotation_match_sql["video"],
             video_search_match_sql=video_search_match_sql,
@@ -3722,17 +3505,14 @@ def _filter_omni_candidates(
     """Native SQL videos arrive prefiltered. Apply the same selections to supplements."""
     video, entities = request.video, request.entities
     _assign_omni_meta_categories(conn, results)
-    meta_counts = _omni_meta_counts([])
-    reaction_counts = _omni_reaction_counts([])
-    video_type_counts = _omni_video_type_counts([])
-    broadcast_status_counts = _omni_video_broadcast_status_counts([])
-    ai_disclosure_counts = _omni_video_ai_disclosure_counts([])
-    completion_counts = _omni_completion_counts([], video.partial_min_percent)
-    playlist_membership_counts = _omni_playlist_membership_counts([])
-    uploader_category_counts = _omni_uploader_category_counts(
-        [],
-        known_uploader_categories,
-    )
+    meta_counts = _empty_meta_counts()
+    reaction_counts = _empty_facet(*OMNI_SEARCH_REACTION_FILTERS)
+    video_type_counts = _empty_facet(*OMNI_SEARCH_VIDEO_TYPE_FILTERS)
+    broadcast_status_counts = _empty_facet(*OMNI_SEARCH_BROADCAST_STATUS_FILTERS)
+    ai_disclosure_counts = _empty_facet(*OMNI_SEARCH_AI_DISCLOSURE_FILTERS)
+    completion_counts = _empty_facet(*OMNI_SEARCH_COMPLETION_FILTERS)
+    playlist_membership_counts = _empty_facet(*OMNI_SEARCH_PLAYLIST_MEMBERSHIP_FILTERS)
+    uploader_category_counts = _empty_facet(NO_UPLOADER_CATEGORY_FILTER, *known_uploader_categories)
     video_facet_counts = {
         plugin_id: {"present": 0, "absent": 0}
         for plugin_id in evidence.videos.facets
@@ -3786,16 +3566,13 @@ def _filter_omni_candidates(
                 filtered_results.append(result)
                 continue
             video_id = str(item.get("video_id") or "")
-            video_type_category = _omni_video_type_category(result)
-            broadcast_status_category = _omni_video_broadcast_status_category(result)
-            ai_disclosure_category = _omni_video_ai_disclosure_category(result)
-            reaction_category = _omni_video_reaction_category(result)
-            completion_category = _omni_video_completion_category(
-                result,
-                video.partial_min_percent,
-            )
-            membership_category = _omni_video_playlist_membership_category(result)
-            uploader_category = _omni_video_uploader_category(result)
+            video_type_category = _video_type_category(item)
+            broadcast_status_category = _video_broadcast_status_category(item)
+            ai_disclosure_category = _video_ai_disclosure_category(item)
+            reaction_category = _video_reaction_category(item)
+            completion_category = _video_completion_filter_category(item, video.partial_min_percent)
+            membership_category = _video_playlist_membership_category(item)
+            uploader_category = _video_uploader_category(item)
             native_match = (
                 video_type_category in video.video_type
                 and (
@@ -4110,7 +3887,7 @@ def search_omni(
     request = _normalize_search(request, categories)
     evidence, playables = _prepare_playables(conn, request, evidence)
     evidence = replace(evidence, videos=_match_sets(evidence.videos), clips=_match_sets(evidence.clips))
-    candidates, sql_videos = _select_omni_candidates(conn, request, evidence, playables, categories)
+    candidates, sql_videos = _select_omni_candidates(conn, request, evidence, playables)
     eligible, facets = _filter_omni_candidates(conn, request, evidence, candidates, sql_videos, categories)
     page, counts, total, offset = _group_omni_page(request, evidence, playables, eligible, sql_videos)
     zone = ZoneInfo(request.display_timezone or "UTC")

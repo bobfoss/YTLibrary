@@ -44,19 +44,20 @@ class ObservationTests(unittest.TestCase):
         }
         category = core.video_availability_category_sql()
         overlay = queries._video_collection_category_sql()
+        ordinary = queries._video_collection_category_sql(match_type="''")
+        scanned = queries._video_collection_category_sql(source_quality="'playlist'")
         for video_id, name, playable in product((None, "", VIDEO), categories, (None, 0, 1)):
             item = dict(video_id=video_id, availability=name.upper(), is_playable=playable,
                         source_quality="takeout", match_type="ambiguous_hidden_candidate")
             expected = categories[name][(None, 0, 1).index(playable)] if video_id else "unavailable"
             with self.subTest(**item):
                 sql = self.conn.execute(
-                    f"""SELECT {category}, {overlay} FROM (SELECT :video_id AS video_id,
+                    f"""SELECT {category}, {overlay}, {ordinary}, {scanned} FROM (SELECT :video_id AS video_id,
                         :availability AS availability, :is_playable AS is_playable,
                         :source_quality AS source_quality, :match_type AS match_type)""", item,
                 ).fetchone()
-                self.assertEqual(tuple(sql), (expected, "removed"))
+                self.assertEqual(tuple(sql), (expected, "removed", expected, expected))
                 self.assertEqual(core.video_availability_category(item), expected)
-                self.assertEqual(queries._video_collection_category(item), "removed")
 
     def test_legacy_normalization_and_unsupported_watch_status(self) -> None:
         for value, status, expected in (
