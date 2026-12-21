@@ -12,9 +12,11 @@ from copy import deepcopy
 from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, TypeVar
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import ZoneInfo
 
 from .network import validated_socks5_proxy_url
+from .search_request import CHANNEL_SEARCH_SORTS, OMNI_SEARCH_KIND_ORDER, SEARCH_SORTS
+from .time_utils import DEFAULT_DISPLAY_TIMEZONE, valid_timezone_name
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -90,9 +92,6 @@ _LEGACY_ARCHIVARIX_REQUEST_INTERVAL_SECONDS = 3.0
 CARD_LAYOUTS = frozenset({"grid", "detailed", "compact"})
 WEEK_STARTS = frozenset({"sunday", "monday"})
 PAGE_SIZES = frozenset({50, 100, 250, 500})
-SEARCH_SORTS = frozenset(
-    {"relevance", "title", "title_desc", "newest", "oldest", "most_watched", "most_liked", "type"}
-)
 PLAYLIST_VIDEO_SORTS = frozenset(
     {"newest_added", "title", "title_desc", "oldest_added", "most_watched", "playlist_order"}
 )
@@ -100,11 +99,9 @@ SEARCH_SORT_CONTEXTS = frozenset(
     {
         "search",
         "meta",
-        "videos",
+        *(f"{kind}s" for kind in OMNI_SEARCH_KIND_ORDER),
         "playlisted",
         "liked",
-        "playlists",
-        "channels",
         "subscribed",
         "terminated",
         "playlist-group",
@@ -113,7 +110,7 @@ SEARCH_SORT_CONTEXTS = frozenset(
 )
 SORT_PREFERENCE_VALUES = {
     **{context: SEARCH_SORTS for context in SEARCH_SORT_CONTEXTS},
-    **{context: SEARCH_SORTS | {"recently_subscribed"} for context in ("channels", "channel-group")},
+    **{context: CHANNEL_SEARCH_SORTS for context in ("channels", "channel-group")},
     "playlist": PLAYLIST_VIDEO_SORTS,
 }
 FILTER_PREFERENCE_KEYS = frozenset(
@@ -177,15 +174,11 @@ def configured_display_timezone(config: dict[str, Any]) -> str:
     value = str(config.get("display_timezone") or "").strip()
     if not value:
         return ""
-    try:
-        ZoneInfo(value)
-    except (ZoneInfoNotFoundError, ValueError):
-        return "UTC"
-    return value
+    return value if valid_timezone_name(value) else DEFAULT_DISPLAY_TIMEZONE
 
 
 def effective_display_timezone(config: dict[str, Any]) -> str:
-    return configured_display_timezone(config) or "UTC"
+    return configured_display_timezone(config) or DEFAULT_DISPLAY_TIMEZONE
 
 
 def configured_week_start(config: dict[str, Any]) -> str:
@@ -623,13 +616,21 @@ def normalize_config(config: dict[str, Any]) -> dict[str, Any]:
     return config
 
 
+def read_config_values(path: Path) -> dict[str, Any] | None:
+    """Read the JSON object without activating preferences or provisioning a library."""
+    if not path.exists():
+        return None
+    loaded = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(loaded, dict):
+        raise ValueError(f"Config file must contain a JSON object: {path}")
+    return loaded
+
+
 def load_config(config_path: Path | str | None = None) -> dict[str, Any]:
     path = Path(config_path) if config_path else DEFAULT_CONFIG_PATH
     config = dict(DEFAULT_CONFIG)
-    if path.exists():
-        loaded = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(loaded, dict):
-            raise ValueError(f"Config file must contain a JSON object: {path}")
+    loaded = read_config_values(path)
+    if loaded is not None:
         config.update(
             {
                 key: value
@@ -715,7 +716,7 @@ def load_config(config_path: Path | str | None = None) -> dict[str, Any]:
         if "use_proxy" not in loaded and str(loaded.get("proxy") or "").strip():
             config["use_proxy"] = True
     normalize_config(config)
-    config["_config_path"] = str(path)
+    config["_config_path"] = str(path.absolute())
     return config
 
 
@@ -782,7 +783,10 @@ class ConfigStore:
 
 
 def config_path(config: dict[str, Any], key: str) -> Path:
-    value = Path(str(config[key]))
+    if key == "plugin_data_directory" and not str(config.get(key) or "").strip():
+        value = Path(DEFAULT_CONFIG[key])
+    else:
+        value = Path(str(config[key]))
     if value.is_absolute():
         return value
     base = Path(str(config.get("_config_path") or DEFAULT_CONFIG_PATH)).resolve().parent

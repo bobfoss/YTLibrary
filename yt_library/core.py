@@ -6,17 +6,12 @@ from __future__ import annotations
 import argparse
 import base64
 import binascii
-import csv
 import hashlib
 import html
 import http.cookiejar
 import http.server
-import importlib.metadata
-import io
 import json
-import mimetypes
 import re
-import shutil
 import sqlite3
 import sys
 import tempfile
@@ -25,24 +20,26 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-import zipfile
 from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from .thumbnails import ThumbnailKind, store_thumbnail
 from .config import (
     configured_proxy,
     effective_display_timezone,
 )
+from .cookie_files import matches_cookie_domain, read_netscape_jar
 from .network import (
+    network_opener,
     proxy_unavailable_error,
+    read_response_bytes,
     socks5_proxy_handlers,
-    ytdlp_proxy_options,
 )
 from .database import (
     CHANNEL_NOTIFICATION_CAPTURE_START as CHANNEL_NOTIFICATION_CAPTURE_START,
@@ -54,14 +51,76 @@ from .database import (
     connect,
     delete_playlist_and_orphaned_unwatched_videos,
     migrate_database as migrate_database,
-    worker_queue_order_sql,
 )
-from .history import history_match_type_for_identity, history_source_type_for_identity
-from .broadcasts import broadcast_recheck_due, effective_broadcast_status, effective_broadcast_status_sql
+from .history import (
+    LATEST_WATCH_SQL,
+    history_match_type_for_identity as history_match_type_for_identity,
+    history_match_type_label as history_match_type_label,
+    history_source_type_for_identity as history_source_type_for_identity,
+    history_source_type_label as history_source_type_label,
+    history_time_quality_label as history_time_quality_label,
+    history_time_quality_note as history_time_quality_note,
+    playback_order_sql,
+)
+from .history_reconciliation import (
+    history_instant_key,
+    merge_my_activity_takeout_duplicates,
+    rebuild_history_reconciliation,
+    refresh_exact_history_dates as refresh_exact_history_dates,
+)
+from .links import (
+    absolute_url,
+    archivarix_media_url as archivarix_media_url,
+    extract_video_id,
+    first_channel_alias as first_channel_alias,
+    is_canonical_youtube_channel_id,
+    is_youtube_clip_id,
+    reject_clip_id_as_video,
+    preferred_youtube_channel_reference as preferred_youtube_channel_reference,
+    preferred_youtube_channel_url as preferred_youtube_channel_url,
+    wayback_video_url as wayback_video_url,
+    youtube_channel_id_from_url,
+    youtube_channel_ref_from_url,
+    youtube_channel_url,
+    youtube_path_url,
+    youtube_playlist_url as youtube_playlist_url,
+    youtube_video_url as youtube_video_url,
+)
+from .broadcasts import broadcast_recheck_due
+from .library.broadcasts import effective_broadcast_status_sql
+from .library.channels import (
+    ChannelPageObservation,
+    channel_identity,
+    merge_channel_metadata,
+    normalize_channel_notification_level,
+)
+from .library.clips import ClipOwner, clip_age_label, clip_bounds, clip_page_availability
+from .library.playlists import (
+    PLAYLIST_MATCH_TYPE_NOTES as PLAYLIST_MATCH_TYPE_NOTES,
+    playlist_match_type_label as playlist_match_type_label,
+    playlist_match_type_note as playlist_match_type_note,
+    PlaylistHeader,
+    membership_is_complete,
+    merge_youtube_playlist_updated_date as merge_youtube_playlist_updated_date,
+    playlist_ownership,
+)
+from .library.recovery import RecoveryObservation, archive_capture_timestamp as archive_capture_timestamp
+from .library.videos import (
+    VIDEO_SOURCE_PRIORITY as VIDEO_SOURCE_PRIORITY,
+    VideoObservation as VideoObservation,
+    WatchAvailability,
+    merge_video as merge_video,
+    normalize_video_availability,
+    storable_watch_playability_value as storable_watch_playability_value,
+    useful_video_title as useful_video_title,
+    video_availability_category,
+    video_availability_category_sql,
+    video_availability_from_youtube_status as video_availability_from_youtube_status,
+    video_title_or_blank,
+    watch_playability_value as watch_playability_value,
+)
 from .request_pacing import (
     QueueRateLimitStop,
-    check_http_rate_limit,
-    reports_http_429,
     queue_rate_limit_stop,
     RequestPacer as RequestPacer,
     configure_request_pacing as configure_request_pacing,
@@ -72,9 +131,75 @@ from .request_pacing import (
     request_paced_youtube_dl as request_paced_youtube_dl,
     request_url_matches_hosts as request_url_matches_hosts,
 )
-from .time_utils import utc_days_ago, utc_now
-from .worker_runs import WorkerRunRecorder
+from .time_utils import (
+    DEFAULT_DISPLAY_TIMEZONE,
+    local_date_for_utc_instant,
+    normalize_utc_timestamp,
+    utc_days_ago,
+    utc_now,
+    valid_timezone_name as valid_timezone_name,
+)
+from .sources.youtube_access import YouTubeAuthenticationError, YouTubeBotChallenge, youtube_bot_challenge_message
+from .sources.ytdlp import (
+    extract_playlist_info,
+    probe_youtube_authentication_ytdlp as probe_youtube_authentication_ytdlp,
+    temporary_ytdlp_cookie_file as temporary_ytdlp_cookie_file,
+    youtube_ytdlp_access_error as youtube_ytdlp_access_error,
+    youtube_ytdlp_probe_diagnostics as youtube_ytdlp_probe_diagnostics,
+)
+from .sources import takeout
+from .sources.archivarix import (
+    ArchivarixQuotaExceeded,
+    apply_archivarix_channel_fields as apply_archivarix_channel_fields,
+    archivarix_channel_recovery_fields as archivarix_channel_recovery_fields,
+    archivarix_http_error_message,
+    archivarix_lookup_channel,
+    archivarix_lookup_video,
+    archivarix_quota_message_from_text as archivarix_quota_message_from_text,
+    archivarix_search_deleted,
+    archivarix_timeout_error,
+)
+from .sources.takeout import (
+    find_takeout_zip as find_takeout_zip,
+    find_takeout_zips as find_takeout_zips,
+    load_takeout_history_source as load_takeout_history_source,
+    load_takeout_history_sources,
+    load_takeout_subscriptions,
+    normalized_playlist_title as normalized_playlist_title,
+    parse_takeout_watch_history_text,
+    read_zip_member_text,
+    strip_html_fragment as strip_html_fragment,
+    takeout_key_from_path as takeout_key_from_path,
+    takeout_watch_datetime,
+)
+from .log_queries import (
+    worker_log_cursors as worker_log_cursors,
+    worker_log_page as worker_log_page,
+    worker_log_select as worker_log_select,
+    worker_log_snapshot,
+    worker_logs_after as worker_logs_after,
+)
+from .queue_queries import (
+    worker_queue_count,
+    worker_queue_event_cursor as worker_queue_event_cursor,
+    worker_queue_events_after as worker_queue_events_after,
+    worker_queue_order_sql,
+    worker_queue_rows,
+    worker_queue_rows_by_id as worker_queue_rows_by_id,
+)
+from .storage import begin_write
+from .storage.my_activity import save_my_activity_events as save_my_activity_events
+from .storage.entities import (
+    channel_id_for_write,
+    earliest_timestamp as earliest_timestamp,
+    merge_channel_value as merge_channel_value,
+    upsert_channel,
+    upsert_video,
+)
+from .playlist_dates import apply_added_dates
 from .playlist_membership import AmbiguousMembershipError, reconcile_memberships
+from .worker_runs import WorkerRunRecorder
+from .youtube_data_api import YouTubeAccountSnapshot, subscriptions_by_channel
 
 if TYPE_CHECKING:
     from .workers import (
@@ -92,65 +217,12 @@ if hasattr(sys.stderr, "reconfigure"):
 
 
 ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_THUMB_DIR = ROOT / "thumbs"
-DEFAULT_ARCHIVARIX_THUMB_DIR = ROOT / "archivarix_thumbs"
-DEFAULT_VIDEO_THUMB_DIR = ROOT / "video_thumbs"
-ARCHIVARIX_COOKIE_FILE = ROOT / "archivarix_cookies.txt"
 HISTORY_BATCH_SIZE = 1000
 RECENT_HISTORY_BATCH_SIZE = 200
 HISTORY_BATCH_DELAY_SECONDS = 10.0
 RECENT_HISTORY_OVERLAP_DAYS = 2
-DEFAULT_DISPLAY_TIMEZONE = "UTC"
+YOUTUBE_HISTORY_URL = "https://www.youtube.com/feed/history"
 
-
-PLAYLIST_MATCH_TYPE_NOTES = {
-    "ambiguous_hidden_candidate": "missing from current playable scan; hidden slot mapping is ambiguous",
-    "ambiguous_hidden_slot": "current hidden slot has no exposed video ID",
-    "inferred_hidden_slot": "matched hidden current slot to missing Takeout video by ordered equal counts",
-}
-PLAYLIST_MATCH_TYPE_LABELS = {
-    "ambiguous_hidden_candidate": "Takeout candidate",
-    "ambiguous_hidden_slot": "hidden slot",
-    "inferred_hidden_slot": "restored from Takeout",
-}
-
-HISTORY_SOURCE_TYPE_LABELS = {
-    "takeout_my_activity_youtube": "Takeout + My Activity + YouTube",
-    "takeout_my_activity": "Takeout + My Activity",
-    "takeout_youtube": "Takeout + YouTube",
-    "my_activity_youtube": "My Activity + YouTube",
-    "my_activity": "My Activity",
-    "takeout": "Takeout",
-    "youtube": "YouTube",
-}
-HISTORY_MATCH_TYPE_LABELS = {
-    "video_id_time_date": "matched by video/time and video/date",
-    "video_id_time": "matched by video/time",
-    "video_id_date": "matched by video/date",
-    "my_activity_only": "My Activity only",
-    "takeout_only": "Takeout only",
-    "youtube_only": "YouTube only",
-}
-HISTORY_TIME_QUALITY_LABELS = {
-    "exact": "exact time",
-    "date_only": "date only",
-    "unknown": "time unknown",
-}
-HISTORY_TIME_QUALITY_NOTES = {
-    "unknown": "YouTube history entry had no watch date; observed_at is fetch time",
-}
-
-VIDEO_SOURCE_PRIORITY = {
-    "": 0,
-    "archivarix": 10,
-    "takeout": 20,
-    "my_activity": 25,
-    "youtube_history": 30,
-    "playlist": 40,
-    "youtube_data_api": 45,
-    "youtube": 50,
-    "metadata": 50,
-}
 
 LIKED_VIDEOS_PLAYLIST_ID = "LL"
 @dataclass(frozen=True)
@@ -160,10 +232,6 @@ class GroupNode:
     parent_key: str | None
     position: int
     icon: str
-
-
-class ArchivarixQuotaExceeded(RuntimeError):
-    """Raised when Archivarix reports the account has exhausted its daily search quota."""
 
 
 def normalize_playlist_visibility(value: str) -> str:
@@ -178,127 +246,6 @@ def split_playlist_owner_visibility(value: str) -> tuple[str, str]:
     return ("", visibility) if visibility else ((value or "").strip(), "")
 
 
-def playlist_match_type_note(match_type: str) -> str:
-    return PLAYLIST_MATCH_TYPE_NOTES.get(match_type or "", "")
-
-
-def playlist_match_type_label(match_type: str) -> str:
-    return PLAYLIST_MATCH_TYPE_LABELS.get(match_type or "", "")
-
-
-def history_source_type_label(source_type: str) -> str:
-    return HISTORY_SOURCE_TYPE_LABELS.get(source_type or "", source_type or "")
-
-
-def history_match_type_label(match_type: str) -> str:
-    return HISTORY_MATCH_TYPE_LABELS.get(match_type or "", match_type or "")
-
-
-def history_time_quality_label(time_quality: str) -> str:
-    return HISTORY_TIME_QUALITY_LABELS.get(time_quality or "", time_quality or "")
-
-
-def history_time_quality_note(time_quality: str) -> str:
-    return HISTORY_TIME_QUALITY_NOTES.get(time_quality or "", "")
-
-
-def video_availability_from_youtube_status(status: str) -> str:
-    status = (status or "").strip()
-    status_upper = status.upper()
-    if status_upper == "LIVE":
-        return "public"
-    if status_upper == "NOT_FOUND" or status_upper.startswith("DELETED_"):
-        return "unavailable"
-    return ""
-
-
-def normalize_video_availability(
-    video_id: str,
-    availability: str = "",
-    is_playable: bool | int | None = None,
-    youtube_status: str = "",
-) -> str:
-    if not video_id:
-        return "unknown"
-    availability = (availability or "").strip()
-    legacy_note_values = {
-        "Takeout candidate; current hidden slot match is ambiguous",
-        *PLAYLIST_MATCH_TYPE_NOTES.values(),
-    }
-    if availability in legacy_note_values:
-        availability = ""
-    lowered = availability.lower()
-    if lowered == "unavailable video is hidden":
-        return "unavailable"
-    if lowered == "live":
-        return "public"
-    if availability:
-        return lowered
-    status_availability = video_availability_from_youtube_status(youtube_status)
-    if status_availability:
-        return status_availability
-    if is_playable:
-        return "public"
-    if is_playable is False or is_playable == 0:
-        return "unavailable"
-    return "unknown"
-
-
-def video_availability_category(item: Mapping[str, Any]) -> str:
-    if not item.get("video_id"):
-        return "unavailable"
-    availability = str(item.get("availability") or "").strip().lower()
-    if availability == "subscriber_only":
-        return "members_only"
-    if availability in {"public", "unlisted"}:
-        return availability
-    if availability == "private":
-        return (
-            "private"
-            if item.get("is_playable") is True or item.get("is_playable") == 1
-            else "unavailable"
-        )
-    if availability in {
-        "deleted",
-        "removed",
-        "unavailable",
-        "needs_auth",
-        "premium_only",
-    }:
-        return "unavailable"
-    if item.get("is_playable") is True or item.get("is_playable") == 1:
-        return "public"
-    if item.get("is_playable") is False or item.get("is_playable") == 0:
-        return "unavailable"
-    return "unknown"
-
-
-def video_availability_category_sql(
-    *,
-    video_id: str = "video_id",
-    availability: str = "availability",
-    is_playable: str = "is_playable",
-) -> str:
-    return f"""
-        CASE
-          WHEN COALESCE({video_id}, '') = '' THEN 'unavailable'
-          WHEN lower(COALESCE({availability}, '')) = 'subscriber_only'
-            THEN 'members_only'
-          WHEN lower(COALESCE({availability}, '')) IN ('public', 'unlisted')
-            THEN lower({availability})
-          WHEN lower(COALESCE({availability}, '')) = 'private'
-           AND {is_playable} = 1
-            THEN 'private'
-          WHEN lower(COALESCE({availability}, '')) IN (
-            'private', 'deleted', 'removed', 'unavailable', 'needs_auth', 'premium_only'
-          ) THEN 'unavailable'
-          WHEN {is_playable} = 1 THEN 'public'
-          WHEN {is_playable} = 0 THEN 'unavailable'
-          ELSE 'unknown'
-        END
-    """
-
-
 def playlist_entry_is_unavailable(title: str, availability: str = "") -> bool:
     normalized_title = (title or "").strip().lower().strip("[]() ")
     if normalized_title in {"deleted video", "private video", "unavailable video"}:
@@ -311,27 +258,6 @@ def playlist_entry_is_unavailable(title: str, availability: str = "") -> bool:
         "unavailable",
         "deleted",
     }
-
-
-def watch_playability_value(metadata: dict[str, Any]) -> int | None:
-    status = str(metadata.get("playability_status") or metadata.get("yt_status") or "").strip().upper()
-    if not status:
-        return None
-    status = status.split(":", 1)[0].strip()
-    if status == "OK":
-        return 1
-    if status in {"ERROR", "UNPLAYABLE", "LOGIN_REQUIRED", "LIVE_STREAM_OFFLINE"}:
-        return 0
-    return None
-
-
-def storable_watch_playability_value(metadata: dict[str, Any]) -> int | None:
-    playability = watch_playability_value(metadata)
-    if playability != 0:
-        return playability
-    if (metadata.get("availability") or "").strip():
-        return playability
-    return None
 
 
 def watch_playability_availability(
@@ -359,7 +285,7 @@ def watch_playability_availability(
             offer.get("itemTitle"),
             offer.get("offerDescription"),
         )
-    ).lower()
+    ).strip().lower()
     if offer_id == "sponsors_only_video" or any(
         marker in text
         for marker in (
@@ -396,14 +322,10 @@ def watch_playability_availability(
 
 def watch_primary_info_availability(initial_data: dict[str, Any]) -> str:
     for node in walk(initial_data):
-        if not isinstance(node, dict):
-            continue
         primary_info = node.get("videoPrimaryInfoRenderer")
         if not isinstance(primary_info, dict):
             continue
         for badge_node in walk(primary_info.get("badges", [])):
-            if not isinstance(badge_node, dict):
-                continue
             badge = badge_node.get("metadataBadgeRenderer")
             if not isinstance(badge, dict):
                 badge = badge_node.get("badgeViewModel")
@@ -449,579 +371,56 @@ def playlist_scan_requires_exact_count(
     return not (owner_channel_id and not visibility)
 
 
-def youtube_channel_id_from_url(value: str) -> str:
-    value = (value or "").strip()
-    if not value:
-        return ""
-    found = re.search(r"(?:youtube\.com|youtu\.be)/(?:channel/)?(UC[A-Za-z0-9_-]{20,})", value)
-    if found:
-        return found.group(1)
-    found = re.search(r"(?:^|[/?&=])(UC[A-Za-z0-9_-]{20,})(?:$|[/?&#])", value)
-    return found.group(1) if found else ""
-
-
-def is_canonical_youtube_channel_id(value: str) -> bool:
-    return bool(
-        re.fullmatch(r"(?:UC|HC)[A-Za-z0-9_-]{20,}", (value or "").strip())
-    )
-
-
-def youtube_channel_url(channel_id: str) -> str:
-    channel_id = (channel_id or "").strip()
-    if not channel_id:
-        return ""
-    if channel_id.startswith(("http://", "https://")):
-        return channel_id
-    if channel_id.startswith("@"):
-        return f"https://www.youtube.com/{channel_id}"
-    if channel_id.startswith(("c/", "user/")):
-        return f"https://www.youtube.com/{channel_id}"
-    return f"https://www.youtube.com/channel/{channel_id}"
-
-
-def first_channel_alias(aliases: str) -> str:
-    alias = next(
-        (value.strip() for value in (aliases or "").split(",") if value.strip()),
-        "",
-    )
-    lower_alias = alias.casefold()
-    for prefix in (
-        "https://www.youtube.com/",
-        "http://www.youtube.com/",
-        "https://youtube.com/",
-        "http://youtube.com/",
-        "www.youtube.com/",
-        "youtube.com/",
-    ):
-        if lower_alias.startswith(prefix):
-            alias = alias[len(prefix) :]
-            break
-    return alias
-
-
-def preferred_youtube_channel_reference(channel_id: str, aliases: str = "") -> str:
-    return first_channel_alias(aliases) or (channel_id or "").strip()
-
-
-def preferred_youtube_channel_url(channel_id: str, aliases: str = "") -> str:
-    return youtube_channel_url(preferred_youtube_channel_reference(channel_id, aliases))
-
-
-def youtube_video_url(video_id: str, playlist_id: str = "") -> str:
-    video_id = (video_id or "").strip()
-    if not video_id:
-        return ""
-    url = f"https://www.youtube.com/watch?v={urllib.parse.quote(video_id)}"
-    if playlist_id:
-        url += f"&list={urllib.parse.quote(playlist_id)}"
-    return url
-
-
-def youtube_playlist_url(playlist_id: str) -> str:
-    playlist_id = (playlist_id or "").strip()
-    return f"https://www.youtube.com/playlist?list={urllib.parse.quote(playlist_id)}" if playlist_id else ""
-
-
-def archivarix_media_url(video_id: str) -> str:
-    return (
-        f"https://web.archive.org/web/2oe_/http://wayback-fakeurl.archive.org/yt/{video_id}"
-        if video_id
-        else ""
-    )
-
-
-def wayback_video_url(video_id: str, capture_at: str | None) -> str:
-    if not video_id or not capture_at:
-        return ""
-    stamp = re.sub(r"[^0-9]", "", capture_at)[:14]
-    return f"https://web.archive.org/web/{stamp}/{youtube_video_url(video_id)}" if len(stamp) == 14 else ""
-
-
-def youtube_channel_ref_from_url(value: str) -> str:
-    value = html.unescape((value or "").strip())
-    channel_id = youtube_channel_id_from_url(value)
-    if channel_id:
-        return channel_id
-    parsed = urllib.parse.urlparse(value)
-    path = parsed.path if parsed.scheme or parsed.netloc else value
-    parts = [part for part in path.strip("/").split("/") if part]
-    if not parts:
-        return ""
-    if parts[0].startswith("@"):
-        return parts[0]
-    if parts[0] in {"c", "user"} and len(parts) > 1:
-        return f"{parts[0]}/{parts[1]}"
-    return ""
-
-
-def merge_channel_value(existing: str, incoming: str) -> str:
-    return incoming if incoming else existing
-
-
-def earliest_timestamp(*values: str | None) -> str:
-    return min((str(value).strip() for value in values if str(value or "").strip()), default="")
-
-
-def upsert_channel(
-    conn: sqlite3.Connection,
-    channel_id: str,
-    *,
-    title: str = "",
-    url: str = "",
-    description: str = "",
-    aliases: str = "",
-    thumbnail_url: str = "",
-    thumbnail_path: str = "",
-    archivarix_channel_id: str = "",
-    status: str = "",
-    status_reason: str = "",
-    replace_aliases: bool = False,
-    replace_status: bool = False,
-    fetch_status: str = "",
-    fetch_error: str = "",
-    first_seen_at: str | None = None,
-    fetched_at: str | None = None,
-    source: str = "",
-    updated_at: str | None = None,
-) -> str:
-    channel_id = (channel_id or "").strip()
-    if not channel_id:
-        channel_id = youtube_channel_id_from_url(url)
-    if not channel_id:
-        return ""
-    now = updated_at or utc_now()
-    existing = conn.execute("SELECT * FROM channels WHERE channel_id = ?", (channel_id,)).fetchone()
-    if existing:
-        merged_aliases = aliases if replace_aliases else merge_channel_value(existing["aliases"], aliases)
-        merged_status = status if replace_status else existing["status"]
-        merged_status_reason = status_reason if replace_status else existing["status_reason"]
-        conn.execute(
-            """
-            UPDATE channels
-            SET title = ?,
-                description = ?,
-                aliases = ?,
-                thumbnail_url = ?,
-                thumbnail_path = ?,
-                archivarix_channel_id = ?,
-                status = ?,
-                status_reason = ?,
-                fetch_status = ?,
-                fetch_error = ?,
-                first_seen_at = ?,
-                fetched_at = ?,
-                metadata_source = ?,
-                updated_at = ?
-            WHERE channel_id = ?
-            """,
-            (
-                merge_channel_value(existing["title"], title),
-                merge_channel_value(existing["description"], description),
-                merged_aliases,
-                merge_channel_value(existing["thumbnail_url"], thumbnail_url),
-                merge_channel_value(existing["thumbnail_path"], thumbnail_path),
-                merge_channel_value(existing["archivarix_channel_id"], archivarix_channel_id),
-                merged_status,
-                merged_status_reason,
-                merge_channel_value(existing["fetch_status"], fetch_status),
-                fetch_error if fetch_status else existing["fetch_error"],
-                earliest_timestamp(existing["first_seen_at"], first_seen_at) or None,
-                fetched_at or existing["fetched_at"],
-                merge_channel_value(existing["metadata_source"], source),
-                now,
-                channel_id,
-            ),
-        )
-    else:
-        conn.execute(
-            """
-            INSERT INTO channels(
-              channel_id, title, description, aliases, thumbnail_url, thumbnail_path,
-              archivarix_channel_id, status, status_reason, fetch_status, fetch_error,
-              first_seen_at, fetched_at, metadata_source, updated_at
-            )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                channel_id,
-                title,
-                description,
-                aliases,
-                thumbnail_url,
-                thumbnail_path,
-                archivarix_channel_id,
-                status,
-                status_reason,
-                fetch_status,
-                fetch_error,
-                first_seen_at,
-                fetched_at,
-                source,
-                now,
-            ),
-        )
-    return channel_id
-
-
-def useful_video_title(value: str, video_id: str = "") -> bool:
-    title = (value or "").strip()
-    if title == (video_id or "").strip():
-        return False
-    if re.match(
-        r"^(?:https?://)?(?:www\.)?(?:youtube\.com/watch(?:\?|$)|youtu\.be/)",
-        title,
-        re.IGNORECASE,
-    ):
-        return False
-    return title.lower().strip("[]() ") not in {
-        "",
-        "youtube",
-        "- youtube",
-        "deleted video",
-        "private video",
-        "unavailable video",
-    }
-
-
-def video_title_or_blank(value: Any, video_id: str = "") -> str:
-    title = str(value or "").strip()
-    return title if useful_video_title(title, video_id) else ""
-
-
-def is_youtube_clip_id(value: str) -> bool:
-    candidate = (value or "").strip().rstrip(",")
-    return len(candidate) != 11 and bool(
-        re.fullmatch(r"Ugk[A-Za-z0-9_-]+", candidate)
-    )
-
-
-def reject_clip_id_as_video(video_id: str) -> None:
-    if is_youtube_clip_id(video_id):
-        raise ValueError("YouTube clip IDs cannot be stored or queued as video IDs")
-
-
-def upsert_video(
-    conn: sqlite3.Connection,
-    video_id: str,
-    *,
-    title: str = "",
-    description: str = "",
-    channel_id: str = "",
-    channel_title: str = "",
-    channel_url: str = "",
-    duration_text: str = "",
-    view_count: str = "",
-    upload_date: str = "",
-    uploader_category: str = "",
-    video_type: str = "",
-    broadcast_status: str | None = None,
-    broadcast_started_at: str | None = None,
-    broadcast_ended_at: str | None = None,
-    broadcast_status_checked_at: str | None = None,
-    movie_rating: str = "",
-    movie_release_date: str = "",
-    movie_offer: str = "",
-    max_video_height: int | None = None,
-    spatial_format: str | None = None,
-    stereo_layout: str | None = None,
-    dynamic_range: str | None = None,
-    license: str | None = None,
-    location_name: str | None = None,
-    content_check_required: bool | int | None = None,
-    content_check_reason: str | None = None,
-    ai_disclosure: bool | int | None = None,
-    ai_disclosure_text: str | None = None,
-    auto_dubbed: bool | int | None = None,
-    thumbnail_url: str = "",
-    thumbnail_path: str = "",
-    reaction: str = "",
-    is_playable: bool | int | None = None,
-    availability: str = "",
-    source: str = "",
-    fetch_status: str = "",
-    fetch_error: str = "",
-    fetched_at: str | None = None,
-    checked_at: str | None = None,
-    updated_at: str | None = None,
-) -> str:
-    video_id = (video_id or "").strip()
-    if not video_id:
-        return ""
-    reject_clip_id_as_video(video_id)
-    now = updated_at or utc_now()
-    channel_id = upsert_channel(
-        conn,
-        channel_id,
-        title=channel_title,
-        url=channel_url,
-        source=source,
-        updated_at=now,
-    ) or None
-    existing = conn.execute("SELECT * FROM videos WHERE video_id = ?", (video_id,)).fetchone()
-    incoming_priority = VIDEO_SOURCE_PRIORITY.get(source, 0)
-    existing_priority = VIDEO_SOURCE_PRIORITY.get(existing["metadata_source"], 0) if existing else 0
-    authoritative = not existing or incoming_priority >= existing_priority
-
-    def current(name: str, incoming: str, *, useful: bool = True) -> str:
-        incoming = (incoming or "").strip()
-        if useful and not incoming:
-            return existing[name] if existing else ""
-        if authoritative and incoming:
-            return incoming
-        return (existing[name] if existing else "") or incoming
-
-    def current_movie_field(name: str, incoming: str) -> str:
-        if authoritative and video_type and video_type != "movie":
-            return ""
-        return current(name, incoming)
-
-    def current_observation(name: str, incoming: Any) -> Any:
-        if incoming is None:
-            return existing[name] if existing else None
-        if authoritative:
-            return incoming.strip() if isinstance(incoming, str) else incoming
-        existing_value = existing[name] if existing else None
-        return existing_value if existing_value is not None else incoming
-
-    def current_broadcast_field(name: str, incoming: str | None) -> str | None:
-        if broadcast_status is None:
-            return existing[name] if existing else None
-        if authoritative and broadcast_status == "":
-            return ""
-        if incoming is None:
-            return existing[name] if existing else None
-        incoming = incoming.strip()
-        if authoritative and incoming:
-            return incoming
-        existing_value = existing[name] if existing else None
-        return existing_value if existing_value not in {None, ""} else incoming
-
-    def current_content_check_reason() -> str | None:
-        if content_check_required is None:
-            return existing["content_check_reason"] if existing else None
-        if not content_check_required:
-            return ""
-        incoming = str(content_check_reason or "").strip()
-        if authoritative:
-            return incoming
-        existing_value = existing["content_check_reason"] if existing else None
-        return existing_value if existing_value is not None else incoming
-
-    def current_ai_disclosure_text() -> str | None:
-        if ai_disclosure is None:
-            return existing["ai_disclosure_text"] if existing else None
-        if not ai_disclosure:
-            return ""
-        incoming = str(ai_disclosure_text or "").strip()
-        if authoritative:
-            return incoming
-        existing_value = existing["ai_disclosure_text"] if existing else None
-        return existing_value if existing_value is not None else incoming
-
-    incoming_title = video_title_or_blank(title, video_id)
-    existing_title = str(existing["title"] or "").strip() if existing else ""
-    if incoming_title and (authoritative or not useful_video_title(existing_title, video_id)):
-        canonical_title = incoming_title
-    elif useful_video_title(existing_title, video_id):
-        canonical_title = existing_title
-    else:
-        canonical_title = ""
-    canonical_channel = channel_id if authoritative and channel_id else ((existing["channel_id"] if existing else None) or channel_id)
-    youtube_owned_state = source != "archivarix"
-    incoming_playability = (
-        None
-        if is_playable is None or not youtube_owned_state
-        else int(bool(is_playable))
-    )
-    incoming_availability = availability if youtube_owned_state else ""
-    canonical_playability = incoming_playability if incoming_playability is not None else (existing["is_playable"] if existing else None)
-    canonical_availability = normalize_video_availability(
-        video_id,
-        incoming_availability,
-        canonical_playability,
-    )
-    if not incoming_availability and existing and incoming_playability is None:
-        canonical_availability = existing["availability"]
-    last_seen = now if incoming_playability == 1 else (existing["last_seen_available_at"] if existing else None)
-    metadata_source = source if authoritative and source else (existing["metadata_source"] if existing else source)
-    canonical_broadcast_status = effective_broadcast_status(
-        current_observation("broadcast_status", broadcast_status),
-        canonical_availability, canonical_playability,
-    )
-    values = (
-        canonical_title,
-        current("description", description),
-        canonical_channel,
-        current("duration_text", duration_text),
-        current("view_count", str(view_count or "")),
-        current("upload_date", upload_date),
-        current("uploader_category", uploader_category),
-        current("video_type", video_type),
-        canonical_broadcast_status,
-        current_broadcast_field("broadcast_started_at", broadcast_started_at),
-        current_broadcast_field("broadcast_ended_at", broadcast_ended_at),
-        current_observation(
-            "broadcast_status_checked_at",
-            broadcast_status_checked_at if broadcast_status is not None else None,
-        ),
-        current_movie_field("movie_rating", movie_rating),
-        current_movie_field("movie_release_date", movie_release_date),
-        current_movie_field("movie_offer", movie_offer),
-        current_observation("max_video_height", max_video_height),
-        current_observation("spatial_format", spatial_format),
-        current_observation("stereo_layout", stereo_layout),
-        current_observation("dynamic_range", dynamic_range),
-        current_observation("license", license),
-        current_observation("location_name", location_name),
-        current_observation(
-            "content_check_required",
-            int(bool(content_check_required)) if content_check_required is not None else None,
-        ),
-        current_content_check_reason(),
-        current_observation(
-            "ai_disclosure",
-            int(bool(ai_disclosure)) if ai_disclosure is not None else None,
-        ),
-        current_ai_disclosure_text(),
-        current_observation(
-            "auto_dubbed",
-            int(bool(auto_dubbed)) if auto_dubbed is not None else None,
-        ),
-        current("thumbnail_url", thumbnail_url),
-        current("thumbnail_path", thumbnail_path),
-        current("reaction", reaction),
-        canonical_playability,
-        canonical_availability,
-        metadata_source,
-        fetch_status or (existing["fetch_status"] if existing else ""),
-        fetch_error if fetch_status else (existing["fetch_error"] if existing else ""),
-        fetched_at or (existing["fetched_at"] if existing else None),
-        last_seen,
-        checked_at or (existing["last_checked_at"] if existing else None),
-        now,
-    )
-    if existing:
-        conn.execute(
-            """
-            UPDATE videos SET
-              title=?, description=?, channel_id=?, duration_text=?, view_count=?, upload_date=?,
-              uploader_category=?, video_type=?, broadcast_status=?, broadcast_started_at=?,
-              broadcast_ended_at=?, broadcast_status_checked_at=?,
-              movie_rating=?, movie_release_date=?, movie_offer=?,
-              max_video_height=?, spatial_format=?, stereo_layout=?, dynamic_range=?, license=?, location_name=?,
-              content_check_required=?, content_check_reason=?, ai_disclosure=?, ai_disclosure_text=?, auto_dubbed=?,
-              thumbnail_url=?, thumbnail_path=?, reaction=?, is_playable=?,
-              availability=?, metadata_source=?,
-              fetch_status=?, fetch_error=?, fetched_at=?, last_seen_available_at=?,
-              last_checked_at=?, updated_at=?
-            WHERE video_id=?
-            """,
-            (*values, video_id),
-        )
-    else:
-        conn.execute(
-            """
-            INSERT INTO videos(
-              video_id, title, description, channel_id, duration_text, view_count, upload_date,
-              uploader_category, video_type, broadcast_status, broadcast_started_at,
-              broadcast_ended_at, broadcast_status_checked_at,
-              movie_rating, movie_release_date, movie_offer,
-              max_video_height, spatial_format, stereo_layout, dynamic_range, license, location_name,
-              content_check_required, content_check_reason, ai_disclosure, ai_disclosure_text, auto_dubbed,
-              thumbnail_url, thumbnail_path, reaction, is_playable, availability, metadata_source,
-              fetch_status, fetch_error, fetched_at, last_seen_available_at,
-              last_checked_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (video_id, *values),
-        )
-    return video_id
-
-
-def normalize_utc_timestamp(value: str) -> str:
-    value = (value or "").strip()
-    if not value:
-        return ""
-    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
-
-
-def valid_timezone_name(value: str) -> bool:
-    try:
-        ZoneInfo((value or "").strip())
-    except (ZoneInfoNotFoundError, ValueError):
-        return False
-    return True
-
-
-def refresh_exact_history_dates(conn: sqlite3.Connection, timezone_name: str) -> None:
-    rows = conn.execute(
-        "SELECT event_id, watched_at FROM history_events WHERE time_precision = 'exact'"
-    ).fetchall()
-    conn.executemany(
-        "UPDATE history_events SET watch_date = ? WHERE event_id = ?",
-        [
-            (local_date_for_utc_instant(row["watched_at"], timezone_name), row["event_id"])
-            for row in rows
-        ],
-    )
-
 def load_cookie_jar(cookie_file: Path) -> http.cookiejar.MozillaCookieJar:
-    jar = http.cookiejar.MozillaCookieJar(str(cookie_file))
-    if cookie_file.exists():
-        try:
-            jar.load(ignore_discard=True, ignore_expires=True)
-        except http.cookiejar.LoadError:
-            text = cookie_file.read_text(encoding="utf-8", errors="replace")
-            header = text.find("# Netscape HTTP Cookie File")
-            if header < 0:
-                raise
-            with tempfile.NamedTemporaryFile("w", delete=False, encoding="utf-8") as handle:
-                handle.write(text[header:])
-                temp_name = handle.name
-            try:
-                jar = http.cookiejar.MozillaCookieJar(temp_name)
-                jar.load(ignore_discard=True, ignore_expires=True)
-            finally:
-                try:
-                    Path(temp_name).unlink()
-                except OSError:
-                    pass
-    return jar
+    """Local YouTube and archive readers also support a prefixed Netscape export."""
+    if not cookie_file.exists():
+        return http.cookiejar.MozillaCookieJar(str(cookie_file))
+    try:
+        return read_netscape_jar(cookie_file, include_expired=True)
+    except http.cookiejar.LoadError:
+        text = cookie_file.read_text(encoding="utf-8", errors="replace")
+        header = text.find("# Netscape HTTP Cookie File")
+        if header <= 0:
+            raise
+    with tempfile.TemporaryDirectory(prefix="yt-library-cookies-", ignore_cleanup_errors=True) as folder:
+        normalized = Path(folder) / "cookies.txt"
+        normalized.write_text(text[header:], encoding="utf-8")
+        return read_netscape_jar(normalized, include_expired=True)
 
 
-def archivarix_session_status(cookie_file: Path, now: float | None = None) -> tuple[bool, str]:
+@dataclass(frozen=True, slots=True)
+class SessionCheck:
+    """Service evidence, separate from explanatory text and debug fields."""
+
+    status: Literal["valid", "missing", "expired", "rejected", "error"]
+    message: str = ""
+    diagnostics: str = ""
+
+    @property
+    def valid(self) -> bool:
+        return self.status == "valid"
+
+
+def archivarix_session_status(cookie_file: Path, now: float | None = None) -> SessionCheck:
     """Return whether the local Archivarix login session is still usable."""
     now = time.time() if now is None else now
     try:
         jar = load_cookie_jar(cookie_file)
-    except (OSError, http.cookiejar.LoadError):
-        return False, "Archivarix cookie file could not be read"
+    except OSError:
+        return SessionCheck("error", "Archivarix cookie file could not be read")
     sessions = [
         cookie
         for cookie in jar
         if cookie.name == "__Secure-better-auth.session_token"
-        and cookie.domain.lstrip(".").endswith("archivarix.net")
+        and matches_cookie_domain(cookie.domain, ("archivarix.net",))
     ]
     if not sessions:
-        return False, "Archivarix login session cookie is missing"
+        return SessionCheck("missing", "Archivarix login session cookie is missing")
     session = max(sessions, key=lambda cookie: cookie.expires or float("inf"))
     if session.expires is not None and session.expires <= now:
-        return False, "Archivarix login session cookie has expired"
-    return True, ""
+        return SessionCheck("expired", "Archivarix login session cookie has expired")
+    return SessionCheck("valid")
 
-
-def archivarix_timeout_error(exc: BaseException) -> bool:
-    if isinstance(exc, TimeoutError):
-        return True
-    if isinstance(exc, urllib.error.URLError):
-        reason = exc.reason
-        if isinstance(reason, TimeoutError):
-            return True
-        return "timed out" in str(reason).lower()
-    return "timed out" in str(exc).lower()
 
 
 _YOUTUBE_AUTH_COOKIE_NAMES = {
@@ -1041,7 +440,7 @@ def youtube_auth_cookies(cookie_file: Path) -> list[http.cookiejar.Cookie]:
         cookie
         for cookie in load_cookie_jar(cookie_file)
         if cookie.name in _YOUTUBE_AUTH_COOKIE_NAMES
-        and cookie.domain.lstrip(".").endswith(("youtube.com", "google.com"))
+        and matches_cookie_domain(cookie.domain, ("youtube.com", "google.com"))
     ]
 
 
@@ -1049,7 +448,7 @@ def youtube_cookie_diagnostics(cookie_file: Path, now: float | None = None) -> s
     now = time.time() if now is None else now
     try:
         sessions = youtube_auth_cookies(cookie_file)
-    except (OSError, http.cookiejar.LoadError) as exc:
+    except OSError as exc:
         return f"cookie_file=unreadable; error={type(exc).__name__}"
     unexpired = [cookie for cookie in sessions if cookie.expires is None or cookie.expires > now]
     non_expiring_auth_cookies = sum(cookie.expires is None for cookie in sessions)
@@ -1065,165 +464,38 @@ def youtube_cookie_diagnostics(cookie_file: Path, now: float | None = None) -> s
     )
 
 
-@contextmanager
-def temporary_ytdlp_cookie_file(cookie_file: Path) -> Iterator[Path | None]:
-    """Give yt-dlp a disposable cookie jar so it cannot rewrite the configured export."""
-    if not cookie_file.exists():
-        yield None
-        return
-    with tempfile.TemporaryDirectory(prefix="yt-library-ytdlp-") as temp_dir:
-        working_cookie_file = Path(temp_dir) / "cookies.txt"
-        shutil.copy2(cookie_file, working_cookie_file)
-        yield working_cookie_file
-
-
-def youtube_ytdlp_probe_diagnostics(
-    messages: list[str],
-    *,
-    succeeded: bool,
-    deno_available: bool,
-    ejs_available: bool,
-) -> str:
-    combined = "\n".join(messages)
-    lowered = combined.lower()
-    if "cookies are no longer valid" in lowered or "likely been rotated" in lowered:
-        status = "cookies_rotated"
-    elif (
-        "confirm you're not a bot" in lowered
-        or "confirm you’re not a bot" in lowered
-        or "protect our community" in lowered
-        or "captcha" in lowered
-    ):
-        status = "bot_challenge"
-    elif (
-        "login_required" in lowered
-        or "login details are needed" in lowered
-        or "sign in" in lowered
-    ):
-        status = "login_required"
-    elif succeeded:
-        status = "authenticated"
-    else:
-        status = "error"
-    clients: list[str] = []
-    for client in re.findall(
-        r"\b([a-z][a-z0-9_]*) player response playability status",
-        lowered,
-    ):
-        if client not in clients:
-            clients.append(client)
-    parts = [
-        f"yt_dlp_probe={status}",
-        f"deno={'available' if deno_available else 'missing'}",
-        f"ejs={'available' if ejs_available else 'missing'}",
-    ]
-    if clients:
-        parts.append(f"clients={','.join(clients)}")
-    return "; ".join(parts)
-
-
-def probe_youtube_authentication_ytdlp(cookie_file: Path, proxy_url: str = "") -> str:
-    """Use yt-dlp's authenticated history extractor as a low-volume independent probe."""
-    try:
-        import yt_dlp  # type: ignore
-    except ImportError:
-        return "yt_dlp_probe=unavailable; reason=not_installed"
-
-    messages: list[str] = []
-
-    class YtdlpProbeLogger:
-        @staticmethod
-        def _append(message: str) -> None:
-            if len(messages) < 250:
-                messages.append(str(message)[:2000])
-
-        def debug(self, message: str) -> None:
-            self._append(message)
-
-        def info(self, message: str) -> None:
-            self._append(message)
-
-        def warning(self, message: str) -> None:
-            self._append(message)
-
-        def error(self, message: str) -> None:
-            self._append(message)
-
-    deno_available = bool(shutil.which("deno"))
-    try:
-        importlib.metadata.version("yt-dlp-ejs")
-        ejs_available = True
-    except importlib.metadata.PackageNotFoundError:
-        ejs_available = False
-    succeeded = False
-    try:
-        with temporary_ytdlp_cookie_file(cookie_file) as working_cookie_file:
-            options = {
-                "cookiefile": str(working_cookie_file) if working_cookie_file else None,
-                "extract_flat": "in_playlist",
-                "extractor_retries": 0,
-                "fragment_retries": 0,
-                "logger": YtdlpProbeLogger(),
-                "noprogress": True,
-                "playlistend": 1,
-                "quiet": True,
-                "retries": 0,
-                "skip_download": True,
-                "socket_timeout": 15,
-                **ytdlp_proxy_options(proxy_url),
-            }
-            with request_paced_youtube_dl(yt_dlp, options) as ydl:
-                info = ydl.extract_info(":ythistory", download=False)
-            succeeded = bool(info)
-    except Exception as exc:
-        messages.append(str(exc)[:2000])
-    return youtube_ytdlp_probe_diagnostics(
-        messages,
-        succeeded=succeeded,
-        deno_available=deno_available,
-        ejs_available=ejs_available,
-    )
-
-
 def youtube_session_status(
     cookie_file: Path,
     now: float | None = None,
     verify_remote: bool = False,
     proxy_url: str = "",
-) -> tuple[bool, str]:
-    """Return whether local YouTube cookies are current and, optionally, accepted by YouTube."""
+) -> SessionCheck:
+    """Check local expiry; the optional History probe also needs positive login evidence."""
     now = time.time() if now is None else now
     try:
-        jar = load_cookie_jar(cookie_file)
-    except (OSError, http.cookiejar.LoadError):
-        return False, "YouTube cookie file could not be read"
-    sessions = [
-        cookie
-        for cookie in jar
-        if cookie.name in _YOUTUBE_AUTH_COOKIE_NAMES
-        and cookie.domain.lstrip(".").endswith(("youtube.com", "google.com"))
-    ]
+        sessions = youtube_auth_cookies(cookie_file)
+    except OSError:
+        return SessionCheck("error", "YouTube cookie file could not be read")
     if not sessions:
-        return False, "YouTube login cookies are missing"
+        return SessionCheck("missing", "YouTube login cookies are missing")
     if not any(cookie.expires is None or cookie.expires > now for cookie in sessions):
-        return False, "YouTube login cookies have expired"
-    if verify_remote:
-        try:
-            page = request_text(
-                load_cookie_opener(cookie_file, proxy_url),
-                "https://www.youtube.com/feed/history",
-            )
-        except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError) as exc:
-            proxy_error = proxy_unavailable_error(exc, proxy_url)
-            if proxy_error:
-                raise proxy_error from exc
-            return False, youtube_request_error_diagnostics(exc, "history authentication check")
-        if "Watch history isn't viewable when signed out" in page:
-            return False, (
-                "YouTube login session is not accepted by YouTube; "
-                + youtube_page_diagnostics(page, "history authentication check")
-            )
-    return True, ""
+        return SessionCheck("expired", "YouTube login cookies have expired")
+    if not verify_remote:
+        return SessionCheck("valid")
+    try:
+        page = request_text(load_cookie_opener(cookie_file, proxy_url), YOUTUBE_HISTORY_URL)
+    except OSError as exc:
+        proxy_error = proxy_unavailable_error(exc, proxy_url)
+        if proxy_error:
+            raise proxy_error from exc
+        return SessionCheck("error", youtube_request_error_diagnostics(exc, "history authentication check"))
+    state = history_page_login_state(page)
+    if state is True:
+        return SessionCheck("valid")
+    diagnostics = youtube_page_diagnostics(page, "history authentication check")
+    if state is False:
+        return SessionCheck("rejected", "YouTube login session is not accepted by YouTube", diagnostics)
+    return SessionCheck("error", "YouTube history page did not confirm login", diagnostics)
 
 
 def youtube_page_login_state(html_text: str) -> bool | None:
@@ -1233,45 +505,24 @@ def youtube_page_login_state(html_text: str) -> bool | None:
     return match.group(1) == "true"
 
 
+_HISTORY_SIGNED_OUT = (
+    "Watch history isn't viewable when signed out",
+    "Keep track of what you watch",
+)
+
+
+def history_page_login_state(page: str) -> bool | None:
+    """History-specific signed-out messages are stronger than incidental login links."""
+    if any(marker in page for marker in _HISTORY_SIGNED_OUT):
+        return False
+    return youtube_page_login_state(page)
+
+
 def youtube_page_requires_login(html_text: str) -> bool:
     login_state = youtube_page_login_state(html_text)
     if login_state is not None:
         return not login_state
-    markers = (
-        "ServiceLogin",
-        "accounts.google.com/ServiceLogin",
-        "Watch history isn't viewable when signed out",
-        "Keep track of what you watch",
-    )
-    return any(marker in (html_text or "") for marker in markers)
-
-
-class YouTubeAuthenticationError(RuntimeError):
-    def __init__(self, message: str, diagnostics: str = "") -> None:
-        super().__init__(message)
-        self.diagnostics = diagnostics
-
-
-class YouTubeBotChallenge(YouTubeAuthenticationError):
-    """An explicit anti-bot response, independent of cookie validity."""
-
-    def __init__(self) -> None:
-        super().__init__("YouTube requested verification that the viewer is not a bot.")
-
-
-def youtube_bot_challenge_message(message: str) -> bool:
-    text = message.casefold().replace("’", "'")
-    return "confirm you're not a bot" in text or "our systems have detected unusual traffic" in text
-
-
-def youtube_ytdlp_access_error(message: str, *, has_cookies: bool) -> YouTubeAuthenticationError | None:
-    if reports_http_429(message):
-        check_http_rate_limit(429, "yt-dlp")
-    if has_cookies and "the provided youtube account cookies are no longer valid" in message.casefold():
-        return YouTubeAuthenticationError("yt-dlp reports that YouTube rejected the supplied account cookies.")
-    if youtube_bot_challenge_message(message):
-        return YouTubeBotChallenge()
-    return None
+    return any(marker in (html_text or "") for marker in ("ServiceLogin", *_HISTORY_SIGNED_OUT))
 
 
 def check_youtube_challenge_response(payload: dict[str, Any]) -> None:
@@ -1380,21 +631,23 @@ def youtube_request_error_diagnostics(exc: BaseException, operation: str) -> str
     return "; ".join(parts)
 
 
-def network_opener(proxy_url: str = "") -> urllib.request.OpenerDirector:
-    return urllib.request.build_opener(
+def _cookie_session(
+    cookie_file: Path,
+    proxy_url: str,
+) -> tuple[http.cookiejar.CookieJar, urllib.request.OpenerDirector]:
+    jar = load_cookie_jar(cookie_file)
+    opener = urllib.request.build_opener(
+        urllib.request.HTTPCookieProcessor(jar),
         *socks5_proxy_handlers(proxy_url),
     )
+    return jar, opener
 
 
 def load_cookie_opener(
     cookie_file: Path,
     proxy_url: str = "",
 ) -> urllib.request.OpenerDirector:
-    jar = load_cookie_jar(cookie_file)
-    return urllib.request.build_opener(
-        urllib.request.HTTPCookieProcessor(jar),
-        *socks5_proxy_handlers(proxy_url),
-    )
+    return _cookie_session(cookie_file, proxy_url)[1]
 
 
 def request_bytes(
@@ -1402,6 +655,8 @@ def request_bytes(
     url: str,
     timeout: int = 30,
     referer: str | None = None,
+    *,
+    max_bytes: int | None = None,
 ) -> tuple[bytes, str]:
     headers = {
         "User-Agent": (
@@ -1414,7 +669,7 @@ def request_bytes(
         headers["Referer"] = referer
     req = urllib.request.Request(url, headers=headers)
     with open_with_request_pacing(opener, req, timeout=timeout) as response:
-        return response.read(), response.headers.get_content_type()
+        return read_response_bytes(response, max_bytes=max_bytes), response.headers.get_content_type()
 
 
 def request_text(opener: urllib.request.OpenerDirector, url: str) -> str:
@@ -1613,11 +868,12 @@ def request_youtubei_json(
     opener: urllib.request.OpenerDirector,
     jar: http.cookiejar.CookieJar,
     api_key: str,
-    payload: dict[str, Any],
+    payload: dict[str, Any] | bytes,
     referer: str,
     client_version: str,
     *,
     api_path: str = "browse",
+    max_bytes: int | None = None,
 ) -> dict[str, Any]:
     if api_path not in {"browse", "get_panel", "player", "next"}:
         raise ValueError(f"Unsupported YouTubei API path: {api_path}")
@@ -1639,9 +895,10 @@ def request_youtubei_json(
     if auth:
         headers["Authorization"] = auth
     url = f"https://www.youtube.com/youtubei/v1/{api_path}?key={urllib.parse.quote(api_key)}"
-    req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers)
+    data = payload if isinstance(payload, bytes) else json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(url, data=data, headers=headers)
     with open_with_request_pacing(opener, req, timeout=30) as response:
-        result = json.loads(response.read().decode("utf-8", "replace"))
+        result = json.loads(read_response_bytes(response, max_bytes=max_bytes).decode("utf-8", "replace"))
     if isinstance(result, dict):
         check_youtube_challenge_response(result)
     return result
@@ -1683,13 +940,6 @@ def pick_thumbnail(thumbnails: list[dict[str, Any]]) -> str:
         return ""
     best = max(candidates, key=lambda item: int(item.get("width") or 0))
     return html.unescape(best["url"])
-
-
-def absolute_url(value: str) -> str:
-    value = (value or "").strip()
-    if value.startswith("//"):
-        return f"https:{value}"
-    return value
 
 
 def content_text(value: Any) -> str:
@@ -2040,35 +1290,6 @@ def parse_youtube_playlist_updated_date(
     return (observed_date - timedelta(days=days_ago)).isoformat()
 
 
-def merge_youtube_playlist_updated_date(
-    existing_date: str | None,
-    observed_date: str | None,
-    observed_text: str = "",
-) -> str:
-    existing = str(existing_date or "").strip()
-    observed = str(observed_date or "").strip()
-    if not observed:
-        return existing
-    if not existing or observed >= existing:
-        return observed
-
-    relative = re.fullmatch(
-        r"(?:last\s+)?updated\s+(?:today|yesterday|\d+\s+days?\s+ago)",
-        re.sub(r"\s+", " ", observed_text or "").strip(),
-        re.I,
-    )
-    if not relative:
-        return existing
-    try:
-        is_rollover_correction = (
-            date.fromisoformat(existing) - date.fromisoformat(observed)
-            == timedelta(days=1)
-        )
-    except ValueError:
-        return existing
-    return observed if is_rollover_correction else existing
-
-
 def playlist_updated_text_from_initial_data(initial_data: Any) -> str:
     for node in walk(initial_data):
         renderer = node.get("playlistSidebarPrimaryInfoRenderer")
@@ -2125,7 +1346,7 @@ def parse_playlist_lockup(
     timezone_name: str = DEFAULT_DISPLAY_TIMEZONE,
 ) -> dict[str, Any] | None:
     playlist_id = lockup.get("contentId")
-    if not isinstance(playlist_id, str) or not playlist_id:
+    if not isinstance(playlist_id, str) or not playlist_id.strip():
         return None
     if lockup.get("contentType") != "LOCKUP_CONTENT_TYPE_PLAYLIST":
         return None
@@ -2320,27 +1541,22 @@ def extract_playlist_metadata(
     return metadata
 
 
-def thumbnail_extension(content_type: str, url: str) -> str:
-    guessed = mimetypes.guess_extension(content_type) if content_type else None
-    if guessed:
-        return ".jpg" if guessed == ".jpe" else guessed
-    suffix = Path(urllib.parse.urlparse(url).path).suffix.lower()
-    return suffix if suffix in {".jpg", ".jpeg", ".png", ".webp"} else ".jpg"
-
-
-def local_asset_path(path: Path) -> str:
-    resolved = path.resolve()
-    for asset_dir in (
-        DEFAULT_THUMB_DIR,
-        DEFAULT_VIDEO_THUMB_DIR,
-        DEFAULT_ARCHIVARIX_THUMB_DIR,
-    ):
-        try:
-            relative = resolved.relative_to(asset_dir.resolve())
-        except ValueError:
-            continue
-        return str(Path(asset_dir.name) / relative).replace("\\", "/")
-    return str(resolved.relative_to(ROOT)).replace("\\", "/")
+def _cache_thumbnail(
+    opener: urllib.request.OpenerDirector,
+    directory: Path,
+    kind: ThumbnailKind,
+    stem: str,
+    url: str,
+    referer: str,
+    timeout: int = 30,
+) -> str:
+    if not stem or not url:
+        return ""
+    try:
+        body, content_type = request_bytes(opener, url, timeout=timeout, referer=referer)
+    except Exception:
+        return ""
+    return store_thumbnail(directory, kind, stem, body, content_type, url)
 
 
 def cache_thumbnail(
@@ -2349,22 +1565,10 @@ def cache_thumbnail(
     thumbnail_url: str,
     thumb_dir: Path,
 ) -> str:
-    if not thumbnail_url:
-        return ""
-    thumb_dir.mkdir(parents=True, exist_ok=True)
-    try:
-        body, content_type = request_bytes(
-            opener,
-            thumbnail_url,
-            timeout=30,
-            referer=f"https://www.youtube.com/playlist?list={playlist_id}",
-        )
-    except Exception:
-        return ""
-    ext = thumbnail_extension(content_type, thumbnail_url)
-    target = thumb_dir / f"{safe_name(playlist_id)}{ext}"
-    target.write_bytes(body)
-    return local_asset_path(target)
+    return _cache_thumbnail(
+        opener, thumb_dir, ThumbnailKind.PLAYLIST, playlist_id, thumbnail_url,
+        f"https://www.youtube.com/playlist?list={playlist_id}",
+    )
 
 
 def cache_video_thumbnail(
@@ -2373,22 +1577,10 @@ def cache_video_thumbnail(
     thumbnail_url: str,
     thumb_dir: Path,
 ) -> str:
-    if not video_id or not thumbnail_url:
-        return ""
-    thumb_dir.mkdir(parents=True, exist_ok=True)
-    try:
-        body, content_type = request_bytes(
-            opener,
-            thumbnail_url,
-            timeout=30,
-            referer=f"https://www.youtube.com/watch?v={video_id}",
-        )
-    except Exception:
-        return ""
-    ext = thumbnail_extension(content_type, thumbnail_url)
-    target = thumb_dir / f"{safe_name(video_id)}{ext}"
-    target.write_bytes(body)
-    return local_asset_path(target)
+    return _cache_thumbnail(
+        opener, thumb_dir, ThumbnailKind.VIDEO, video_id, thumbnail_url,
+        f"https://www.youtube.com/watch?v={video_id}",
+    )
 
 
 def cache_channel_thumbnail(
@@ -2398,27 +1590,13 @@ def cache_channel_thumbnail(
     thumb_dir: Path,
     referer_url: str = "",
     timeout: int = 30,
+    *,
+    kind: ThumbnailKind = ThumbnailKind.VIDEO,
 ) -> str:
-    if not subject_id or not thumbnail_url:
-        return ""
-    thumb_dir.mkdir(parents=True, exist_ok=True)
-    try:
-        body, content_type = request_bytes(
-            opener,
-            thumbnail_url,
-            timeout=timeout,
-            referer=referer_url or f"https://www.youtube.com/watch?v={subject_id}",
-        )
-    except Exception:
-        return ""
-    ext = thumbnail_extension(content_type, thumbnail_url)
-    target = thumb_dir / f"{safe_name(subject_id)}_channel{ext}"
-    target.write_bytes(body)
-    return local_asset_path(target)
-
-
-def safe_name(value: str) -> str:
-    return re.sub(r"[^A-Za-z0-9_.-]+", "_", value)
+    return _cache_thumbnail(
+        opener, thumb_dir, kind, f"{subject_id}_channel" if subject_id else "", thumbnail_url,
+        referer_url or f"https://www.youtube.com/watch?v={subject_id}", timeout,
+    )
 
 
 def format_duration(seconds: Any) -> str:
@@ -2433,254 +1611,6 @@ def format_duration(seconds: Any) -> str:
     return f"{minutes}:{secs:02d}"
 
 
-def archivarix_search_deleted(
-    query: str,
-    page_size: int = 50,
-    opener: urllib.request.OpenerDirector | None = None,
-) -> list[dict[str, Any]]:
-    params = urllib.parse.urlencode(
-        {"q": query, "page": "1", "pageSize": str(page_size), "status": "deleted"}
-    )
-    url = f"https://tube.archivarix.net/api/fts?{params}"
-    req = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": (
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126 Safari/537.36"
-            ),
-            "Accept": "application/json",
-            "Referer": f"https://tube.archivarix.net/?q={urllib.parse.quote(query)}",
-        },
-    )
-    opener = opener or network_opener()
-    with open_with_request_pacing(opener, req, timeout=30) as response:
-        payload = json.loads(response.read().decode("utf-8", "replace"))
-    data = payload.get("data", {})
-    videos = data.get("videos", [])
-    return videos if isinstance(videos, list) else []
-
-
-def archivarix_quota_message_from_text(text: str) -> str:
-    normalized = re.sub(r"\s+", " ", text or "").strip().lower()
-    if "limit reached" in normalized or "searches per day" in normalized:
-        return "Archivarix daily search limit reached"
-    return ""
-
-
-def archivarix_http_error_message(exc: urllib.error.HTTPError) -> str:
-    if exc.code == 429:
-        return "Archivarix daily search limit reached"
-    try:
-        body = exc.read().decode("utf-8", "replace")
-    except Exception:
-        body = ""
-    return archivarix_quota_message_from_text(body)
-
-
-def archivarix_lookup_video(
-    video_id: str,
-    opener: urllib.request.OpenerDirector | None = None,
-    channel_cache: dict[str, dict[str, Any]] | None = None,
-    stop_event: threading.Event | None = None,
-    request_timeout: int = 20,
-    stream_timeout: int = 25,
-) -> dict[str, Any] | None:
-    if stop_event and stop_event.is_set():
-        return None
-    opener = opener or network_opener()
-    channel_cache = channel_cache if channel_cache is not None else {}
-    youtube_url = f"https://www.youtube.com/watch?v={video_id}"
-    request = urllib.request.Request(
-        "https://tube.archivarix.net/api/search",
-        data=json.dumps({"query": youtube_url}).encode("utf-8"),
-        headers={
-            "User-Agent": (
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126 Safari/537.36"
-            ),
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-            "Referer": "https://tube.archivarix.net/",
-        },
-        method="POST",
-    )
-    with open_with_request_pacing(opener, request, timeout=request_timeout) as response:
-        response_text = response.read().decode("utf-8", "replace")
-    quota_message = archivarix_quota_message_from_text(response_text)
-    if quota_message:
-        raise ArchivarixQuotaExceeded(quota_message)
-    session = json.loads(response_text).get("data", {})
-    endpoint = session.get("sseEndpointUrl")
-    if not isinstance(endpoint, str) or not endpoint:
-        return None
-    stream_url = urllib.parse.urljoin("https://tube.archivarix.net", endpoint)
-    stream_request = urllib.request.Request(
-        stream_url,
-        headers={
-            "User-Agent": (
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126 Safari/537.36"
-            ),
-            "Accept": "text/event-stream",
-            "Referer": f"https://tube.archivarix.net/?q={urllib.parse.quote(youtube_url)}",
-        },
-    )
-    event = ""
-    resolved_channel: dict[str, Any] = {}
-    with open_with_request_pacing(opener, stream_request, timeout=stream_timeout) as response:
-        for raw_line in response:
-            if stop_event and stop_event.is_set():
-                return None
-            line = raw_line.decode("utf-8", "replace").strip()
-            if not line:
-                event = ""
-                continue
-            if line.startswith("event:"):
-                event = line.partition(":")[2].strip()
-                continue
-            if not line.startswith("data:"):
-                continue
-            payload_text = line.partition(":")[2].strip()
-            if event == "search:channel_resolved":
-                payload = json.loads(payload_text)
-                resolved_channel = archivarix_channel_recovery_fields(payload)
-                continue
-            if event == "search:channel_update":
-                payload = json.loads(payload_text)
-                resolved_channel.update(archivarix_channel_recovery_fields(payload))
-                continue
-            if event == "search:video":
-                payload = json.loads(payload_text)
-                internal_channel_id = str(payload.get("channelId") or "")
-                cached_channel = channel_cache.get(internal_channel_id, {}) if internal_channel_id else {}
-                channel_fields = dict(cached_channel)
-                channel_fields.update({k: v for k, v in resolved_channel.items() if v})
-                if internal_channel_id and channel_fields:
-                    channel_cache[internal_channel_id] = channel_fields
-                apply_archivarix_channel_fields(payload, channel_fields)
-                if payload.get("videoId") == video_id:
-                    return payload
-            if event in {"search:complete", "search:error"}:
-                return None
-    return None
-
-
-def archivarix_lookup_channel(
-    channel_id: str,
-    opener: urllib.request.OpenerDirector | None = None,
-) -> dict[str, Any]:
-    if not channel_id:
-        return {}
-    opener = opener or network_opener()
-    request = urllib.request.Request(
-        "https://tube.archivarix.net/api/search",
-        data=json.dumps({"query": channel_id}).encode("utf-8"),
-        headers={
-            "User-Agent": (
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126 Safari/537.36"
-            ),
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-            "Referer": "https://tube.archivarix.net/",
-        },
-        method="POST",
-    )
-    with open_with_request_pacing(opener, request, timeout=20) as response:
-        session = json.loads(response.read().decode("utf-8", "replace")).get("data", {})
-    endpoint = session.get("sseEndpointUrl")
-    if not isinstance(endpoint, str) or not endpoint:
-        return {}
-    stream_url = urllib.parse.urljoin("https://tube.archivarix.net", endpoint)
-    stream_request = urllib.request.Request(
-        stream_url,
-        headers={
-            "User-Agent": (
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126 Safari/537.36"
-            ),
-            "Accept": "text/event-stream",
-            "Referer": f"https://tube.archivarix.net/?q={urllib.parse.quote(channel_id)}",
-        },
-    )
-    event = ""
-    fields: dict[str, Any] = {}
-    with open_with_request_pacing(opener, stream_request, timeout=25) as response:
-        for raw_line in response:
-            line = raw_line.decode("utf-8", "replace").strip()
-            if not line:
-                event = ""
-                continue
-            if line.startswith("event:"):
-                event = line.partition(":")[2].strip()
-                continue
-            if not line.startswith("data:"):
-                continue
-            payload_text = line.partition(":")[2].strip()
-            if event in {"search:channel_resolved", "search:channel_update"}:
-                payload = json.loads(payload_text)
-                fields.update({k: v for k, v in archivarix_channel_recovery_fields(payload).items() if v})
-                status = str(payload.get("channelStatus") or "").strip()
-                if status:
-                    fields["channelStatus"] = status
-                internal_id = str(payload.get("id") or payload.get("internalId") or "").strip()
-                if internal_id:
-                    fields["archivarixChannelId"] = internal_id
-                if fields.get("channelTitle") and fields.get("channelThumbnailUrl"):
-                    return fields
-                continue
-            if event == "search:video":
-                payload = json.loads(payload_text)
-                internal_id = str(payload.get("channelId") or "").strip()
-                if internal_id:
-                    fields["archivarixChannelId"] = internal_id
-                return fields
-            if event in {"search:complete", "search:error"}:
-                return fields
-    return fields
-
-
-def archivarix_channel_recovery_fields(payload: dict[str, Any]) -> dict[str, Any]:
-    channel_id = str(payload.get("channelId") or "")
-    if channel_id and not channel_id.startswith("UC"):
-        channel_id = ""
-    channel_url = str(payload.get("channelUrl") or "")
-    if not channel_url and channel_id:
-        channel_url = f"https://www.youtube.com/channel/{channel_id}"
-    thumbnail_url = str(
-        payload.get("thumbnailUrl")
-        or payload.get("avatarLocalUrl")
-        or payload.get("channelThumbnailUrl")
-        or payload.get("channelAvatarLocalUrl")
-        or ""
-    )
-    if thumbnail_url.startswith("/"):
-        thumbnail_url = urllib.parse.urljoin("https://tube.archivarix.net", thumbnail_url)
-    return {
-        "channelTitle": str(payload.get("channelTitle") or payload.get("channel") or ""),
-        "channelExternalId": channel_id,
-        "channelUrl": channel_url,
-        "channelThumbnailUrl": thumbnail_url,
-        "archivarixChannelId": str(payload.get("archivarixChannelId") or payload.get("internalId") or ""),
-        "channelDescription": str(payload.get("channelDescription") or payload.get("description") or ""),
-        "channelAliases": ", ".join(str(item) for item in payload.get("channelAliases") or payload.get("aliases") or []),
-    }
-
-
-def apply_archivarix_channel_fields(video: dict[str, Any], channel_fields: dict[str, Any]) -> None:
-    if not channel_fields:
-        return
-    if not video.get("channelTitle") and channel_fields.get("channelTitle"):
-        video["channelTitle"] = channel_fields["channelTitle"]
-    if not video.get("channelExternalId") and channel_fields.get("channelExternalId"):
-        video["channelExternalId"] = channel_fields["channelExternalId"]
-    if not video.get("channelUrl") and channel_fields.get("channelUrl"):
-        video["channelUrl"] = channel_fields["channelUrl"]
-    if not video.get("channelThumbnailUrl") and channel_fields.get("channelThumbnailUrl"):
-        video["channelThumbnailUrl"] = channel_fields["channelThumbnailUrl"]
-
-
 def cache_archivarix_thumbnail(
     video_id: str,
     thumbnail_url: str,
@@ -2691,7 +1621,6 @@ def cache_archivarix_thumbnail(
 ) -> str:
     if not video_id:
         return ""
-    thumb_dir.mkdir(parents=True, exist_ok=True)
     opener = opener or network_opener()
     sources = [
         f"https://tube.archivarix.net/media/thumbnails/{video_id[:2]}/{video_id[2:4]}/{video_id}.jpg",
@@ -2715,56 +1644,38 @@ def cache_archivarix_thumbnail(
                 break
         except Exception:
             continue
-    if not body:
-        return ""
-    ext = thumbnail_extension(content_type, thumbnail_url)
-    target = thumb_dir / f"{safe_name(video_id)}{ext}"
-    target.write_bytes(body)
-    return local_asset_path(target)
+    return store_thumbnail(thumb_dir, ThumbnailKind.ARCHIVE, video_id, body, content_type, thumbnail_url)
 
 
-def continuation_token(data: dict[str, Any]) -> str:
-    for node in walk(data):
-        if not isinstance(node, dict):
-            continue
-        renderer = node.get("continuationItemRenderer")
-        if not isinstance(renderer, dict):
-            continue
-        endpoint = renderer.get("continuationEndpoint", {})
-        command = endpoint.get("continuationCommand", {})
-        token = command.get("token")
-        if isinstance(token, str) and token:
+def _command_token(command: Any) -> str:
+    match command:
+        case {"continuationCommand": {"token": str(token)}} if token.strip():
             return token
+    return ""
+
+
+def _continuation_item_token(node: dict[str, Any]) -> str | None:
+    """None means no marker; an empty token means an unreadable marker."""
+    if "continuationItemViewModel" not in node and "continuationItemRenderer" not in node:
+        return None
+    match node.get("continuationItemViewModel"):
+        case {"continuationCommand": {"innertubeCommand": command}}:
+            if token := _command_token(command):
+                return token
+    match node.get("continuationItemRenderer"):
+        case {"continuationEndpoint": dict(endpoint)}:
+            match endpoint.get("commandExecutorCommand"):
+                case {"commands": list(commands)}:
+                    for command in commands:
+                        if token := _command_token(command):
+                            return token
+            return _command_token(endpoint)
     return ""
 
 
 def playlist_continuation_token(data: dict[str, Any]) -> str:
     for node in walk(data):
-        if not isinstance(node, dict):
-            continue
-        view_model = node.get("continuationItemViewModel")
-        if isinstance(view_model, dict):
-            token = (
-                view_model.get("continuationCommand", {})
-                .get("innertubeCommand", {})
-                .get("continuationCommand", {})
-                .get("token")
-            )
-            if isinstance(token, str) and token:
-                return token
-        renderer = node.get("continuationItemRenderer")
-        if not isinstance(renderer, dict):
-            continue
-        endpoint = renderer.get("continuationEndpoint", {})
-        executor = endpoint.get("commandExecutorCommand", {})
-        for command in executor.get("commands", []) if isinstance(executor, dict) else []:
-            if not isinstance(command, dict):
-                continue
-            token = command.get("continuationCommand", {}).get("token")
-            if isinstance(token, str) and token:
-                return token
-        token = endpoint.get("continuationCommand", {}).get("token")
-        if isinstance(token, str) and token:
+        if token := _continuation_item_token(node):
             return token
     return ""
 
@@ -2807,15 +1718,11 @@ def shorts_lockup_renderers(data: dict[str, Any]) -> list[dict[str, Any]]:
 def hidden_alert_count(data: dict[str, Any]) -> int:
     total = 0
     for node in walk(data):
-        if not isinstance(node, dict):
-            continue
         renderer = node.get("alertWithButtonRenderer")
         if not isinstance(renderer, dict):
             continue
         text = text_from_runs(renderer.get("text"))
-        found = re.search(r"(\d+)\s+unavailable\s+videos?\s+is\s+hidden", text, re.I)
-        if not found:
-            found = re.search(r"(\d+)\s+unavailable\s+videos?\s+are\s+hidden", text, re.I)
+        found = re.search(r"(\d+)\s+unavailable\s+videos?\s+(?:is|are)\s+hidden", text, re.I)
         if found:
             total += int(found.group(1))
     return total
@@ -2958,8 +1865,6 @@ def parse_video_lockup(
     if rows and rows[0]:
         channel = rows[0][0]
     for node in walk(lockup):
-        if not isinstance(node, dict):
-            continue
         badge = node.get("thumbnailBadgeViewModel")
         if isinstance(badge, dict):
             text = badge.get("text")
@@ -2968,8 +1873,6 @@ def parse_video_lockup(
                 break
     watch_url = ""
     for node in walk(lockup):
-        if not isinstance(node, dict):
-            continue
         endpoint = node.get("watchEndpoint")
         if isinstance(endpoint, dict) and isinstance(endpoint.get("index"), int):
             fallback_position = int(endpoint["index"]) + 1
@@ -3059,33 +1962,6 @@ def history_date_from_label(label: str, today: date | None = None) -> str:
     return ""
 
 
-TZ_OFFSETS = {
-    "UTC": "+00:00",
-    "GMT": "+00:00",
-    "PST": "-08:00",
-    "PDT": "-07:00",
-    "MST": "-07:00",
-    "MDT": "-06:00",
-    "CST": "-06:00",
-    "CDT": "-05:00",
-    "EST": "-05:00",
-    "EDT": "-04:00",
-}
-
-
-def local_date_for_utc_instant(value: str, timezone_name: str) -> str:
-    if not value:
-        return ""
-    try:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-        zone = ZoneInfo(timezone_name)
-    except (ValueError, ZoneInfoNotFoundError):
-        return value[:10]
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(zone).date().isoformat()
-
-
 def history_upload_date_conflicts(
     conn: sqlite3.Connection,
     video_id: str,
@@ -3126,28 +2002,6 @@ def history_upload_date_conflicts(
             (video_id, published_date),
         )
     ]
-
-
-def takeout_watch_datetime(watched_at: str) -> str:
-    cleaned = re.sub(r"\s+", " ", watched_at).strip()
-    iso_match = re.match(r"^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}:\d{2})(?:\.\d+)?(Z|[+-]\d{2}:\d{2})$", cleaned)
-    if iso_match:
-        offset = "+00:00" if iso_match.group(3) == "Z" else iso_match.group(3)
-        return normalize_utc_timestamp(f"{iso_match.group(1)}T{iso_match.group(2)}{offset}")
-    match = re.match(r"^(.*)\s+([A-Z]{2,5})$", cleaned)
-    if not match:
-        return ""
-    datetime_text, tz_name = match.groups()
-    offset = TZ_OFFSETS.get(tz_name)
-    if not offset:
-        return ""
-    for fmt in ("%b %d, %Y, %I:%M:%S %p", "%B %d, %Y, %I:%M:%S %p"):
-        try:
-            parsed = datetime.strptime(datetime_text, fmt)
-            return normalize_utc_timestamp(parsed.strftime("%Y-%m-%dT%H:%M:%S") + offset)
-        except ValueError:
-            continue
-    return ""
 
 
 def bounded_int(value: Any, minimum: int = 0, maximum: int = 100) -> int:
@@ -3301,40 +2155,79 @@ def history_sections(data: dict[str, Any], today: date | None = None) -> list[tu
     return sections
 
 
+class FeedStopped(Exception):
+    """The caller cancelled a feed before a complete result was available."""
+
+
+def _feed_continuation(data: dict[str, Any]) -> str:
+    token = ""
+    for node in walk(data):
+        if node.get("loggedOut") is True:
+            raise YouTubeAuthenticationError("YouTube rejected the feed session.")
+        candidate = _continuation_item_token(node)
+        if candidate is None:
+            continue
+        if not candidate or (token and token != candidate):
+            raise RuntimeError("YouTube returned an unreadable or ambiguous feed continuation")
+        token = candidate
+    return token
+
+
+def _feed_pages(
+    opener: urllib.request.OpenerDirector,
+    jar: http.cookiejar.CookieJar,
+    referer: str,
+    page: str,
+    browse_id: str,
+    stop_event: threading.Event | None,
+    *,
+    timezone_name: str = "",
+    initial_data: dict[str, Any] | None = None,
+) -> Iterator[tuple[dict[str, Any], bool]]:
+    """Validate embedded and requested pages before yielding them to a consumer."""
+    config = extract_ytcfg(page)
+    api_key = config.get("INNERTUBE_API_KEY", "")
+    client_version = config.get("INNERTUBE_CLIENT_VERSION", "")
+    context = youtube_web_context(config, timezone_name)
+    seen_tokens: set[str] = set()
+    payload = {"context": context, "browseId": browse_id}
+    while True:
+        if stop_event and stop_event.is_set():
+            raise FeedStopped
+        if initial_data:
+            data, initial_data = initial_data, None
+        else:
+            if not api_key or not client_version:
+                feed = referer.rsplit("/", 1)[-1]
+                raise RuntimeError(f"Could not find YouTube web API configuration in the {feed} page.")
+            data = request_youtubei_json(opener, jar, api_key, payload, referer, client_version)
+        if not isinstance(data, dict) or data.get("error"):
+            raise RuntimeError("YouTube returned an invalid feed page")
+        token = _feed_continuation(data)
+        if token in seen_tokens:
+            raise RuntimeError("YouTube repeated a feed continuation")
+        yield data, bool(seen_tokens or token)
+        if not token:
+            return
+        seen_tokens.add(token)
+        payload = {"context": context, "continuation": token}
+
+
 def fetch_youtube_history_web(
     cookie_file: Path,
     limit: int = 100,
     start: int = 1,
     timezone_name: str = DEFAULT_DISPLAY_TIMEZONE,
     proxy_url: str = "",
+    *,
+    stop_event: threading.Event | None = None,
 ) -> list[dict[str, Any]]:
-    jar = load_cookie_jar(cookie_file)
-    opener = urllib.request.build_opener(
-        urllib.request.HTTPCookieProcessor(jar),
-        *socks5_proxy_handlers(proxy_url),
-    )
-    referer = "https://www.youtube.com/feed/history"
+    jar, opener = _cookie_session(cookie_file, proxy_url)
+    referer = YOUTUBE_HISTORY_URL
     page = request_text(opener, referer)
-    if "Watch history isn't viewable when signed out" in page or "Keep track of what you watch" in page:
+    if history_page_login_state(page) is False:
         raise YouTubeAuthenticationError("YouTube history page is not signed in with the provided cookie file.")
-    config = extract_ytcfg(page)
-    api_key = config.get("INNERTUBE_API_KEY", "")
-    client_version = config.get("INNERTUBE_CLIENT_VERSION", "")
-    if not api_key or not client_version:
-        raise RuntimeError("Could not find YouTube web API configuration in the history page.")
-    context = youtube_web_context(config, timezone_name)
-    pages = [
-        request_youtubei_json(
-            opener,
-            jar,
-            api_key,
-            {"context": context, "browseId": "FEhistory"},
-            referer,
-            client_version,
-        )
-    ]
-    token = continuation_token(pages[0])
-    seen_tokens: set[str] = set()
+    pages = _feed_pages(opener, jar, referer, page, "FEhistory", stop_event, timezone_name=timezone_name)
     max_needed = max(1, start) + max(1, limit) - 1
     all_rows: list[dict[str, Any]] = []
     try:
@@ -3342,24 +2235,18 @@ def fetch_youtube_history_web(
     except ZoneInfoNotFoundError:
         today = datetime.now(timezone.utc).date()
 
-    while pages:
-        page_data = pages.pop(0)
-        for _label, _normalized, section_rows in history_sections(page_data, today=today):
+    for page_data, paginated in pages:
+        sections = history_sections(page_data, today=today)
+        if not sections and paginated:
+            raise RuntimeError("YouTube returned an incomplete history feed")
+        for _label, _normalized, section_rows in sections:
             all_rows.extend(section_rows)
         if len(all_rows) >= max_needed:
             break
-        if not token or token in seen_tokens or not api_key or not client_version:
-            break
-        seen_tokens.add(token)
-        payload = {
-            "context": context,
-            "continuation": token,
-        }
-        next_page = request_youtubei_json(opener, jar, api_key, payload, referer, client_version)
-        pages.append(next_page)
-        token = continuation_token(next_page)
 
     offset = max(1, start) - 1
+    if len(all_rows) < offset:
+        raise RuntimeError("YouTube returned an incomplete history prefix")
     return all_rows[offset : offset + max(1, limit)]
 
 
@@ -3414,18 +2301,6 @@ def extract_channel_thumbnail_url(initial_data: dict[str, Any]) -> str:
                 url = pick_thumbnail(thumbnail.get("thumbnails", []))
                 if url:
                     return url
-    return ""
-
-
-def youtube_path_url(value: str) -> str:
-    if not value:
-        return ""
-    if value.startswith("http://") or value.startswith("https://"):
-        if value.startswith("http://www.youtube.com/") or value.startswith("http://youtube.com/"):
-            return "https://" + value[len("http://") :]
-        return value
-    if value.startswith("/"):
-        return f"https://www.youtube.com{value}"
     return ""
 
 
@@ -3656,18 +2531,6 @@ def extract_channel_subscription_state(
     return None
 
 
-def normalize_channel_notification_level(value: str) -> str:
-    normalized = str(value or "").strip().upper()
-    normalized = normalized.removeprefix("SUBSCRIPTION_NOTIFICATION_STATE_")
-    return {
-        "ALL": "all",
-        "OCCASIONAL": "personalized",
-        "PERSONALIZED": "personalized",
-        "NONE": "none",
-        "OFF": "none",
-    }.get(normalized, "")
-
-
 def extract_channel_notification_level(
     initial_data: dict[str, Any],
     channel_id: str = "",
@@ -3768,65 +2631,6 @@ def extract_channel_page_metadata(html_text: str, channel_id: str) -> dict[str, 
     }
 
 
-def merge_channel_metadata(
-    primary: dict[str, Any],
-    fallback: dict[str, Any],
-) -> dict[str, Any]:
-    subscribed = primary.get("channel_subscribed", "")
-    if subscribed not in {"0", "1"}:
-        subscribed = fallback.get("channel_subscribed", "")
-    notification_level = normalize_channel_notification_level(
-        primary.get("channel_notification_level", "")
-    )
-    if not notification_level:
-        notification_level = normalize_channel_notification_level(
-            fallback.get("channel_notification_level", "")
-        )
-    primary_status_observed = bool(primary.get("channel_status_observed"))
-    channel_status = (
-        str(primary.get("channel_status") or "").strip()
-        if primary_status_observed
-        else str(primary.get("channel_status") or fallback.get("channel_status") or "").strip()
-    )
-    channel_status_reason = (
-        str(primary.get("channel_status_reason") or "").strip()
-        if primary_status_observed
-        else str(
-            primary.get("channel_status_reason")
-            or fallback.get("channel_status_reason")
-            or ""
-        ).strip()
-    )
-    return {
-        "channel_id": primary.get("channel_id", "") or fallback.get("channel_id", ""),
-        "channel": primary.get("channel", "") or fallback.get("channel", ""),
-        "channel_url": primary.get("channel_url", "") or fallback.get("channel_url", ""),
-        "channel_description": primary.get("channel_description", "") or fallback.get("channel_description", ""),
-        "channel_aliases": (
-            primary.get("channel_aliases", "")
-            if primary.get("channel_aliases_observed")
-            else primary.get("channel_aliases", "") or fallback.get("channel_aliases", "")
-        ),
-        "channel_aliases_observed": bool(primary.get("channel_aliases_observed")),
-        "channel_featured_channels": (
-            primary.get("channel_featured_channels", [])
-            if primary.get("channel_featured_channels_observed")
-            else primary.get("channel_featured_channels", [])
-            or fallback.get("channel_featured_channels", [])
-        ),
-        "channel_featured_channels_observed": bool(
-            primary.get("channel_featured_channels_observed")
-        ),
-        "channel_thumbnail_url": primary.get("channel_thumbnail_url", "") or fallback.get("channel_thumbnail_url", ""),
-        "channel_status": channel_status,
-        "channel_status_reason": channel_status_reason,
-        "channel_status_observed": primary_status_observed,
-        "channel_subscribed": subscribed if subscribed in {"0", "1"} else "",
-        "channel_notification_level": notification_level,
-        "archivarix_channel_id": primary.get("archivarix_channel_id", "") or fallback.get("archivarix_channel_id", ""),
-    }
-
-
 def archivarix_channel_metadata(fields: dict[str, Any], channel_id: str) -> dict[str, Any]:
     status = str(fields.get("channelStatus") or "").strip()
     status_reason = "Deleted/terminated channel reported by Archivarix." if status == "deleted" else ""
@@ -3853,6 +2657,8 @@ def fetch_channel_metadata(
     thumb_dir: Path,
     require_authenticated: bool = False,
     proxy_url: str = "",
+    *,
+    archivarix_cookie_file: Path | None = None,
 ) -> dict[str, Any]:
     channel_url = youtube_channel_url(channel_id)
     page = request_text(opener, channel_url)
@@ -3868,14 +2674,19 @@ def fetch_channel_metadata(
         or not (metadata.get("channel") and metadata.get("channel_thumbnail_url"))
     ):
         try:
-            archivarix_opener = load_cookie_opener(ARCHIVARIX_COOKIE_FILE, proxy_url)
-            archivarix_fields = archivarix_lookup_channel(channel_id, archivarix_opener)
+            archivarix_opener = (
+                load_cookie_opener(archivarix_cookie_file, proxy_url)
+                if archivarix_cookie_file is not None
+                else network_opener(proxy_url)
+            )
+            lookup_id = metadata.get("channel_id") or channel_id
+            archivarix_fields = archivarix_lookup_channel(lookup_id, archivarix_opener)
         except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError):
             archivarix_fields = {}
         if archivarix_fields:
             metadata = merge_channel_metadata(
                 metadata,
-                archivarix_channel_metadata(archivarix_fields, channel_id),
+                archivarix_channel_metadata(archivarix_fields, lookup_id),
             )
     metadata["requested_channel_reference"] = channel_id
     metadata["channel_thumbnail_path"] = cache_channel_thumbnail(
@@ -4316,6 +3127,25 @@ def resolve_content_checked_player_response(
     )
 
 
+def _watch_access_fields(
+    initial_data: dict[str, Any],
+    playability: dict[str, Any],
+    microformat: dict[str, Any],
+    details: dict[str, Any],
+) -> dict[str, str]:
+    """Use the same player and badge evidence for watch pages and Clip sources."""
+    status = str(playability.get("status") or "").strip()
+    reason = text_from_runs(playability.get("reason")).strip()
+    availability = watch_primary_info_availability(initial_data) or watch_playability_availability(
+        playability, microformat, details,
+    )
+    return {
+        "playability_status": status,
+        "yt_status": f"{status}: {reason}" if reason and status and reason not in status else status,
+        "availability": availability,
+    }
+
+
 def extract_watch_metadata(
     html_text: str,
     video_id: str,
@@ -4349,18 +3179,9 @@ def extract_watch_metadata(
     channel_url = youtube_path_url(str(microformat.get("ownerProfileUrl") or "")) or extract_channel_url(initial_data)
     channel_id = extract_channel_id(initial_data, channel_url)
     reaction = extract_reaction_from_initial_data(initial_data)
-    status = str(playability.get("status") or "").strip()
-    reason = text_from_runs(playability.get("reason")).strip()
-    availability = watch_primary_info_availability(initial_data) or watch_playability_availability(
-        playability,
-        microformat,
-        details,
-    )
-    playability_status = status
-    if reason and status and reason not in status:
-        status = f"{status}: {reason}"
+    access = _watch_access_fields(initial_data, playability, microformat, details)
     channel = str(details.get("author") or "").strip()
-    if status.upper().startswith("ERROR") and title in {"", "YouTube", "- YouTube"}:
+    if access["yt_status"].upper().startswith("ERROR") and title in {"", "YouTube", "- YouTube"}:
         channel_id = ""
         channel = ""
         channel_url = ""
@@ -4391,9 +3212,7 @@ def extract_watch_metadata(
         "thumbnail_url": thumbnail_url,
         "channel_thumbnail_url": channel_thumbnail_url,
         "reaction": reaction,
-        "availability": availability,
-        "playability_status": playability_status,
-        "yt_status": status or ("OK" if title else ""),
+        **access,
     }
 
 
@@ -4483,31 +3302,11 @@ def store_video_metadata(
     now = updated_at or utc_now()
     channel_id = upsert_channel(
         conn,
-        metadata.get("channel_id", ""),
-        title=metadata.get("channel", ""),
-        url=metadata.get("channel_url", ""),
-        description=metadata.get("channel_description", ""),
-        aliases=metadata.get("channel_aliases", ""),
-        thumbnail_url=metadata.get("channel_thumbnail_url", ""),
-        thumbnail_path=metadata.get("channel_thumbnail_path", ""),
-        archivarix_channel_id=metadata.get("archivarix_channel_id", ""),
-        status=metadata.get("channel_status", ""),
-        status_reason=metadata.get("channel_status_reason", ""),
+        **channel_identity(metadata),
         source="metadata",
         updated_at=now,
     )
-    playability = storable_watch_playability_value(metadata)
-    status_availability = video_availability_from_youtube_status(metadata.get("yt_status", ""))
-    availability = (
-        normalize_video_availability(
-            metadata.get("video_id", ""),
-            metadata.get("availability", ""),
-            playability,
-            metadata.get("yt_status", ""),
-        )
-        if playability is not None or (metadata.get("availability") or "").strip() or status_availability
-        else ""
-    )
+    watch = WatchAvailability.from_metadata(metadata)
     upsert_video(
         conn,
         metadata.get("video_id", ""),
@@ -4542,8 +3341,8 @@ def store_video_metadata(
         thumbnail_url=metadata.get("thumbnail_url", ""),
         thumbnail_path=metadata.get("thumbnail_path", ""),
         reaction=metadata.get("reaction", ""),
-        is_playable=playability,
-        availability=availability,
+        is_playable=watch.is_playable,
+        availability=watch.availability,
         source="metadata",
         fetch_status=status,
         fetch_error=error,
@@ -4579,65 +3378,6 @@ def useful_video_metadata(metadata: dict[str, str]) -> bool:
     if yt_status.startswith("ERROR") and not has_recovered_fields:
         return False
     return True
-
-
-def metadata_from_archivarix_video(video_id: str, video: dict[str, Any], thumbnail_url: str, thumbnail_path: str) -> dict[str, str]:
-    return {
-        "video_id": video_id,
-        "title": str(video.get("title") or "").strip(),
-        "description": str(video.get("description") or "").strip(),
-        "channel_id": str(video.get("channelExternalId") or "").strip(),
-        "channel": str(video.get("channelTitle") or "").strip(),
-        "channel_url": str(video.get("channelUrl") or "").strip(),
-        "channel_description": str(video.get("channelDescription") or "").strip(),
-        "channel_aliases": str(video.get("channelAliases") or "").strip(),
-        "channel_thumbnail_url": str(video.get("channelThumbnailUrl") or "").strip(),
-        "channel_thumbnail_path": str(video.get("channelThumbnailPath") or "").strip(),
-        "archivarix_channel_id": str(video.get("channelId") or "").strip(),
-        "channel_status": str(video.get("channelStatus") or "").strip(),
-        "channel_status_reason": str(video.get("channelStatusReason") or "").strip(),
-        "duration_text": format_duration(video.get("duration")),
-        "view_count": str(video.get("viewCount") or ""),
-        "upload_date": str(video.get("uploadDate") or ""),
-        "thumbnail_url": thumbnail_url or str(video.get("thumbnailArchiveUrl") or video.get("thumbnailUrl") or ""),
-        "thumbnail_path": thumbnail_path,
-        "reaction": "",
-        "yt_status": str(video.get("status") or ""),
-    }
-
-
-def enrich_archivarix_video_channel(
-    video: dict[str, Any],
-    channel_id: str,
-    archivarix_opener: urllib.request.OpenerDirector,
-) -> None:
-    if not channel_id:
-        return
-    try:
-        fields = archivarix_lookup_channel(channel_id, archivarix_opener)
-    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError):
-        fields = {}
-    if not fields:
-        return
-    channel_metadata = archivarix_channel_metadata(fields, channel_id)
-    if channel_metadata.get("channel"):
-        video["channelTitle"] = channel_metadata["channel"]
-    if channel_metadata.get("channel_id"):
-        video["channelExternalId"] = channel_metadata["channel_id"]
-    if channel_metadata.get("channel_url"):
-        video["channelUrl"] = channel_metadata["channel_url"]
-    if channel_metadata.get("channel_description"):
-        video["channelDescription"] = channel_metadata["channel_description"]
-    if channel_metadata.get("channel_aliases"):
-        video["channelAliases"] = channel_metadata["channel_aliases"]
-    if channel_metadata.get("channel_thumbnail_url"):
-        video["channelThumbnailUrl"] = channel_metadata["channel_thumbnail_url"]
-    if channel_metadata.get("archivarix_channel_id"):
-        video["channelId"] = channel_metadata["archivarix_channel_id"]
-    if channel_metadata.get("channel_status"):
-        video["channelStatus"] = channel_metadata["channel_status"]
-    if channel_metadata.get("channel_status_reason"):
-        video["channelStatusReason"] = channel_metadata["channel_status_reason"]
 
 
 def merge_channel_reference_row(
@@ -4698,20 +3438,14 @@ def store_channel_metadata(
     updated_at: str | None = None,
 ) -> str:
     now = updated_at or utc_now()
+    identity = channel_identity(metadata)
+    identity["channel_id"] = channel_id_for_write(identity["channel_id"], identity["url"])
+    page = ChannelPageObservation.from_metadata(metadata, identity["channel_id"], status)
     channel_id = upsert_channel(
         conn,
-        metadata.get("channel_id", ""),
-        title=metadata.get("channel", ""),
-        url=metadata.get("channel_url", ""),
-        description=metadata.get("channel_description", ""),
-        aliases=metadata.get("channel_aliases", ""),
-        thumbnail_url=metadata.get("channel_thumbnail_url", ""),
-        thumbnail_path=metadata.get("channel_thumbnail_path", ""),
-        archivarix_channel_id=metadata.get("archivarix_channel_id", ""),
-        status=metadata.get("channel_status", ""),
-        status_reason=metadata.get("channel_status_reason", ""),
-        replace_aliases=status == "ok" and bool(metadata.get("channel_aliases_observed")),
-        replace_status=status == "ok" and bool(metadata.get("channel_status_observed")),
+        **identity,
+        replace_aliases=page.replace_aliases,
+        replace_status=page.replace_status,
         fetch_status=status,
         fetch_error=error,
         fetched_at=now,
@@ -4732,91 +3466,43 @@ def store_channel_metadata(
             requested_channel_reference,
             channel_id,
         )
-    subscribed = str(metadata.get("channel_subscribed") or "").strip()
-    notification_level = normalize_channel_notification_level(
-        metadata.get("channel_notification_level", "")
-    )
-    if channel_id and status == "ok" and subscribed == "0":
+    if page.subscribed is not None:
         conn.execute(
             """
             UPDATE channels
-            SET subscribed = 0,
-                notification_level = '',
-                subscription_checked_at = ?,
-                notification_checked_at = ?
+            SET subscribed = ?, subscription_checked_at = ?,
+                notification_level = COALESCE(?, notification_level),
+                notification_checked_at = COALESCE(?, notification_checked_at)
             WHERE channel_id = ?
             """,
-            (now, now, channel_id),
+            (page.subscribed, now, page.notification_level,
+             now if page.notification_level is not None else None, channel_id),
         )
-    elif channel_id and status == "ok" and subscribed == "1":
-        conn.execute(
-            """
-            UPDATE channels
-            SET subscribed = 1,
-                subscription_checked_at = ?,
-                notification_level = CASE
-                  WHEN ? <> '' THEN ?
-                  ELSE notification_level
-                END,
-                notification_checked_at = CASE
-                  WHEN ? <> '' THEN ?
-                  ELSE notification_checked_at
-                END
-            WHERE channel_id = ?
-            """,
-            (
-                now,
-                notification_level,
-                notification_level,
-                notification_level,
-                now,
-                channel_id,
-            ),
-        )
-    if (
-        channel_id
-        and status == "ok"
-        and bool(metadata.get("channel_featured_channels_observed"))
-    ):
+    if page.featured is not None:
         conn.execute(
             "DELETE FROM channel_featured_channels WHERE owner_channel_id = ?",
             (channel_id,),
         )
-        seen_featured_ids: set[str] = set()
-        for position, featured in enumerate(
-            metadata.get("channel_featured_channels") or []
-        ):
-            if not isinstance(featured, dict):
-                continue
-            featured_channel_id = str(featured.get("channel_id") or "").strip()
-            if (
-                not featured_channel_id.startswith("UC")
-                or featured_channel_id == channel_id
-                or featured_channel_id in seen_featured_ids
-            ):
-                continue
-            seen_featured_ids.add(featured_channel_id)
-            conn.execute(
-                """
-                INSERT INTO channel_featured_channels(
-                  owner_channel_id, featured_channel_id, title,
-                  channel_reference, position
-                )
-                VALUES (?, ?, ?, ?, ?)
-                """,
-                (
-                    channel_id,
-                    featured_channel_id,
-                    str(featured.get("title") or "").strip(),
-                    str(featured.get("channel_reference") or "").strip(),
-                    position,
-                ),
-            )
+        conn.executemany(
+            """
+            INSERT INTO channel_featured_channels(
+              owner_channel_id, featured_channel_id, title, channel_reference, position
+            ) VALUES (?, ?, ?, ?, ?)
+            """,
+            ((channel_id, *row) for row in page.featured),
+        )
     return channel_id
 
 
 def video_metadata_channel_id(metadata: dict[str, str]) -> str:
     return (metadata.get("channel_id") or youtube_channel_id_from_url(metadata.get("channel_url", ""))).strip()
+
+
+def channel_metadata_status(metadata: Mapping[str, Any]) -> str:
+    if metadata.get("channel") or metadata.get("channel_url") or metadata.get("channel_thumbnail_path"):
+        return "ok"
+    return "no_metadata"
+
 
 
 def fetch_new_channel_metadata_if_needed(
@@ -4826,6 +3512,8 @@ def fetch_new_channel_metadata_if_needed(
     video_metadata: dict[str, str],
     require_authenticated: bool = False,
     proxy_url: str = "",
+    *,
+    archivarix_cookie_file: Path | None = None,
 ) -> tuple[dict[str, str], str, str]:
     channel_id = video_metadata_channel_id(video_metadata)
     if not channel_id:
@@ -4839,15 +3527,9 @@ def fetch_new_channel_metadata_if_needed(
             thumb_dir,
             require_authenticated=require_authenticated,
             proxy_url=proxy_url,
+            archivarix_cookie_file=archivarix_cookie_file,
         )
-        status = (
-            "ok"
-            if metadata.get("channel")
-            or metadata.get("channel_url")
-            or metadata.get("channel_thumbnail_path")
-            else "no_metadata"
-        )
-        return metadata, status, ""
+        return metadata, channel_metadata_status(metadata), ""
     except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
         return (
             {
@@ -4899,54 +3581,8 @@ def scan_playlist_ytdlp(
     playlist_id: str,
     cookie_file: Path,
     proxy_url: str = "",
-) -> tuple[list[dict[str, Any]], dict[str, str]]:
-    try:
-        import yt_dlp  # type: ignore
-    except ImportError as exc:
-        raise RuntimeError("yt-dlp is not installed") from exc
-
-    url = f"https://www.youtube.com/playlist?list={urllib.parse.quote(playlist_id)}"
-    messages: list[str] = []
-
-    class YtdlpLogger:
-        def debug(self, message: str) -> None:
-            return
-
-        def warning(self, message: str) -> None:
-            error = youtube_ytdlp_access_error(message, has_cookies=working_cookie_file is not None)
-            if error:
-                raise error
-            messages.append(message)
-
-        def error(self, message: str) -> None:
-            self.warning(message)
-
-    try:
-        with temporary_ytdlp_cookie_file(cookie_file) as working_cookie_file:
-            options = {
-                "cookiefile": str(working_cookie_file) if working_cookie_file else None,
-                "extract_flat": "in_playlist",
-                "ignoreerrors": True,
-                "logger": YtdlpLogger(),
-                "quiet": True,
-                "skip_download": True,
-                **ytdlp_proxy_options(proxy_url),
-            }
-            with request_paced_youtube_dl(yt_dlp, options) as ydl:
-                info = ydl.extract_info(url, download=False)
-    except Exception as exc:
-        if isinstance(exc, YouTubeAuthenticationError):
-            raise
-        access_error = youtube_ytdlp_access_error(str(exc), has_cookies=cookie_file.is_file())
-        if access_error:
-            raise access_error from exc
-        proxy_error = proxy_unavailable_error(exc, proxy_url)
-        if proxy_error:
-            raise proxy_error from exc
-        raise
-    if not info:
-        text = "\n".join(messages).strip()
-        raise RuntimeError(text or "yt-dlp returned no playlist data")
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    info = extract_playlist_info(playlist_id, cookie_file, proxy_url)
     metadata = playlist_metadata_from_ytdlp_info(info, playlist_id)
     entries = [entry for entry in info.get("entries") or [] if isinstance(entry, dict)]
     videos: list[dict[str, Any]] = []
@@ -5099,7 +3735,7 @@ def scan_playlist_videos(
         except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError):
             pass
 
-    explicit_hidden = sum(1 for video in videos if not video["is_playable"])
+    explicit_hidden = sum(video_availability_category(video) == "unavailable" for video in videos)
     for offset in range(max(0, hidden_alerts - explicit_hidden)):
         position = max(seen_positions, default=0) + 1
         seen_positions.add(position)
@@ -5120,21 +3756,18 @@ def scan_playlist_videos(
 
 
 def import_playlists(args: argparse.Namespace) -> None:
-    db_path = Path(args.db)
+    with closing(connect(Path(args.db))) as conn:
+        _import_grouped_playlists(conn, args)
+    print(f"Wrote {args.db}")
+
+
+def _import_grouped_playlists(conn: sqlite3.Connection, args: argparse.Namespace) -> None:
     thumb_dir = Path(args.thumbs)
     proxy_url = configured_proxy(getattr(args, "config_data", {}))
     timezone_name = effective_display_timezone(getattr(args, "config_data", {}))
     _, groups, memberships = load_pockettube(Path(args.pockettube))
-    all_playlist_ids = []
-    seen: set[str] = set()
-    for playlist_ids in memberships.values():
-        for playlist_id in playlist_ids:
-            if playlist_id not in seen:
-                all_playlist_ids.append(playlist_id)
-                seen.add(playlist_id)
-
+    all_playlist_ids = dict.fromkeys(item for ids in memberships.values() for item in ids)
     opener = load_cookie_opener(Path(args.cookies), proxy_url)
-    conn = connect(db_path)
     with conn:
         conn.execute("DELETE FROM group_playlists")
         conn.execute("DELETE FROM groups")
@@ -5186,7 +3819,7 @@ def import_playlists(args: argparse.Namespace) -> None:
                     opener,
                     owner_channel_id,
                     metadata.get("owner_thumbnail_url", ""),
-                    DEFAULT_VIDEO_THUMB_DIR,
+                    args.paths.video_thumbnail_dir,
                     referer_url=url,
                 )
             if owner_channel_id:
@@ -5263,7 +3896,6 @@ def import_playlists(args: argparse.Namespace) -> None:
                     """,
                     (group_key, playlist_id, position),
                 )
-    print(f"Wrote {db_path}")
 
 
 def youtube_web_context(
@@ -5294,81 +3926,50 @@ def fetch_current_youtube_playlists(
     browse_id: str = "FEplaylist_aggregation",
     proxy_url: str = "",
     timezone_name: str = DEFAULT_DISPLAY_TIMEZONE,
-) -> tuple[urllib.request.OpenerDirector, list[dict[str, str]]]:
+    *,
+    stop_event: threading.Event | None = None,
+) -> tuple[urllib.request.OpenerDirector, list[dict[str, Any]]]:
     observed_at = utc_now()
-    jar = load_cookie_jar(cookie_file)
-    opener = urllib.request.build_opener(
-        urllib.request.HTTPCookieProcessor(jar),
-        *socks5_proxy_handlers(proxy_url),
-    )
+    jar, opener = _cookie_session(cookie_file, proxy_url)
     referer = "https://www.youtube.com/feed/playlists"
     page = request_text(opener, referer)
     if not youtube_page_is_authenticated(page):
         raise youtube_authentication_error(page, "playlists feed")
-    config = extract_ytcfg(page)
-    api_key = config.get("INNERTUBE_API_KEY", "")
-    client_version = config.get("INNERTUBE_CLIENT_VERSION", "")
-    if not api_key or not client_version:
-        raise RuntimeError("Could not find YouTube web API configuration in the playlists page.")
-
-    payload = {
-        "context": youtube_web_context(config, timezone_name),
-        "browseId": browse_id,
-    }
-    pages = [
-        request_youtubei_json(opener, jar, api_key, payload, referer, client_version)
-    ]
-    token = continuation_token(pages[0])
-    seen_tokens: set[str] = set()
-    while token and token not in seen_tokens:
-        seen_tokens.add(token)
-        pages.append(
-            request_youtubei_json(
-                opener,
-                jar,
-                api_key,
-                {
-                    "context": youtube_web_context(config, timezone_name),
-                    "continuation": token,
-                },
-                referer,
-                client_version,
-            )
-        )
-        token = continuation_token(pages[-1])
-
-    records: list[dict[str, str]] = []
+    pages = _feed_pages(opener, jar, referer, page, browse_id, stop_event, timezone_name=timezone_name)
+    records: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
-    for page_data in pages:
-        for node in walk(page_data):
-            if not isinstance(node, dict):
-                continue
+    for data, paginated in pages:
+        page_count = 0
+        for node in walk(data):
             lockup = node.get("lockupViewModel")
             if not isinstance(lockup, dict):
                 continue
-            record = parse_playlist_lockup(
-                lockup,
-                observed_at=observed_at,
-                timezone_name=timezone_name,
-            )
+            record = parse_playlist_lockup(lockup, observed_at=observed_at, timezone_name=timezone_name)
             if not record:
+                if lockup.get("contentType") == "LOCKUP_CONTENT_TYPE_PLAYLIST":
+                    raise RuntimeError("YouTube returned a playlist without an ID")
                 continue
+            page_count += 1
             playlist_id = record["playlist_id"]
-            if playlist_id in seen_ids:
-                continue
-            seen_ids.add(playlist_id)
-            records.append(record)
+            if playlist_id not in seen_ids:
+                seen_ids.add(playlist_id)
+                records.append(record)
+        if paginated and not page_count:
+            raise RuntimeError("YouTube returned an incomplete playlist feed")
     return opener, records
 
 
 def _clip_config(value: Any) -> dict[str, Any]:
     for node in walk(value):
-        if not isinstance(node, dict):
-            continue
         config = node.get("clipConfig")
         if isinstance(config, dict) and config.get("postId"):
             return config
     return {}
+
+
+def _clip_times(config: dict[str, Any]) -> dict[str, int | None]:
+    start, end = clip_bounds(config.get("startTimeMs"), config.get("endTimeMs"))
+    return {"start_ms": start, "end_ms": end}
 
 
 def _channel_from_runs(value: Any) -> tuple[str, str, str]:
@@ -5412,9 +4013,7 @@ def _clip_created_metadata(attribution: dict[str, Any]) -> tuple[str, str]:
             clipped_at_text = " · ".join(parts)
         elif not clipped_at_text and not view_count_text:
             clipped_at_text = created_text
-    if clipped_at_text and not clipped_at_text.casefold().startswith("clipped "):
-        clipped_at_text = f"Clipped {clipped_at_text}"
-    return view_count_text, clipped_at_text
+    return view_count_text, clip_age_label(clipped_at_text)
 
 
 def _first_youtube_renderer(value: Any, renderer_name: str) -> dict[str, Any]:
@@ -5429,7 +4028,6 @@ def _clip_ownership(value: Any) -> str:
     labels = {
         text_from_runs(node).strip().lower()
         for node in walk(value)
-        if isinstance(node, dict)
     }
     if "delete clip" in labels:
         return "mine"
@@ -5448,7 +4046,7 @@ def parse_clip_grid_renderer(renderer: dict[str, Any]) -> dict[str, Any] | None:
         renderer.get("shortBylineText") or renderer.get("longBylineText") or {}
     )
     view_count_text = text_from_runs(renderer.get("viewCountText") or {}).strip()
-    clipped_at_text = text_from_runs(renderer.get("publishedTimeText") or {}).strip()
+    clipped_at_text = clip_age_label(text_from_runs(renderer.get("publishedTimeText")))
     thumbnail = renderer.get("thumbnail")
     thumbnails = thumbnail.get("thumbnails", []) if isinstance(thumbnail, dict) else []
     return {
@@ -5460,8 +4058,7 @@ def parse_clip_grid_renderer(renderer: dict[str, Any]) -> dict[str, Any] | None:
         "source_channel": source_channel,
         "source_channel_id": source_channel_id,
         "source_channel_url": source_channel_url,
-        "start_ms": int(config.get("startTimeMs") or 0),
-        "end_ms": int(config.get("endTimeMs") or 0),
+        **_clip_times(config),
         "view_count": _clip_view_count(view_count_text),
         "view_count_text": view_count_text,
         "clipped_at": "",
@@ -5484,11 +4081,39 @@ def parse_clip_page(
     config = _clip_config(player_response) or _clip_config(initial_data)
     details = player_response.get("videoDetails")
     details = details if isinstance(details, dict) else {}
-    microformat = player_response.get("microformat", {}).get("playerMicroformatRenderer", {})
-    microformat = microformat if isinstance(microformat, dict) else {}
+    microformat = _first_youtube_renderer(player_response.get("microformat"), "playerMicroformatRenderer")
     playability = player_response.get("playabilityStatus")
     playability = playability if isinstance(playability, dict) else {}
     source_video_id = str(details.get("videoId") or "").strip()
+    observed_id = str(config.get("postId") or "").strip()
+    availability = clip_page_availability(
+        clip_id,
+        observed_id=observed_id,
+        has_attribution=bool(attribution),
+        source_video_id=source_video_id,
+        status=str(playability.get("status") or ""),
+        reason=text_from_runs(playability.get("reason")),
+    )
+    if availability == "unknown" and observed_id == clip_id and attribution:
+        return {
+            "clip_id": clip_id,
+            "title": text_from_runs(attribution.get("title")).strip(),
+            **_clip_times(config),
+            "availability": availability,
+            "fetch_status": "ok",
+            "fetch_error": "",
+        }
+    if availability != "active":
+        return {
+            "clip_id": clip_id,
+            "availability": availability,
+            "fetch_status": "unavailable" if availability == "unavailable" else "error",
+            "fetch_error": "Clip unavailable" if availability == "unavailable" else "Clip metadata inconclusive",
+        }
+    source = WatchAvailability.from_metadata({
+        "video_id": source_video_id,
+        **_watch_access_fields(initial_data, playability, microformat, details),
+    })
     owner_title, owner_channel_id, owner_channel_url = _channel_from_runs(
         attribution.get("author")
         or attribution.get("authorText")
@@ -5523,7 +4148,6 @@ def parse_clip_page(
         source_thumbnail.get("thumbnails", []) if isinstance(source_thumbnail, dict) else []
     )
     view_count_text, clipped_at_text = _clip_created_metadata(attribution)
-    availability = "active" if attribution and source_video_id else "unavailable"
     return {
         "clip_id": clip_id,
         "title": text_from_runs(attribution.get("title") or {}).strip(),
@@ -5548,93 +4172,66 @@ def parse_clip_page(
             pick_thumbnail(source_owner_thumbnails)
             or extract_channel_thumbnail_url(initial_data)
         ),
-        "source_is_playable": 1 if str(playability.get("status") or "").upper() == "OK" else 0,
-        "source_availability": watch_playability_availability(
-            playability,
-            microformat,
-            details,
-        ),
-        "start_ms": int(config.get("startTimeMs") or 0),
-        "end_ms": int(config.get("endTimeMs") or 0),
+        "source_is_playable": source.is_playable,
+        "source_availability": source.availability,
+        **_clip_times(config),
         "view_count": _clip_view_count(view_count_text),
         "view_count_text": view_count_text,
         "clipped_at": "",
         "clipped_at_text": clipped_at_text,
         "thumbnail_url": pick_thumbnail(source_thumbnails),
         "availability": availability,
-        "fetch_status": "ok" if availability == "active" else "unavailable",
-        "fetch_error": "" if availability == "active" else "Clip metadata unavailable",
+        "fetch_status": "ok",
+        "fetch_error": "",
     }
 
 
 def fetch_current_youtube_clips(
     cookie_file: Path,
     proxy_url: str = "",
+    *,
+    stop_event: threading.Event | None = None,
 ) -> tuple[urllib.request.OpenerDirector, list[dict[str, Any]]]:
-    jar = load_cookie_jar(cookie_file)
-    opener = urllib.request.build_opener(
-        urllib.request.HTTPCookieProcessor(jar),
-        *socks5_proxy_handlers(proxy_url),
-    )
+    jar, opener = _cookie_session(cookie_file, proxy_url)
     referer = "https://www.youtube.com/feed/clips"
     page = request_text(opener, referer)
     if not youtube_page_is_authenticated(page):
         raise youtube_authentication_error(page, "clips feed")
-    config = extract_ytcfg(page)
-    initial_data = extract_json_assignment(page, "ytInitialData")
-    pages = [initial_data] if initial_data else []
-    api_key = config.get("INNERTUBE_API_KEY", "")
-    client_version = config.get("INNERTUBE_CLIENT_VERSION", "")
-    if not pages and api_key and client_version:
-        pages.append(
-            request_youtubei_json(
-                opener,
-                jar,
-                api_key,
-                {"context": youtube_web_context(config), "browseId": "FEclips"},
-                referer,
-                client_version,
-            )
-        )
-    if not pages:
-        raise RuntimeError("Could not find YouTube clips feed data.")
-    token = continuation_token(pages[0])
-    seen_tokens: set[str] = set()
-    while token and token not in seen_tokens and api_key and client_version:
-        seen_tokens.add(token)
-        pages.append(
-            request_youtubei_json(
-                opener,
-                jar,
-                api_key,
-                {"context": youtube_web_context(config), "continuation": token},
-                referer,
-                client_version,
-            )
-        )
-        token = continuation_token(pages[-1])
+    pages = _feed_pages(
+        opener, jar, referer, page, "FEclips", stop_event,
+        initial_data=extract_json_assignment(page, "ytInitialData"),
+    )
     records: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
-    for page_data in pages:
-        for node in walk(page_data):
-            renderer = node.get("gridVideoRenderer") if isinstance(node, dict) else None
+    for data, paginated in pages:
+        recognized = False
+        for node in walk(data):
+            renderer = node.get("gridVideoRenderer")
             if not isinstance(renderer, dict):
                 continue
             record = parse_clip_grid_renderer(renderer)
-            if not record or record["clip_id"] in seen_ids:
+            if not record:
                 continue
-            seen_ids.add(record["clip_id"])
-            records.append(record)
+            recognized = True
+            if record["clip_id"] not in seen_ids:
+                seen_ids.add(record["clip_id"])
+                records.append(record)
+        if paginated and not recognized:
+            raise RuntimeError("YouTube returned an incomplete clips feed")
     return opener, records
 
 
 def fetch_clip_metadata(
     opener: urllib.request.OpenerDirector,
     clip_id: str,
+    *,
+    require_authenticated: bool = False,
 ) -> dict[str, Any]:
     clip_id = extract_clip_id(clip_id) or clip_id.strip()
     url = f"https://www.youtube.com/clip/{urllib.parse.quote(clip_id)}"
     page = request_text(opener, url)
+    if require_authenticated and youtube_page_login_state(page) is False:
+        raise youtube_authentication_error(page, "clip page")
     return parse_clip_page(
         extract_json_assignment(page, "ytInitialData"),
         extract_json_assignment(page, "ytInitialPlayerResponse"),
@@ -5642,27 +4239,24 @@ def fetch_clip_metadata(
     )
 
 
-def _library_owner_identity(conn: sqlite3.Connection) -> dict[str, str]:
-    library_channel_id, _library_owner_name = library_playlist_owner_identity(conn)
-    row = conn.execute(
+def _clip_owners(conn: sqlite3.Connection, ids: list[str]) -> dict[str, ClipOwner]:
+    rows = conn.execute(
         """
-        SELECT p.owner_channel_id,
-               COALESCE(c.title, '') AS title,
-               COALESCE(c.thumbnail_url, '') AS thumbnail_url,
-               COALESCE(c.thumbnail_path, '') AS thumbnail_path,
-               COUNT(*) AS playlist_count
-        FROM playlists p
-        LEFT JOIN channels c ON c.channel_id = p.owner_channel_id
-        WHERE p.ownership = 'mine'
-          AND p.owner_channel_id IS NOT NULL
-          AND (? = '' OR p.owner_channel_id = ?)
-        GROUP BY p.owner_channel_id
-        ORDER BY playlist_count DESC, p.owner_channel_id
-        LIMIT 1
+        SELECT clip_id, owner_channel_id, owner_title, owner_thumbnail_url, owner_thumbnail_path
+        FROM clips WHERE clip_id IN (SELECT value FROM json_each(?))
         """,
-        (library_channel_id, library_channel_id),
-    ).fetchone()
-    return dict(row) if row else {}
+        (json.dumps(ids),),
+    )
+    return {row["clip_id"]: ClipOwner.from_record(dict(row)) for row in rows}
+
+
+def _clip_owner_fallback(conn: sqlite3.Connection, records: list[dict[str, Any]]) -> tuple[str, str]:
+    if any(
+        record.get("ownership") == "mine" and not str(record.get("owner_channel_id") or "").strip()
+        for record in records
+    ):
+        return library_playlist_owner_identity(conn)
+    return "", ""
 
 
 def save_clip_metadata(
@@ -5673,10 +4267,20 @@ def save_clip_metadata(
     fetched: bool = False,
 ) -> None:
     clip_id = str(record.get("clip_id") or "").strip()
-    source_video_id = str(record.get("source_video_id") or "").strip()
     if not clip_id:
         raise ValueError("Clip metadata needs a clip ID")
-    now = observed_at or utc_now()
+    begin_write(conn)
+    previous = _clip_owners(conn, [clip_id]).get(clip_id, ClipOwner())
+    _save_clip(
+        conn, clip_id, record, previous, _clip_owner_fallback(conn, [record]), observed_at or utc_now(), fetched=fetched,
+    )
+
+
+def _save_clip(
+    conn: sqlite3.Connection, clip_id: str, record: dict[str, Any], previous: ClipOwner,
+    fallback: tuple[str, str], now: str, *, fetched: bool,
+) -> ClipOwner:
+    source_video_id = str(record.get("source_video_id") or "").strip()
     if source_video_id:
         source_channel_id = upsert_channel(
             conn,
@@ -5707,20 +4311,15 @@ def save_clip_metadata(
             source="youtube",
             updated_at=now,
         )
-    owner = _library_owner_identity(conn) if record.get("ownership") == "mine" else {}
-    owner_channel_id = str(record.get("owner_channel_id") or owner.get("owner_channel_id") or "").strip()
-    owner_title = str(record.get("owner_title") or owner.get("title") or "").strip()
-    if owner_channel_id:
-        owner_channel_id = upsert_channel(
-            conn,
-            owner_channel_id,
-            title=owner_title,
-            url=str(record.get("owner_channel_url") or "").strip(),
-            thumbnail_url=str(record.get("owner_thumbnail_url") or owner.get("thumbnail_url") or "").strip(),
-            thumbnail_path=str(record.get("owner_thumbnail_path") or owner.get("thumbnail_path") or "").strip(),
-            source="youtube",
-            updated_at=now,
+    clipped_at_text = clip_age_label(str(record.get("clipped_at_text") or ""))
+    observed = ClipOwner.from_record(record)
+    if observed.channel_id:
+        upsert_channel(
+            conn, observed.channel_id, title=observed.title,
+            thumbnail_url=observed.thumbnail_url, thumbnail_path=observed.thumbnail_path,
+            source="youtube", updated_at=now,
         )
+    owner = observed.merged(previous, fallback if record.get("ownership") == "mine" else ("", ""))
     conn.execute(
         """
         INSERT INTO clips(
@@ -5734,10 +4333,10 @@ def save_clip_metadata(
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(clip_id) DO UPDATE SET
           title=COALESCE(NULLIF(excluded.title, ''), clips.title),
-          owner_channel_id=COALESCE(excluded.owner_channel_id, clips.owner_channel_id),
-          owner_title=COALESCE(NULLIF(excluded.owner_title, ''), clips.owner_title),
-          owner_thumbnail_url=COALESCE(NULLIF(excluded.owner_thumbnail_url, ''), clips.owner_thumbnail_url),
-          owner_thumbnail_path=COALESCE(NULLIF(excluded.owner_thumbnail_path, ''), clips.owner_thumbnail_path),
+          owner_channel_id=excluded.owner_channel_id,
+          owner_title=excluded.owner_title,
+          owner_thumbnail_url=excluded.owner_thumbnail_url,
+          owner_thumbnail_path=excluded.owner_thumbnail_path,
           ownership=CASE WHEN excluded.ownership <> 'unknown' THEN excluded.ownership ELSE clips.ownership END,
           source_video_id=COALESCE(excluded.source_video_id, clips.source_video_id),
           start_ms=COALESCE(excluded.start_ms, clips.start_ms),
@@ -5746,10 +4345,14 @@ def save_clip_metadata(
           view_count_text=COALESCE(NULLIF(excluded.view_count_text, ''), clips.view_count_text),
           clipped_at=COALESCE(excluded.clipped_at, clips.clipped_at),
           clipped_at_text=COALESCE(NULLIF(excluded.clipped_at_text, ''), clips.clipped_at_text),
-          clipped_at_observed_at=COALESCE(
-            clips.clipped_at_observed_at,
-            excluded.clipped_at_observed_at
-          ),
+          clipped_at_observed_at=CASE
+            WHEN excluded.clipped_at_text = '' THEN clips.clipped_at_observed_at
+            WHEN clips.clipped_at_observed_at IS NULL THEN excluded.clipped_at_observed_at
+            WHEN excluded.clipped_at_text = clips.clipped_at_text COLLATE NOCASE
+              OR excluded.clipped_at_text = 'Clipped ' || clips.clipped_at_text COLLATE NOCASE
+              THEN clips.clipped_at_observed_at
+            ELSE excluded.clipped_at_observed_at
+          END,
           youtube_feed_ordinal=COALESCE(
             excluded.youtube_feed_ordinal,
             clips.youtube_feed_ordinal
@@ -5765,19 +4368,18 @@ def save_clip_metadata(
         (
             clip_id,
             str(record.get("title") or "").strip(),
-            owner_channel_id or None,
-            owner_title,
-            str(record.get("owner_thumbnail_url") or "").strip(),
-            str(record.get("owner_thumbnail_path") or "").strip(),
+            owner.channel_id or None,
+            owner.title,
+            owner.thumbnail_url,
+            owner.thumbnail_path,
             str(record.get("ownership") or "unknown").strip(),
             source_video_id or None,
-            int(record.get("start_ms") or 0) or None,
-            int(record.get("end_ms") or 0) or None,
+            *clip_bounds(record.get("start_ms"), record.get("end_ms")),
             record.get("view_count"),
             str(record.get("view_count_text") or "").strip(),
             str(record.get("clipped_at") or "").strip() or None,
-            str(record.get("clipped_at_text") or "").strip(),
-            now if record.get("clipped_at_text") else None,
+            clipped_at_text,
+            now if clipped_at_text else None,
             record.get("youtube_feed_ordinal"),
             str(record.get("thumbnail_url") or "").strip(),
             str(record.get("availability") or "unknown").strip(),
@@ -5788,25 +4390,28 @@ def save_clip_metadata(
             now,
         ),
     )
+    return owner
 
 
 def save_discovered_clips(
     conn: sqlite3.Connection,
     records: list[dict[str, Any]],
 ) -> dict[str, Any]:
-    existing_ids = {row["clip_id"] for row in conn.execute("SELECT clip_id FROM clips")}
+    begin_write(conn)
+    ids = [str(record.get("clip_id") or "").strip() for record in records]
+    owners = _clip_owners(conn, ids)
+    fallback = _clip_owner_fallback(conn, records)
     new_ids: list[str] = []
     now = utc_now()
-    for feed_ordinal, source_record in enumerate(records, start=1):
-        record = dict(source_record)
-        record["youtube_feed_ordinal"] = feed_ordinal
-        clip_id = str(record.get("clip_id") or "").strip()
+    for ordinal, (clip_id, record) in enumerate(zip(ids, records), start=1):
         if not clip_id:
             continue
-        if clip_id not in existing_ids:
-            existing_ids.add(clip_id)
+        if clip_id not in owners:
             new_ids.append(clip_id)
-        save_clip_metadata(conn, record, observed_at=now, fetched=False)
+        owners[clip_id] = _save_clip(
+            conn, clip_id, dict(record, youtube_feed_ordinal=ordinal), owners.get(clip_id, ClipOwner()),
+            fallback, now, fetched=False,
+        )
     return {
         "discovered": len(records),
         "inserted": len(new_ids),
@@ -5823,7 +4428,7 @@ def library_playlist_owner_identity(conn: sqlite3.Connection) -> tuple[str, str]
     row = conn.execute(
         """
         SELECT COALESCE(p.owner_channel_id, '') AS owner_channel_id,
-               lower(trim(COALESCE(c.title, ''))) AS owner_name,
+               trim(COALESCE(c.title, '')) AS owner_name,
                COUNT(*) AS playlist_count
         FROM playlists p
         LEFT JOIN channels c ON c.channel_id = p.owner_channel_id
@@ -5836,7 +4441,7 @@ def library_playlist_owner_identity(conn: sqlite3.Connection) -> tuple[str, str]
     ).fetchone()
     if not row:
         return "", ""
-    return str(row["owner_channel_id"] or ""), str(row["owner_name"] or "")
+    return str(row["owner_channel_id"] or ""), str(row["owner_name"] or "").casefold()
 
 
 def dominant_playlist_owner_identity(
@@ -5858,29 +4463,19 @@ def dominant_playlist_owner_identity(
     return identity
 
 
-def playlist_ownership_for_owner(
-    conn: sqlite3.Connection,
-    owner_channel_id: str,
-    owner_name: str = "",
-    *,
-    existing: str = "unknown",
-    library_owner_identity: tuple[str, str] | None = None,
+def _observed_playlist_ownership(
+    conn: sqlite3.Connection, metadata: dict[str, Any], previous: sqlite3.Row | None,
+    *, library_owner_identity: tuple[str, str] | None = None,
 ) -> str:
-    owner_channel_id = (owner_channel_id or "").strip()
-    owner_name = (owner_name or "").strip().casefold()
-    existing = existing if existing in {"mine", "others", "unknown"} else "unknown"
-    if not owner_channel_id and not owner_name:
-        return existing
-    library_channel_id, library_owner_name = (
-        library_owner_identity
-        if library_owner_identity is not None
-        else library_playlist_owner_identity(conn)
+    owner_channel_id = str(metadata.get("owner_channel_id") or "").strip()
+    owner_name = str(metadata.get("owner") or "").strip()
+    if library_owner_identity is None:
+        library_owner_identity = library_playlist_owner_identity(conn) if owner_channel_id or owner_name else ("", "")
+    return playlist_ownership(
+        owner_channel_id, owner_name, library_owner=library_owner_identity,
+        existing=previous["ownership"] if previous else "unknown",
+        previous_owner_id=(previous["owner_channel_id"] or "") if previous else "",
     )
-    if (library_channel_id and owner_channel_id == library_channel_id) or (
-        library_owner_name and owner_name == library_owner_name
-    ):
-        return "mine"
-    return "others"
 
 
 def playlist_is_tombstoned(conn: sqlite3.Connection, playlist_id: str) -> bool:
@@ -5927,6 +4522,7 @@ def reconcile_missing_library_playlists(
     conn: sqlite3.Connection,
     current_playlist_ids: set[str],
 ) -> dict[str, Any]:
+    begin_write(conn)
     missing_rows = conn.execute(
         """
         SELECT playlist_id, ownership
@@ -5998,11 +4594,8 @@ def save_discovered_playlists(
     *,
     reconcile_missing: bool = False,
 ) -> dict[str, Any]:
-    existing_ids = {
-        row["playlist_id"]
-        for row in conn.execute("SELECT playlist_id FROM playlists")
-    }
-    inserted = 0
+    begin_write(conn)
+    new_ids: list[str] = []
     library_owner_identity = library_playlist_owner_identity(conn)
     if not any(library_owner_identity):
         library_owner_identity = dominant_playlist_owner_identity(records)
@@ -6015,9 +4608,6 @@ def save_discovered_playlists(
         now = utc_now()
         current_playlist_ids.add(playlist_id)
         clear_playlist_tombstone(conn, playlist_id)
-        if playlist_id not in existing_ids:
-            inserted += 1
-            existing_ids.add(playlist_id)
         owner_channel_id = (record.get("owner_channel_id") or "").strip()
         if owner_channel_id:
             owner_channel_id = upsert_channel(
@@ -6031,12 +4621,14 @@ def save_discovered_playlists(
             )
         existing = conn.execute(
             """
-            SELECT ownership, video_count, youtube_updated_date
+            SELECT ownership, owner_channel_id, video_count, youtube_updated_date
             FROM playlists
             WHERE playlist_id = ?
             """,
             (playlist_id,),
         ).fetchone()
+        if existing is None:
+            new_ids.append(playlist_id)
         has_video_count = (
             bool(record.get("has_video_count"))
             if "has_video_count" in record
@@ -6049,13 +4641,7 @@ def save_discovered_playlists(
             and video_count != int(existing["video_count"] or 0)
         ):
             change_candidate_ids.append(playlist_id)
-        ownership = playlist_ownership_for_owner(
-            conn,
-            owner_channel_id,
-            record.get("owner", ""),
-            existing=str(existing["ownership"] or "unknown") if existing else "unknown",
-            library_owner_identity=library_owner_identity,
-        )
+        ownership = _observed_playlist_ownership(conn, record, existing, library_owner_identity=library_owner_identity)
         youtube_updated_date = merge_youtube_playlist_updated_date(
             existing["youtube_updated_date"] if existing else "",
             record.get("youtube_updated_date"),
@@ -6127,8 +4713,9 @@ def save_discovered_playlists(
         reconciliation = reconcile_missing_library_playlists(conn, current_playlist_ids)
     return {
         "discovered": len(records),
-        "inserted": inserted,
-        "updated": max(0, len(records) - inserted),
+        "inserted": len(new_ids),
+        "new_ids": new_ids,
+        "updated": len(records) - len(new_ids),
         "change_candidate_ids": change_candidate_ids,
         **reconciliation,
     }
@@ -6164,7 +4751,7 @@ def discover_current_playlists(args: argparse.Namespace) -> None:
                 opener,
                 owner_channel_id,
                 record.get("owner_thumbnail_url", ""),
-                DEFAULT_VIDEO_THUMB_DIR,
+                args.paths.video_thumbnail_dir,
                 referer_url=record["url"],
             )
         enriched_records.append(record)
@@ -6498,14 +5085,6 @@ def placeholder_worker_queue_rows(
     return conn.execute(sql, params).fetchall()
 
 
-def archive_capture_timestamp(url: str) -> str | None:
-    match = re.search(r"/web/(\d{14})", url or "")
-    if not match:
-        return None
-    parsed = datetime.strptime(match.group(1), "%Y%m%d%H%M%S").replace(tzinfo=timezone.utc)
-    return parsed.isoformat().replace("+00:00", "Z")
-
-
 def save_video_recovery(
     conn: sqlite3.Connection,
     video_id: str,
@@ -6514,40 +5093,33 @@ def save_video_recovery(
     search_error: str,
     thumbnail_url: str = "",
     thumbnail_path: str = "",
+    *,
+    media_checked: bool = True,
 ) -> None:
     now = utc_now()
-    recovered_status = (video or {}).get("status") or ""
-    if search_status == "not_found":
-        recovered_status = "NOT_FOUND"
-    media_available: int | None = None
-    if search_status == "found":
-        media_available = (
-            1
-            if str((video or {}).get("videoFileUrl") or "").strip()
-            else 0
-        )
-    archivarix_channel_id = str((video or {}).get("channelId") or "")
+    video = video or {}
+    recovery = RecoveryObservation.from_result(video, search_status, media_checked=media_checked)
     channel_id = upsert_channel(
         conn,
-        str((video or {}).get("channelExternalId") or ""),
-        title=str((video or {}).get("channelTitle") or ""),
-        url=str((video or {}).get("channelUrl") or ""),
-        description=str((video or {}).get("channelDescription") or ""),
-        aliases=str((video or {}).get("channelAliases") or ""),
-        thumbnail_url=str((video or {}).get("channelThumbnailUrl") or ""),
-        thumbnail_path=str((video or {}).get("channelThumbnailPath") or ""),
-        archivarix_channel_id=archivarix_channel_id if not archivarix_channel_id.startswith("UC") else "",
+        str(video.get("channelExternalId") or ""),
+        title=str(video.get("channelTitle") or ""),
+        url=str(video.get("channelUrl") or ""),
+        description=str(video.get("channelDescription") or ""),
+        aliases=str(video.get("channelAliases") or ""),
+        thumbnail_url=str(video.get("channelThumbnailUrl") or ""),
+        thumbnail_path=str(video.get("channelThumbnailPath") or ""),
+        archivarix_channel_id=recovery.channel_id,
         source="archivarix",
     )
     upsert_video(
         conn,
         video_id,
-        title=str((video or {}).get("title") or ""),
-        description=str((video or {}).get("description") or ""),
+        title=str(video.get("title") or ""),
+        description=str(video.get("description") or ""),
         channel_id=channel_id,
-        duration_text=format_duration((video or {}).get("duration")),
-        view_count=str((video or {}).get("viewCount") or ""),
-        upload_date=str((video or {}).get("uploadDate") or ""),
+        duration_text=format_duration(video.get("duration")),
+        view_count=str(video.get("viewCount") or ""),
+        upload_date=str(video.get("uploadDate") or ""),
         thumbnail_url=thumbnail_url,
         thumbnail_path=thumbnail_path,
         source="archivarix",
@@ -6578,10 +5150,10 @@ def save_video_recovery(
         """,
         (
             video_id,
-            recovered_status,
-            archivarix_channel_id if not archivarix_channel_id.startswith("UC") else "",
-            archive_capture_timestamp(str((video or {}).get("archiveUrl") or "")),
-            media_available,
+            recovery.status,
+            recovery.channel_id,
+            recovery.capture_at,
+            recovery.media_available,
             now,
             search_status,
             search_error,
@@ -6652,9 +5224,9 @@ def recover_archivarix_video(
         except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError) as exc:
             status = "timeout" if archivarix_timeout_error(exc) else "error"
             error = str(exc)
+    if stop_event and stop_event.is_set():
+        return None, "", thumbnail_path, "stopped", "Stop requested"
     if video:
-        if stop_event and stop_event.is_set():
-            return None, "", thumbnail_path, "stopped", "Stop requested"
         status = "found"
         thumbnail_url = video.get("thumbnailArchiveUrl") or video.get("thumbnailUrl") or ""
         thumbnail_path = thumbnail_path or cache_archivarix_thumbnail(
@@ -6673,6 +5245,7 @@ def recover_archivarix_video(
                 channel_thumbnail_url,
                 thumb_dir,
                 timeout=channel_thumbnail_timeout,
+                kind=ThumbnailKind.ARCHIVE,
             )
     return video, thumbnail_url, thumbnail_path, status, error
 
@@ -6681,290 +5254,15 @@ HistoryOccurrenceKey = tuple[str, str]
 HistoryOccurrenceSnapshot = dict[HistoryOccurrenceKey, list[tuple[str, int]]]
 
 
-def history_instant_key(video_id: str, watched_at: str) -> tuple[str, str]:
-    return video_id or "", normalize_utc_timestamp(watched_at)
-
-
-def save_my_activity_events(
-    conn: sqlite3.Connection,
-    watch_events: Sequence[Any],
-    subscription_events: Sequence[Any],
-    timezone_name: str = DEFAULT_DISPLAY_TIMEZONE,
-) -> dict[str, Any]:
-    """Persist normalized My Activity evidence and refresh canonical projections."""
-
-    now = utc_now()
-    incoming_occurrences = {
-        ("watch", str(event.video_id), str(event.watched_at))
-        for event in watch_events
-    } | {
-        (
-            "subscription",
-            str(event.channel_id),
-            str(event.subscribed_at),
-        )
-        for event in subscription_events
-    }
-    known_occurrences = {
-        ("watch", str(row["video_id"]), str(row["watched_at"]))
-        for row in conn.execute(
-            "SELECT video_id, watched_at FROM my_activity_watch_events"
-        )
-    } | {
-        ("subscription", str(row["channel_id"]), str(row["subscribed_at"]))
-        for row in conn.execute(
-            "SELECT channel_id, subscribed_at FROM my_activity_subscription_events"
-        )
-    }
-    watch_inserted = 0
-    watch_existing = 0
-    new_watch_video_ids: dict[str, None] = {}
-    subscription_inserted = 0
-    subscription_existing = 0
-
-    for event in watch_events:
-        incoming_event_id = str(event.event_id)
-        video_id = str(event.video_id)
-        watched_at = str(event.watched_at)
-        observed_title = str(event.title or "")
-        observed_url = str(event.url or "")
-        upsert_video(
-            conn,
-            video_id,
-            title=observed_title,
-            source="my_activity",
-            updated_at=now,
-        )
-        stored_source = conn.execute(
-            """
-            SELECT *
-            FROM my_activity_watch_events
-            WHERE event_id = ? OR (video_id = ? AND watched_at = ?)
-            ORDER BY event_id = ? DESC
-            LIMIT 1
-            """,
-            (incoming_event_id, video_id, watched_at, incoming_event_id),
-        ).fetchone()
-        event_id = str(stored_source["event_id"]) if stored_source else incoming_event_id
-        if stored_source and (
-            stored_source["video_id"] != video_id
-            or stored_source["watched_at"] != watched_at
-        ):
-            raise RuntimeError(f"Stored My Activity identity conflicts with {event_id}")
-        conn.execute(
-            """
-            INSERT INTO my_activity_watch_events(
-              event_id, video_id, watched_at, observed_title, observed_url,
-              collected_at, updated_at
-            )
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(event_id) DO UPDATE SET
-              observed_title=CASE
-                WHEN excluded.observed_title <> '' THEN excluded.observed_title
-                ELSE my_activity_watch_events.observed_title
-              END,
-              observed_url=CASE
-                WHEN excluded.observed_url <> '' THEN excluded.observed_url
-                ELSE my_activity_watch_events.observed_url
-              END,
-              updated_at=excluded.updated_at
-            """,
-            (
-                event_id,
-                video_id,
-                watched_at,
-                observed_title,
-                observed_url,
-                now,
-                now,
-            ),
-        )
-        canonical = conn.execute(
-            """
-            SELECT *
-            FROM history_events
-            WHERE my_activity_event_id = ? OR event_id = ?
-            ORDER BY my_activity_event_id IS NOT NULL DESC
-            LIMIT 1
-            """,
-            (event_id, event_id),
-        ).fetchone()
-        watch_date = local_date_for_utc_instant(watched_at, timezone_name)
-        if canonical:
-            if (
-                canonical["video_id"] != video_id
-                or history_instant_key(canonical["video_id"], canonical["watched_at"])
-                != history_instant_key(video_id, watched_at)
-            ):
-                raise RuntimeError(f"Canonical history identity conflicts with {event_id}")
-            source_type = history_source_type_for_identity(
-                event_id,
-                canonical["takeout_history_key"],
-                canonical["youtube_ordinal"],
-            )
-            match_type = history_match_type_for_identity(
-                event_id,
-                canonical["takeout_history_key"],
-                canonical["youtube_ordinal"],
-            )
-            conn.execute(
-                """
-                UPDATE history_events
-                SET video_id=?, watched_at=?, watch_date=?, time_precision='exact',
-                    my_activity_event_id=?, source_type=?, match_type=?, updated_at=?
-                WHERE event_id=?
-                """,
-                (
-                    video_id,
-                    watched_at,
-                    watch_date or None,
-                    event_id,
-                    source_type,
-                    match_type,
-                    now,
-                    canonical["event_id"],
-                ),
-            )
-            watch_existing += 1
-        else:
-            conn.execute(
-                """
-                INSERT INTO history_events(
-                  event_id, video_id, watched_at, watch_date, time_precision,
-                  source_type, match_type, my_activity_event_id,
-                  imported_at, updated_at
-                )
-                VALUES (?, ?, ?, ?, 'exact', 'my_activity',
-                        'my_activity_only', ?, ?, ?)
-                """,
-                (
-                    event_id,
-                    video_id,
-                    watched_at,
-                    watch_date or None,
-                    event_id,
-                    now,
-                    now,
-                ),
-            )
-            watch_inserted += 1
-            new_watch_video_ids[video_id] = None
-
-    for event in subscription_events:
-        incoming_event_id = str(event.event_id)
-        channel_id = str(event.channel_id)
-        subscribed_at = str(event.subscribed_at)
-        observed_title = str(event.title or "")
-        observed_url = str(event.url or "")
-        upsert_channel(
-            conn,
-            channel_id,
-            title=observed_title,
-            url=observed_url,
-            source="my_activity",
-            updated_at=now,
-        )
-        stored_source = conn.execute(
-            """
-            SELECT *
-            FROM my_activity_subscription_events
-            WHERE event_id = ? OR (channel_id = ? AND subscribed_at = ?)
-            ORDER BY event_id = ? DESC
-            LIMIT 1
-            """,
-            (incoming_event_id, channel_id, subscribed_at, incoming_event_id),
-        ).fetchone()
-        event_id = str(stored_source["event_id"]) if stored_source else incoming_event_id
-        if stored_source and (
-            stored_source["channel_id"] != channel_id
-            or stored_source["subscribed_at"] != subscribed_at
-        ):
-            raise RuntimeError(f"Stored My Activity identity conflicts with {event_id}")
-        conn.execute(
-            """
-            INSERT INTO my_activity_subscription_events(
-              event_id, channel_id, subscribed_at, observed_title, observed_url,
-              collected_at, updated_at
-            )
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(event_id) DO UPDATE SET
-              observed_title=CASE
-                WHEN excluded.observed_title <> '' THEN excluded.observed_title
-                ELSE my_activity_subscription_events.observed_title
-              END,
-              observed_url=CASE
-                WHEN excluded.observed_url <> '' THEN excluded.observed_url
-                ELSE my_activity_subscription_events.observed_url
-              END,
-              updated_at=excluded.updated_at
-            """,
-            (
-                event_id,
-                channel_id,
-                subscribed_at,
-                observed_title,
-                observed_url,
-                now,
-                now,
-            ),
-        )
-        channel = conn.execute(
-            "SELECT subscribed_at, subscribed_at_source FROM channels WHERE channel_id = ?",
-            (channel_id,),
-        ).fetchone()
-        if channel:
-            selected_at = max(
-                channel["subscribed_at"] or ""
-                if channel["subscribed_at_source"] == "my_activity"
-                else "",
-                subscribed_at,
-            )
-            conn.execute(
-                """
-                UPDATE channels
-                SET subscribed_at=?, subscribed_at_source='my_activity', updated_at=?
-                WHERE channel_id=?
-                """,
-                (selected_at, now, channel_id),
-            )
-        if stored_source:
-            subscription_existing += 1
-        else:
-            subscription_inserted += 1
-
-    merge_stats = merge_my_activity_takeout_duplicates(conn)
-    reconciliation = rebuild_history_reconciliation(conn, timezone_name)
-    return {
-        "watch_events": len(watch_events),
-        "watch_inserted": watch_inserted,
-        "new_watch_video_ids": list(new_watch_video_ids),
-        "watch_existing": watch_existing,
-        "subscription_events": len(subscription_events),
-        "subscription_inserted": subscription_inserted,
-        "subscription_existing": subscription_existing,
-        "known_before": len(known_occurrences),
-        "overlap_events": len(known_occurrences & incoming_occurrences),
-        "first_collection": not known_occurrences,
-        "merged_takeout_rows": merge_stats["merged"],
-        "ambiguous_takeout_rows": merge_stats["ambiguous"],
-        "history_rows": reconciliation["rows"],
-        "matched_history_rows": reconciliation["matched"],
-    }
-
-
 def save_youtube_data_api_snapshot(
     conn: sqlite3.Connection,
-    snapshot: Any,
+    snapshot: YouTubeAccountSnapshot,
 ) -> dict[str, int]:
     """Apply a complete current YouTube Data API snapshot without keeping scan diffs."""
 
     now = utc_now()
-    subscription_ids: set[str] = set()
-    for subscription in snapshot.subscriptions:
-        channel_id = str(subscription.channel_id or "").strip()
-        if not channel_id:
-            continue
-        subscription_ids.add(channel_id)
+    subscriptions = subscriptions_by_channel(snapshot.subscriptions)
+    for channel_id, subscription in subscriptions.items():
         subscribed_at = normalize_utc_timestamp(str(subscription.published_at or ""))
         upsert_channel(
             conn,
@@ -6991,15 +5289,15 @@ def save_youtube_data_api_snapshot(
             """,
             (subscribed_at, subscribed_at, now, now, channel_id),
         )
-    if subscription_ids:
-        placeholders = ",".join("?" for _ in subscription_ids)
+    if subscriptions:
+        placeholders = ",".join("?" for _ in subscriptions)
         conn.execute(
             f"""
             UPDATE channels
             SET subscribed=0, notification_level='', subscription_checked_at=?, updated_at=?
             WHERE subscribed=1 AND channel_id NOT IN ({placeholders})
             """,
-            (now, now, *sorted(subscription_ids)),
+            (now, now, *sorted(subscriptions)),
         )
     else:
         conn.execute(
@@ -7071,7 +5369,6 @@ def save_youtube_data_api_snapshot(
             video_id = str(item.video_id or "").strip()
             if not video_id:
                 continue
-            added_at = normalize_utc_timestamp(str(item.published_at or ""))
             upsert_video(
                 conn,
                 video_id,
@@ -7111,15 +5408,13 @@ def save_youtube_data_api_snapshot(
             conn.execute(
                 """
                 INSERT INTO playlist_items(
-                  playlist_id, position, video_id, membership_state,
-                  source_quality, added_at, added_at_source, updated_at
+                  playlist_id, position, video_id, membership_state, source_quality, updated_at
                 )
-                VALUES (?, ?, ?, 'current', 'youtube_api', ?, 'youtube_api', ?)
+                VALUES (?, ?, ?, 'current', 'youtube_api', ?)
                 """,
-                (playlist_id, position, video_id, added_at or None, now),
+                (playlist_id, position, video_id, now),
             )
             playlist_items_inserted += 1
-        from .playlist_dates import apply_added_dates
         apply_added_dates(conn, playlist_id, [
             {"video_id": item.video_id, "added_at": item.published_at, "added_at_source": "youtube_api",
              "set_video_id": item.set_video_id}
@@ -7140,7 +5435,7 @@ def save_youtube_data_api_snapshot(
             manual=False,
         )
     return {
-        "subscriptions": len(subscription_ids),
+        "subscriptions": len(subscriptions),
         "playlists": len(snapshot.playlists),
         "playlist_items": sum(len(playlist.items) for playlist in snapshot.playlists),
         "playlist_items_updated": playlist_items_updated,
@@ -7566,203 +5861,6 @@ def history_row_hash(row: dict[str, str]) -> str:
     return hashlib.sha1(payload.encode("utf-8", "replace")).hexdigest()
 
 
-def merge_my_activity_takeout_duplicates(
-    conn: sqlite3.Connection,
-) -> dict[str, int]:
-    activity_by_instant: dict[tuple[str, str], list[sqlite3.Row]] = {}
-    for row in conn.execute(
-        """
-        SELECT *
-        FROM history_events
-        WHERE my_activity_event_id IS NOT NULL
-          AND COALESCE(watched_at, '') <> ''
-        """
-    ):
-        activity_by_instant.setdefault(
-            history_instant_key(row["video_id"], row["watched_at"]),
-            [],
-        ).append(row)
-
-    takeout_by_instant: dict[tuple[str, str], list[sqlite3.Row]] = {}
-    for row in conn.execute(
-        """
-        SELECT *
-        FROM history_events
-        WHERE takeout_history_key IS NOT NULL
-          AND my_activity_event_id IS NULL
-          AND COALESCE(watched_at, '') <> ''
-        """
-    ):
-        takeout_by_instant.setdefault(
-            history_instant_key(row["video_id"], row["watched_at"]),
-            [],
-        ).append(row)
-
-    now = utc_now()
-    merged = 0
-    ambiguous = 0
-    for instant_key in activity_by_instant.keys() & takeout_by_instant.keys():
-        activity_candidates = activity_by_instant[instant_key]
-        takeout_candidates = takeout_by_instant[instant_key]
-        if len(activity_candidates) != 1 or len(takeout_candidates) != 1:
-            ambiguous += 1
-            continue
-        activity = activity_candidates[0]
-        takeout = takeout_candidates[0]
-        if (
-            activity["takeout_history_key"]
-            and activity["takeout_history_key"] != takeout["takeout_history_key"]
-        ):
-            ambiguous += 1
-            continue
-        activity_ordinal = activity["youtube_ordinal"]
-        takeout_ordinal = takeout["youtube_ordinal"]
-        if (
-            activity_ordinal is not None
-            and takeout_ordinal is not None
-            and activity_ordinal != takeout_ordinal
-        ):
-            ambiguous += 1
-            continue
-        youtube_ordinal = (
-            activity_ordinal if activity_ordinal is not None else takeout_ordinal
-        )
-        progress_source = (
-            activity
-            if activity_ordinal is not None or takeout_ordinal is None
-            else takeout
-        )
-        imported_values = [
-            value
-            for value in (activity["imported_at"], takeout["imported_at"])
-            if value
-        ]
-        source_type = history_source_type_for_identity(
-            activity["my_activity_event_id"],
-            takeout["takeout_history_key"],
-            youtube_ordinal,
-        )
-        match_type = history_match_type_for_identity(
-            activity["my_activity_event_id"],
-            takeout["takeout_history_key"],
-            youtube_ordinal,
-        )
-        conn.execute(
-            "DELETE FROM history_events WHERE event_id = ?",
-            (takeout["event_id"],),
-        )
-        conn.execute(
-            """
-            UPDATE history_events
-            SET takeout_history_key=?, takeout_row_key=?,
-                source_type=?, match_type=?, youtube_ordinal=?,
-                watch_progress_percent=?, watch_resume_seconds=?,
-                observed_at=COALESCE(?, observed_at), imported_at=?, updated_at=?
-            WHERE event_id=?
-            """,
-            (
-                takeout["takeout_history_key"],
-                takeout["takeout_row_key"],
-                source_type,
-                match_type,
-                youtube_ordinal,
-                progress_source["watch_progress_percent"],
-                progress_source["watch_resume_seconds"],
-                progress_source["observed_at"],
-                min(imported_values) if imported_values else now,
-                now,
-                activity["event_id"],
-            ),
-        )
-        merged += 1
-    return {"merged": merged, "ambiguous": ambiguous}
-
-
-def rebuild_history_reconciliation(
-    conn: sqlite3.Connection,
-    timezone_name: str = DEFAULT_DISPLAY_TIMEZONE,
-) -> dict[str, int]:
-    now = utc_now()
-    youtube_rows = conn.execute(
-        """
-        SELECT *
-        FROM history_events
-        WHERE youtube_ordinal IS NOT NULL
-          AND watched_at IS NULL
-        ORDER BY youtube_ordinal
-        """
-    ).fetchall()
-    exact_rows = conn.execute(
-        """
-        SELECT *
-        FROM history_events
-        WHERE youtube_ordinal IS NULL
-          AND COALESCE(watched_at, '') <> ''
-          AND (takeout_history_key IS NOT NULL OR my_activity_event_id IS NOT NULL)
-        ORDER BY watched_at DESC, event_id
-        """
-    ).fetchall()
-
-    exact_by_video_date: dict[tuple[str, str], list[sqlite3.Row]] = {}
-    for row in exact_rows:
-        match_date = local_date_for_utc_instant(row["watched_at"], timezone_name)
-        exact_by_video_date.setdefault((row["video_id"], match_date), []).append(row)
-
-    matched_exact: set[str] = set()
-    matched = 0
-    for youtube in youtube_rows:
-        key = (youtube["video_id"], youtube["watch_date"])
-        if not key[0] or not key[1]:
-            continue
-        candidates = exact_by_video_date.get(key, [])
-        for exact in candidates:
-            exact_key = exact["event_id"]
-            if exact_key in matched_exact:
-                continue
-            matched_exact.add(exact_key)
-            source_type = history_source_type_for_identity(
-                exact["my_activity_event_id"],
-                exact["takeout_history_key"],
-                youtube["youtube_ordinal"],
-            )
-            match_type = history_match_type_for_identity(
-                exact["my_activity_event_id"],
-                exact["takeout_history_key"],
-                youtube["youtube_ordinal"],
-            )
-            conn.execute(
-                """
-                UPDATE history_events
-                SET source_type=?, match_type=?,
-                    youtube_ordinal=?, watch_progress_percent=?, watch_resume_seconds=?,
-                    observed_at=?, updated_at=?
-                WHERE event_id=?
-                """,
-                (
-                    source_type,
-                    match_type,
-                    youtube["youtube_ordinal"],
-                    youtube["watch_progress_percent"],
-                    youtube["watch_resume_seconds"],
-                    youtube["observed_at"],
-                    now,
-                    exact["event_id"],
-                ),
-            )
-            conn.execute("DELETE FROM history_events WHERE event_id = ?", (youtube["event_id"],))
-            matched += 1
-            break
-    inserted = conn.execute("SELECT COUNT(*) FROM history_events").fetchone()[0]
-    return {
-        "rows": inserted,
-        "matched": matched,
-        "takeout": sum(bool(row["takeout_history_key"]) for row in exact_rows),
-        "my_activity": sum(bool(row["my_activity_event_id"]) for row in exact_rows),
-        "exact": len(exact_rows),
-        "youtube": len(youtube_rows),
-    }
-
-
 def _ensure_playlist_parent(
     conn: sqlite3.Connection,
     playlist_id: str,
@@ -7887,6 +5985,79 @@ def _refresh_playlist_known_change_at(
 
 
 
+def _save_playlist_header(
+    conn: sqlite3.Connection,
+    playlist_id: str,
+    header: PlaylistHeader,
+    ownership: str,
+    now: str,
+    *,
+    status: str,
+    error: str,
+    clear_missing: bool,
+) -> bool:
+    if header.owner_channel_id:
+        upsert_channel(
+            conn, header.owner_channel_id, title=header.owner,
+            thumbnail_url=header.owner_thumbnail_url, thumbnail_path=header.owner_thumbnail_path,
+            source="playlist_owner", updated_at=now,
+        )
+    if header.collaborators is not None:
+        conn.execute("DELETE FROM playlist_collaborators WHERE playlist_id=?", (playlist_id,))
+        for item in header.collaborators:
+            upsert_channel(
+                conn, item.channel_id, title=item.title,
+                thumbnail_url=item.thumbnail_url, thumbnail_path=item.thumbnail_path,
+                source="playlist_collaborator", updated_at=now,
+            )
+            conn.execute(
+                "INSERT INTO playlist_collaborators(playlist_id, channel_id, position) VALUES (?, ?, ?)",
+                (playlist_id, item.channel_id, item.position),
+            )
+    cursor = conn.execute(
+        """
+        UPDATE playlists
+        SET title=COALESCE(NULLIF(?, ''), title),
+            description=COALESCE(NULLIF(?, ''), description),
+            youtube_updated_date=COALESCE(NULLIF(?, ''), youtube_updated_date),
+            owner_channel_id=COALESCE(?, owner_channel_id),
+            visibility=COALESCE(NULLIF(?, ''), visibility),
+            ownership=COALESCE(NULLIF(?, 'unknown'), ownership),
+            video_count=COALESCE(?, video_count),
+            thumbnail_url=COALESCE(NULLIF(?, ''), thumbnail_url),
+            thumbnail_path=COALESCE(NULLIF(?, ''), thumbnail_path),
+            metadata_checked_at=COALESCE(?, metadata_checked_at),
+            fetch_status=?, fetch_error=?,
+            library_missing_at=CASE WHEN ? THEN NULL ELSE library_missing_at END, updated_at=?
+        WHERE playlist_id=?
+        """,
+        (
+            header.title, header.description, header.youtube_updated_date,
+            header.owner_channel_id or None, header.visibility, ownership, header.video_count,
+            header.thumbnail_url, header.thumbnail_path, now if status == "ok" else None,
+            status, error, clear_missing, now, playlist_id,
+        ),
+    )
+    return bool(cursor.rowcount)
+
+
+def _save_playlist_video(conn: sqlite3.Connection, video: dict[str, Any], now: str) -> str:
+    video_id = str(video.get("video_id") or "").strip()
+    channel_id = str(video.get("channel_id") or "")
+    channel_title = str(video.get("channel") or "")
+    if not video_id:
+        # A hidden slot can still carry channel identity, but never creates a video.
+        upsert_channel(conn, channel_id, title=channel_title, source="playlist", updated_at=now)
+        return ""
+    return upsert_video(
+        conn, video_id, title=str(video.get("title") or ""),
+        channel_id=channel_id, channel_title=channel_title,
+        duration_text=str(video.get("duration_text") or ""),
+        is_playable=video.get("is_playable"), availability=str(video.get("availability") or ""),
+        source="playlist", checked_at=now, updated_at=now,
+    )
+
+
 def save_playlist_scan(
     conn: sqlite3.Connection,
     playlist_id: str,
@@ -7895,6 +6066,7 @@ def save_playlist_scan(
     error: str,
     playlist_metadata: dict[str, Any] | None = None,
 ) -> tuple[int, int]:
+    begin_write(conn)
     previous_signature = _playlist_change_signature(conn, playlist_id)
     previous_scan = conn.execute(
         "SELECT scan_status, membership_complete FROM playlist_scans WHERE playlist_id = ?",
@@ -7910,37 +6082,21 @@ def save_playlist_scan(
             ).fetchone()
         )
     )
-    normalized_videos: list[dict[str, Any]] = []
-    for next_position, video in enumerate(videos, start=1):
-        cleaned = dict(video)
-        cleaned["position"] = next_position
-        normalized_videos.append(cleaned)
-    videos = normalized_videos
+    videos = [dict(video, position=index) for index, video in enumerate(videos, 1)]
     unavailable_count = sum(
         1 for video in videos if video_availability_category(video) == "unavailable"
     )
     now = utc_now()
     existing_playlist = conn.execute(
         """
-        SELECT ownership, library_missing_at, youtube_updated_date
+        SELECT ownership, owner_channel_id, library_missing_at, youtube_updated_date
         FROM playlists
         WHERE playlist_id = ?
         """,
         (playlist_id,),
     ).fetchone()
-    if (
-        status == "ok"
-        and playlist_metadata
-        and existing_playlist
-        and existing_playlist["library_missing_at"]
-        and playlist_ownership_for_owner(
-            conn,
-            str(playlist_metadata.get("owner_channel_id") or ""),
-            str(playlist_metadata.get("owner") or ""),
-            existing=str(existing_playlist["ownership"] or "unknown"),
-        )
-        == "others"
-    ):
+    ownership = _observed_playlist_ownership(conn, playlist_metadata, existing_playlist) if playlist_metadata else "unknown"
+    if status == "ok" and existing_playlist and existing_playlist["library_missing_at"] and ownership == "others":
         delete_playlist_and_orphaned_unwatched_videos(conn, playlist_id)
         return 0, 0
     _ensure_playlist_parent(
@@ -7951,30 +6107,9 @@ def save_playlist_scan(
         restore_tombstone=True,
     )
     for video in videos:
-        channel_id = upsert_channel(
-            conn,
-            video.get("channel_id") or "",
-            title=video.get("channel") or "",
-            source="playlist",
-            updated_at=now,
-        )
-        video_id = (video.get("video_id") or "").strip()
-        if video_id:
-            upsert_video(
-                conn,
-                video_id,
-                title=video.get("title") or "",
-                channel_id=channel_id,
-                channel_title=video.get("channel") or "",
-                duration_text=video.get("duration_text") or "",
-                is_playable=video.get("is_playable"),
-                availability=video.get("availability") or "",
-                source="playlist",
-                checked_at=now,
-                updated_at=now,
-            )
+        _save_playlist_video(conn, video, now)
     reported_count = (playlist_metadata or {}).get("video_count")
-    complete = status == "ok" and (reported_count is None or int(reported_count) == len(videos))
+    complete = membership_is_complete(status, reported_count, len(videos))
     try:
         reconcile_memberships(
             conn, playlist_id, videos, now,
@@ -8003,137 +6138,14 @@ def save_playlist_scan(
     if conn.execute("SELECT 1 FROM playlist_items WHERE playlist_id=? AND first_seen_at=? LIMIT 1", (playlist_id, now)).fetchone():
         conn.execute("UPDATE playlist_scans SET date_checked_at=NULL, api_date_checked_at=NULL, music_date_checked_at=NULL WHERE playlist_id=?", (playlist_id,))
     if playlist_metadata:
-        metadata = {
-            key: str(playlist_metadata.get(key) or "").strip()
-            for key in (
-                "title",
-                "description",
-                "owner_channel_id",
-                "owner_thumbnail_url",
-                "owner_thumbnail_path",
-                "visibility",
-                "thumbnail_url",
-                "thumbnail_path",
-                "youtube_updated_date",
-            )
-        }
-        metadata["youtube_updated_date"] = merge_youtube_playlist_updated_date(
-            existing_playlist["youtube_updated_date"] if existing_playlist else "",
-            metadata["youtube_updated_date"],
-            str(playlist_metadata.get("youtube_updated_text") or ""),
+        # Member scans historically replace a stored count only with a positive number.
+        header = PlaylistHeader.from_metadata(
+            playlist_metadata, existing_playlist["youtube_updated_date"] if existing_playlist else None,
+            video_count=max(0, int(reported_count or 0)) or None,
         )
-        if metadata["owner_channel_id"]:
-            metadata["owner_channel_id"] = upsert_channel(
-                conn,
-                metadata["owner_channel_id"],
-                title=str(playlist_metadata.get("owner") or "").strip(),
-                thumbnail_url=metadata["owner_thumbnail_url"],
-                thumbnail_path=metadata["owner_thumbnail_path"],
-                source="playlist_owner",
-                updated_at=now,
-            )
-        ownership = playlist_ownership_for_owner(
-            conn,
-            metadata["owner_channel_id"],
-            str(playlist_metadata.get("owner") or "").strip(),
-            existing=(
-                str(existing_playlist["ownership"] or "unknown")
-                if existing_playlist
-                else "unknown"
-            ),
+        _save_playlist_header(
+            conn, playlist_id, header, ownership, now, status=status, error=error, clear_missing=True,
         )
-        if playlist_metadata.get("collaborators_authoritative"):
-            collaborators = playlist_metadata.get("collaborators") or []
-            conn.execute(
-                "DELETE FROM playlist_collaborators WHERE playlist_id = ?",
-                (playlist_id,),
-            )
-            seen_collaborator_ids: set[str] = set()
-            for position, collaborator in enumerate(collaborators):
-                if not isinstance(collaborator, dict):
-                    continue
-                channel_id = str(collaborator.get("channel_id") or "").strip()
-                if (
-                    not channel_id
-                    or channel_id == metadata["owner_channel_id"]
-                    or channel_id in seen_collaborator_ids
-                ):
-                    continue
-                seen_collaborator_ids.add(channel_id)
-                channel_id = upsert_channel(
-                    conn,
-                    channel_id,
-                    title=str(collaborator.get("title") or "").strip(),
-                    thumbnail_url=str(collaborator.get("thumbnail_url") or "").strip(),
-                    thumbnail_path=str(collaborator.get("thumbnail_path") or "").strip(),
-                    source="playlist_collaborator",
-                    updated_at=now,
-                )
-                conn.execute(
-                    """
-                    INSERT INTO playlist_collaborators(playlist_id, channel_id, position)
-                    VALUES (?, ?, ?)
-                    """,
-                    (playlist_id, channel_id, position),
-                )
-        metadata["video_count"] = max(0, int(playlist_metadata.get("video_count") or 0))
-        conn.execute(
-            """
-            INSERT INTO playlists(
-              playlist_id, title, description, owner_channel_id, visibility,
-              youtube_updated_date, ownership, video_count, thumbnail_url,
-              thumbnail_path, fetch_status, fetch_error, updated_at
-            )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(playlist_id) DO UPDATE SET
-              title=COALESCE(NULLIF(excluded.title, ''), playlists.title),
-              description=COALESCE(NULLIF(excluded.description, ''), playlists.description),
-              youtube_updated_date=COALESCE(
-                NULLIF(excluded.youtube_updated_date, ''),
-                playlists.youtube_updated_date
-              ),
-              owner_channel_id=COALESCE(excluded.owner_channel_id, playlists.owner_channel_id),
-              visibility=COALESCE(NULLIF(excluded.visibility, ''), playlists.visibility),
-              ownership=CASE
-                WHEN excluded.ownership <> 'unknown' THEN excluded.ownership
-                ELSE playlists.ownership
-              END,
-              video_count=CASE
-                WHEN excluded.video_count > 0 THEN excluded.video_count
-                ELSE playlists.video_count
-              END,
-              thumbnail_url=COALESCE(NULLIF(excluded.thumbnail_url, ''), playlists.thumbnail_url),
-              thumbnail_path=COALESCE(NULLIF(excluded.thumbnail_path, ''), playlists.thumbnail_path),
-              fetch_status=excluded.fetch_status,
-              fetch_error=excluded.fetch_error,
-              library_missing_at=NULL,
-              updated_at=excluded.updated_at
-            """,
-            (
-                playlist_id,
-                metadata["title"],
-                metadata["description"],
-                metadata["owner_channel_id"] or None,
-                metadata["visibility"],
-                metadata["youtube_updated_date"] or None,
-                ownership,
-                metadata["video_count"],
-                metadata["thumbnail_url"],
-                metadata["thumbnail_path"],
-                status,
-                error,
-                now,
-            ),
-        )
-        if status == "ok":
-            conn.execute(
-                """
-                UPDATE playlists
-                SET metadata_checked_at = ?
-                WHERE playlist_id = ?
-                """,
-                (now, playlist_id),
-            )
     if (
         status == "ok"
         and had_change_baseline
@@ -8149,120 +6161,22 @@ def save_playlist_metadata_observation(
     playlist_id: str,
     playlist_metadata: dict[str, Any],
 ) -> bool:
+    begin_write(conn)
     existing_playlist = conn.execute(
-        "SELECT ownership, youtube_updated_date FROM playlists WHERE playlist_id = ?",
+        "SELECT ownership, owner_channel_id, youtube_updated_date FROM playlists WHERE playlist_id = ?",
         (playlist_id,),
     ).fetchone()
     if not existing_playlist:
         return False
-    now = utc_now()
-    metadata = {
-        key: str(playlist_metadata.get(key) or "").strip()
-        for key in (
-            "title",
-            "description",
-            "owner_channel_id",
-            "owner_thumbnail_url",
-            "owner_thumbnail_path",
-            "visibility",
-            "thumbnail_url",
-            "thumbnail_path",
-            "youtube_updated_date",
-        )
-    }
-    metadata["youtube_updated_date"] = merge_youtube_playlist_updated_date(
-        existing_playlist["youtube_updated_date"],
-        metadata["youtube_updated_date"],
-        str(playlist_metadata.get("youtube_updated_text") or ""),
+    count = max(0, int(playlist_metadata.get("video_count") or 0))
+    header = PlaylistHeader.from_metadata(
+        playlist_metadata, existing_playlist["youtube_updated_date"],
+        video_count=count if playlist_metadata.get("has_video_count") else None,
     )
-    if metadata["owner_channel_id"]:
-        metadata["owner_channel_id"] = upsert_channel(
-            conn,
-            metadata["owner_channel_id"],
-            title=str(playlist_metadata.get("owner") or "").strip(),
-            thumbnail_url=metadata["owner_thumbnail_url"],
-            thumbnail_path=metadata["owner_thumbnail_path"],
-            source="playlist_owner",
-            updated_at=now,
-        )
-    ownership = playlist_ownership_for_owner(
-        conn,
-        metadata["owner_channel_id"],
-        str(playlist_metadata.get("owner") or "").strip(),
-        existing=str(existing_playlist["ownership"] or "unknown"),
+    return _save_playlist_header(
+        conn, playlist_id, header, _observed_playlist_ownership(conn, playlist_metadata, existing_playlist), utc_now(),
+        status="ok", error="", clear_missing=False,
     )
-    if playlist_metadata.get("collaborators_authoritative"):
-        collaborators = playlist_metadata.get("collaborators") or []
-        conn.execute(
-            "DELETE FROM playlist_collaborators WHERE playlist_id = ?",
-            (playlist_id,),
-        )
-        seen_collaborator_ids: set[str] = set()
-        for position, collaborator in enumerate(collaborators):
-            if not isinstance(collaborator, dict):
-                continue
-            channel_id = str(collaborator.get("channel_id") or "").strip()
-            if (
-                not channel_id
-                or channel_id == metadata["owner_channel_id"]
-                or channel_id in seen_collaborator_ids
-            ):
-                continue
-            seen_collaborator_ids.add(channel_id)
-            channel_id = upsert_channel(
-                conn,
-                channel_id,
-                title=str(collaborator.get("title") or "").strip(),
-                thumbnail_url=str(collaborator.get("thumbnail_url") or "").strip(),
-                thumbnail_path=str(collaborator.get("thumbnail_path") or "").strip(),
-                source="playlist_collaborator",
-                updated_at=now,
-            )
-            conn.execute(
-                """
-                INSERT INTO playlist_collaborators(playlist_id, channel_id, position)
-                VALUES (?, ?, ?)
-                """,
-                (playlist_id, channel_id, position),
-            )
-    video_count = max(0, int(playlist_metadata.get("video_count") or 0))
-    has_video_count = bool(playlist_metadata.get("has_video_count"))
-    cursor = conn.execute(
-        """
-        UPDATE playlists
-        SET title=COALESCE(NULLIF(?, ''), title),
-            description=COALESCE(NULLIF(?, ''), description),
-            youtube_updated_date=COALESCE(NULLIF(?, ''), youtube_updated_date),
-            owner_channel_id=COALESCE(?, owner_channel_id),
-            visibility=COALESCE(NULLIF(?, ''), visibility),
-            ownership=CASE WHEN ? <> 'unknown' THEN ? ELSE ownership END,
-            video_count=CASE WHEN ? THEN ? ELSE video_count END,
-            thumbnail_url=COALESCE(NULLIF(?, ''), thumbnail_url),
-            thumbnail_path=COALESCE(NULLIF(?, ''), thumbnail_path),
-            metadata_checked_at=?,
-            fetch_status='ok',
-            fetch_error='',
-            updated_at=?
-        WHERE playlist_id = ?
-        """,
-        (
-            metadata["title"],
-            metadata["description"],
-            metadata["youtube_updated_date"],
-            metadata["owner_channel_id"] or None,
-            metadata["visibility"],
-            ownership,
-            ownership,
-            1 if has_video_count else 0,
-            video_count,
-            metadata["thumbnail_url"],
-            metadata["thumbnail_path"],
-            now,
-            now,
-            playlist_id,
-        ),
-    )
-    return bool(cursor.rowcount)
 
 
 def save_liked_video_reactions(
@@ -8292,27 +6206,7 @@ def save_liked_video_reactions(
             (now,),
         )
     for video in deduped:
-        video_id = str(video.get("video_id") or "").strip()
-        channel_id = upsert_channel(
-            conn,
-            str(video.get("channel_id") or ""),
-            title=str(video.get("channel") or ""),
-            source="playlist",
-            updated_at=now,
-        )
-        upsert_video(
-            conn,
-            video_id,
-            title=str(video.get("title") or ""),
-            channel_id=channel_id,
-            channel_title=str(video.get("channel") or ""),
-            duration_text=str(video.get("duration_text") or ""),
-            is_playable=video.get("is_playable"),
-            availability=str(video.get("availability") or ""),
-            source="playlist",
-            checked_at=now,
-            updated_at=now,
-        )
+        video_id = _save_playlist_video(conn, video, now)
         conn.execute(
             "UPDATE videos SET reaction = 'LIKE', updated_at = ? WHERE video_id = ?",
             (now, video_id),
@@ -8320,40 +6214,42 @@ def save_liked_video_reactions(
     return len(deduped), unavailable_count
 
 
+def _playlist_scan_counts(conn: sqlite3.Connection, playlist_id: str) -> tuple[int, int]:
+    row = conn.execute(
+        "SELECT video_count, unavailable_count FROM playlist_scans WHERE playlist_id = ?",
+        (playlist_id,),
+    ).fetchone()
+    return (int(row["video_count"]), int(row["unavailable_count"])) if row else (0, 0)
+
+
+def _record_playlist_scan_failure(
+    conn: sqlite3.Connection, playlist_id: str, now: str, status: str, error: str,
+) -> None:
+    # No membership observation: retain prior counts, completeness and date evidence.
+    conn.execute(
+        """
+        INSERT INTO playlist_scans(playlist_id, scanned_at, scan_status, scan_error)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(playlist_id) DO UPDATE SET
+          scanned_at=excluded.scanned_at,
+          scan_status=excluded.scan_status,
+          scan_error=excluded.scan_error
+        """,
+        (playlist_id, now, status, error),
+    )
+
+
 def save_playlist_scan_error(
     conn: sqlite3.Connection,
     playlist_id: str,
     error: str,
 ) -> tuple[int, int]:
+    begin_write(conn)
     now = utc_now()
-    previous = conn.execute(
-        """
-        SELECT video_count, unavailable_count
-        FROM playlist_scans
-        WHERE playlist_id = ?
-        """,
-        (playlist_id,),
-    ).fetchone()
-    video_count = int(previous["video_count"] or 0) if previous else 0
-    unavailable_count = int(previous["unavailable_count"] or 0) if previous else 0
-    if not _ensure_playlist_parent(conn, playlist_id, updated_at=now):
-        return video_count, unavailable_count
-    conn.execute(
-        """
-        INSERT INTO playlist_scans(
-          playlist_id, scanned_at, video_count, unavailable_count, scan_status, scan_error
-        )
-        VALUES (?, ?, ?, ?, 'error', ?)
-        ON CONFLICT(playlist_id) DO UPDATE SET
-          scanned_at=excluded.scanned_at,
-          video_count=playlist_scans.video_count,
-          unavailable_count=playlist_scans.unavailable_count,
-          scan_status=excluded.scan_status,
-          scan_error=excluded.scan_error
-        """,
-        (playlist_id, now, video_count, unavailable_count, error),
-    )
-    return video_count, unavailable_count
+    counts = _playlist_scan_counts(conn, playlist_id)
+    if _ensure_playlist_parent(conn, playlist_id, updated_at=now):
+        _record_playlist_scan_failure(conn, playlist_id, now, "error", error)
+    return counts
 
 
 def playlist_missing_status(conn: sqlite3.Connection, playlist_id: str) -> str:
@@ -8378,56 +6274,28 @@ def save_playlist_missing_status(
 ) -> tuple[int, int]:
     if status not in {"removed", "unavailable"}:
         raise ValueError(f"Unsupported playlist missing status: {status}")
+    begin_write(conn)
     now = utc_now()
-    previous = conn.execute(
-        """
-        SELECT video_count, unavailable_count
-        FROM playlist_scans
-        WHERE playlist_id = ?
-        """,
-        (playlist_id,),
-    ).fetchone()
-    video_count = int(previous["video_count"] or 0) if previous else 0
-    unavailable_count = int(previous["unavailable_count"] or 0) if previous else 0
+    counts = _playlist_scan_counts(conn, playlist_id)
     if status == "removed":
-        tombstone_playlist(
-            conn,
-            playlist_id,
-            reason="authenticated_missing",
-            observed_at=now,
+        tombstone_playlist(conn, playlist_id, reason="authenticated_missing", observed_at=now)
+    elif _ensure_playlist_parent(conn, playlist_id, updated_at=now):
+        conn.execute(
+            """
+            UPDATE playlists
+            SET in_library=0, library_missing_at=NULL,
+                fetch_status = ?, fetch_error = ?, updated_at = ?
+            WHERE playlist_id = ?
+            """,
+            (status, error, now, playlist_id),
         )
-        return video_count, unavailable_count
-    if not _ensure_playlist_parent(conn, playlist_id, updated_at=now):
+        _record_playlist_scan_failure(conn, playlist_id, now, status, error)
+    else:
         conn.execute(
             "UPDATE playlist_tombstones SET last_confirmed_at=? WHERE playlist_id=?",
             (now, playlist_id),
         )
-        return video_count, unavailable_count
-    conn.execute(
-        """
-        UPDATE playlists
-        SET in_library=0, library_missing_at=NULL,
-            fetch_status = ?, fetch_error = ?, updated_at = ?
-        WHERE playlist_id = ?
-        """,
-        (status, error, now, playlist_id),
-    )
-    conn.execute(
-        """
-        INSERT INTO playlist_scans(
-          playlist_id, scanned_at, video_count, unavailable_count, scan_status, scan_error
-        )
-        VALUES (?, ?, ?, ?, ?, ?)
-        ON CONFLICT(playlist_id) DO UPDATE SET
-          scanned_at=excluded.scanned_at,
-          video_count=playlist_scans.video_count,
-          unavailable_count=playlist_scans.unavailable_count,
-          scan_status=excluded.scan_status,
-          scan_error=excluded.scan_error
-        """,
-        (playlist_id, now, video_count, unavailable_count, status, error),
-    )
-    return video_count, unavailable_count
+    return counts
 
 
 def rebuild_playlist_reconciliation(
@@ -8496,478 +6364,6 @@ def playlist_scan_candidate_rows(
             sql += " OFFSET ?"
             params.append(max(0, offset))
     return conn.execute(sql, params).fetchall()
-
-
-def worker_queue_rows(
-    conn: sqlite3.Connection,
-    limit: int = 0,
-    offset: int = 0,
-) -> list[sqlite3.Row]:
-    sql = f"""
-        SELECT w.queue_id,
-               w.subject_key,
-               w.worker_type,
-               w.task_type,
-               w.video_id,
-               w.clip_id,
-               w.channel_id,
-               w.playlist_id,
-               w.channel_title,
-               w.current_title,
-               w.source_key,
-               w.playlist_count,
-               w.priority,
-               w.manual,
-               w.plugin_subject_id,
-               w.outcome_scope,
-               w.payload_json,
-               w.created_at,
-               w.updated_at,
-               p.title AS playlist_title,
-               COALESCE(NULLIF(c.title, ''), '') AS known_channel_title,
-               COALESCE(NULLIF(clip.title, ''), '') AS known_clip_title,
-               p.video_count AS playlist_video_count,
-               COALESCE(ps.scan_status, '') AS scan_status,
-               COALESCE(ps.video_count, 0) AS video_count,
-               COALESCE(ps.unavailable_count, 0) AS unavailable_count
-        FROM worker_queue w
-        LEFT JOIN playlists p ON p.playlist_id = w.playlist_id
-        LEFT JOIN playlist_scans ps ON ps.playlist_id = w.playlist_id
-        LEFT JOIN channels c
-          ON c.channel_id = CASE
-            WHEN w.worker_type = 'metadata' AND w.task_type = 'channel'
-              THEN COALESCE(NULLIF(w.channel_id, ''), w.video_id)
-            ELSE ''
-          END
-        LEFT JOIN clips clip ON clip.clip_id = w.clip_id
-        ORDER BY {worker_queue_order_sql("w")}
-    """
-    params: list[Any] = []
-    if limit:
-        sql += " LIMIT ?"
-        params.append(limit)
-        if offset:
-            sql += " OFFSET ?"
-            params.append(max(0, offset))
-    return conn.execute(sql, params).fetchall()
-
-
-def worker_queue_rows_by_id(
-    conn: sqlite3.Connection,
-    queue_ids: Sequence[int],
-) -> list[sqlite3.Row]:
-    ids = sorted({int(queue_id) for queue_id in queue_ids if int(queue_id) > 0})
-    if not ids:
-        return []
-    placeholders = ",".join("?" for _ in ids)
-    return conn.execute(
-        f"""
-        SELECT w.queue_id,
-               w.subject_key,
-               w.worker_type,
-               w.task_type,
-               w.video_id,
-               w.clip_id,
-               w.channel_id,
-               w.playlist_id,
-               w.channel_title,
-               w.current_title,
-               w.source_key,
-               w.playlist_count,
-               w.priority,
-               w.manual,
-               w.plugin_subject_id,
-               w.outcome_scope,
-               w.payload_json,
-               w.created_at,
-               w.updated_at,
-               p.title AS playlist_title,
-               COALESCE(NULLIF(c.title, ''), '') AS known_channel_title,
-               COALESCE(NULLIF(clip.title, ''), '') AS known_clip_title,
-               p.video_count AS playlist_video_count,
-               COALESCE(ps.scan_status, '') AS scan_status,
-               COALESCE(ps.video_count, 0) AS video_count,
-               COALESCE(ps.unavailable_count, 0) AS unavailable_count
-        FROM worker_queue w
-        LEFT JOIN playlists p ON p.playlist_id = w.playlist_id
-        LEFT JOIN playlist_scans ps ON ps.playlist_id = w.playlist_id
-        LEFT JOIN channels c
-          ON c.channel_id = CASE
-            WHEN w.worker_type = 'metadata' AND w.task_type = 'channel'
-              THEN COALESCE(NULLIF(w.channel_id, ''), w.video_id)
-            ELSE ''
-          END
-        LEFT JOIN clips clip ON clip.clip_id = w.clip_id
-        WHERE w.queue_id IN ({placeholders})
-        ORDER BY {worker_queue_order_sql("w")}
-        """,
-        ids,
-    ).fetchall()
-
-
-def worker_queue_event_cursor(conn: sqlite3.Connection) -> int:
-    row = conn.execute("SELECT COALESCE(MAX(event_id), 0) AS event_id FROM worker_queue_events").fetchone()
-    return int(row["event_id"] or 0)
-
-
-def worker_queue_events_after(
-    conn: sqlite3.Connection,
-    event_id: int,
-    *,
-    limit: int = 500,
-) -> list[sqlite3.Row]:
-    return conn.execute(
-        """
-        SELECT event_id, queue_id, operation, created_at
-        FROM worker_queue_events
-        WHERE event_id > ?
-        ORDER BY event_id
-        LIMIT ?
-        """,
-        (max(0, int(event_id)), max(1, min(5000, int(limit)))),
-    ).fetchall()
-
-
-_WORKER_LOG_TABLES = {
-    "metadataLogs": "metadata_worker_log",
-    "playlistScanLogs": "playlist_scan_worker_log",
-    "liveHistoryLogs": "live_history_worker_log",
-    "placeholderRecoveryLogs": "placeholder_recovery_worker_log",
-    "pluginWorkerLogs": "plugin_worker_log",
-}
-
-
-def worker_log_select(name: str) -> str:
-    table = _WORKER_LOG_TABLES[name]
-    if name == "pluginWorkerLogs":
-        return f"""
-            SELECT l.*,
-                   COALESCE(NULLIF(v.title, ''), l.subject_id) AS subject_title,
-                   CASE WHEN v.video_id IS NULL THEN '' ELSE l.subject_id END AS display_id
-            FROM {table} l
-            LEFT JOIN videos v ON v.video_id = l.subject_id
-        """
-    if name == "playlistScanLogs":
-        return f"""
-            SELECT l.*,
-                   COALESCE(NULLIF(p.title, ''), l.playlist_id) AS subject_title,
-                   l.playlist_id AS display_id
-            FROM {table} l
-            LEFT JOIN playlists p ON p.playlist_id = l.playlist_id
-        """
-    if name == "placeholderRecoveryLogs":
-        return f"""
-            SELECT l.*,
-                   COALESCE(NULLIF(v.title, ''), '') AS subject_title,
-                   l.video_id AS display_id
-            FROM {table} l
-            LEFT JOIN videos v ON v.video_id = l.video_id
-        """
-    if name == "metadataLogs":
-        identifier_condition = """
-            v.video_id IS NOT NULL
-            OR clip.clip_id IS NOT NULL
-            OR c.channel_id IS NOT NULL
-            OR legacy_c.channel_id IS NOT NULL
-            OR (
-              LENGTH(l.video_id) = 11
-              AND l.video_id NOT GLOB '*[^A-Za-z0-9_-]*'
-            )
-            OR l.video_id LIKE 'UC%'
-            OR l.video_id LIKE 'HC%'
-            OR l.video_id LIKE '@%'
-        """
-        return f"""
-            SELECT l.*,
-                   CASE
-                     WHEN v.video_id IS NOT NULL
-                       THEN COALESCE(NULLIF(v.title, ''), '')
-                     WHEN clip.clip_id IS NOT NULL
-                       THEN COALESCE(NULLIF(clip.title, ''), '')
-                     WHEN c.channel_id IS NOT NULL
-                       THEN COALESCE(NULLIF(c.title, ''), l.video_id)
-                     WHEN legacy_c.channel_id IS NOT NULL
-                       THEN COALESCE(NULLIF(legacy_c.title, ''), l.video_id)
-                     WHEN {identifier_condition}
-                       THEN ''
-                     ELSE l.video_id
-                   END AS subject_title,
-                   CASE
-                     WHEN legacy_c.channel_id IS NOT NULL THEN legacy_c.channel_id
-                     WHEN {identifier_condition} THEN l.video_id
-                     ELSE ''
-                   END AS display_id
-            FROM {table} l
-            LEFT JOIN videos v ON v.video_id = l.video_id
-            LEFT JOIN clips clip ON clip.clip_id = l.video_id
-            LEFT JOIN channels c ON c.channel_id = l.video_id
-            LEFT JOIN channels legacy_c
-              ON legacy_c.channel_id = (
-                SELECT c2.channel_id
-                FROM channels c2
-                WHERE (l.level = 'channel' OR l.level LIKE 'channel %')
-                  AND c2.title = l.video_id COLLATE NOCASE
-                ORDER BY c2.channel_id
-                LIMIT 1
-              )
-        """
-    return f"""
-        SELECT l.*,
-               COALESCE(NULLIF(v.title, ''), '') AS subject_title,
-               CASE WHEN v.video_id IS NULL THEN '' ELSE l.video_id END AS display_id
-        FROM {table} l
-        LEFT JOIN videos v ON v.video_id = l.video_id
-    """
-
-
-def worker_log_cursors(conn: sqlite3.Connection) -> dict[str, int]:
-    return {
-        name: int(
-            conn.execute(f"SELECT COALESCE(MAX(id), 0) AS id FROM {table}").fetchone()["id"] or 0
-        )
-        for name, table in _WORKER_LOG_TABLES.items()
-    }
-
-
-def worker_log_snapshot(conn: sqlite3.Connection, *, limit: int = 80) -> dict[str, list[sqlite3.Row]]:
-    row_limit = max(1, min(500, int(limit)))
-    return {
-        name: conn.execute(
-            worker_log_select(name) + " ORDER BY l.id DESC LIMIT ?",
-            (row_limit,),
-        ).fetchall()
-        for name in _WORKER_LOG_TABLES
-    }
-
-
-def worker_logs_after(
-    conn: sqlite3.Connection,
-    cursors: dict[str, int],
-    *,
-    limit: int = 500,
-) -> dict[str, list[sqlite3.Row]]:
-    row_limit = max(1, min(5000, int(limit)))
-    return {
-        name: conn.execute(
-            worker_log_select(name) + " WHERE l.id > ? ORDER BY l.id LIMIT ?",
-            (max(0, int(cursors.get(name, 0))), row_limit),
-        ).fetchall()
-        for name in _WORKER_LOG_TABLES
-    }
-
-
-def _worker_log_source(name: str, level: str) -> str:
-    normalized_level = str(level or "").lower()
-    if name == "metadataLogs":
-        if normalized_level.startswith("queue "):
-            return "queue"
-        if normalized_level.startswith("placeholder "):
-            return "placeholder"
-        if normalized_level.startswith("clip "):
-            return "clip"
-        return "metadata"
-    if name == "pluginWorkerLogs":
-        raise ValueError("Plugin log sources require the log row")
-    return {
-        "playlistScanLogs": "playlist",
-        "liveHistoryLogs": "history",
-        "placeholderRecoveryLogs": "placeholder",
-    }[name]
-
-
-def _worker_log_display_level(name: str, level: str) -> str:
-    value = str(level or "")
-    if name == "metadataLogs":
-        lowered = value.lower()
-        if lowered.startswith("queue "):
-            return value[6:]
-        if lowered.startswith("placeholder "):
-            return value[12:]
-        if lowered.startswith("clip "):
-            return value[5:]
-    return value
-
-
-def _worker_log_severity(level: str) -> str:
-    tokens = str(level or "").strip().lower().split()
-    if "error" in tokens:
-        return "error"
-    if "warn" in tokens or "warning" in tokens:
-        return "warn"
-    if "debug" in tokens:
-        return "debug"
-    return "info"
-
-
-def _worker_log_count(
-    conn: sqlite3.Connection,
-    name: str,
-    table: str,
-    source: str,
-    severity: str,
-) -> int:
-    params: list[str] = []
-    where_sql = ""
-    if name == "pluginWorkerLogs" and source.startswith("plugin:"):
-        where_sql = " WHERE plugin_id = ?"
-        params.append(source.removeprefix("plugin:"))
-
-    rows = conn.execute(
-        f"SELECT level, COUNT(*) AS count FROM {table}{where_sql} GROUP BY level",
-        params,
-    ).fetchall()
-    severity_ranks = {"info": 0, "warn": 1, "error": 2, "debug": 3}
-    selected_rank = severity_ranks.get(severity, severity_ranks["debug"])
-    total = 0
-    for row in rows:
-        level = str(row["level"] or "")
-        if name == "metadataLogs" and source and _worker_log_source(name, level) != source:
-            continue
-        if severity_ranks[_worker_log_severity(level)] > selected_rank:
-            continue
-        total += int(row["count"] or 0)
-    return total
-
-
-def _worker_log_filter_sql(
-    name: str,
-    source: str,
-    severity: str,
-) -> tuple[str, list[str]] | None:
-    clauses: list[str] = []
-    params: list[str] = []
-    fixed_source = {
-        "playlistScanLogs": "playlist",
-        "liveHistoryLogs": "history",
-        "placeholderRecoveryLogs": "placeholder",
-    }.get(name)
-    if name == "pluginWorkerLogs":
-        if source.startswith("plugin:"):
-            clauses.append("l.plugin_id = ?")
-            params.append(source.removeprefix("plugin:"))
-        elif source:
-            return None
-    elif fixed_source:
-        if source and source != fixed_source:
-            return None
-    elif source == "queue":
-        clauses.append("LOWER(l.level) LIKE 'queue %'")
-    elif source == "placeholder":
-        clauses.append("LOWER(l.level) LIKE 'placeholder %'")
-    elif source == "metadata":
-        clauses.append(
-            "LOWER(l.level) NOT LIKE 'queue %' AND LOWER(l.level) NOT LIKE 'placeholder %' "
-            "AND LOWER(l.level) NOT LIKE 'clip %'"
-        )
-    elif source == "clip":
-        clauses.append("LOWER(l.level) LIKE 'clip %'")
-    elif source:
-        return None
-
-    padded_level = "(' ' || LOWER(TRIM(l.level)) || ' ')"
-    if severity == "info":
-        clauses.append(
-            f"INSTR({padded_level}, ' error ') = 0 AND "
-            f"INSTR({padded_level}, ' warn ') = 0 AND "
-            f"INSTR({padded_level}, ' warning ') = 0 AND "
-            f"INSTR({padded_level}, ' debug ') = 0"
-        )
-    elif severity == "warn":
-        clauses.append(
-            f"INSTR({padded_level}, ' error ') = 0 AND "
-            f"INSTR({padded_level}, ' debug ') = 0"
-        )
-    elif severity == "error":
-        clauses.append(f"INSTR({padded_level}, ' debug ') = 0")
-    return (" AND ".join(clauses) if clauses else "1 = 1", params)
-
-
-def _normalized_worker_log(name: str, row: sqlite3.Row) -> dict[str, Any]:
-    source = (
-        f"plugin:{row['plugin_id']}"
-        if name == "pluginWorkerLogs"
-        else _worker_log_source(name, row["level"])
-    )
-    identifier = row["display_id"] or ""
-    subject = row["subject_title"] or ""
-    if not subject:
-        if name == "metadataLogs":
-            subject = "" if identifier else (row["video_id"] or "")
-        elif name == "liveHistoryLogs":
-            subject = row["video_id"] or ""
-        elif name == "placeholderRecoveryLogs":
-            subject = ""
-        elif name == "playlistScanLogs":
-            subject = row["playlist_id"] or ""
-        elif name == "pluginWorkerLogs":
-            subject = row["subject_id"] or ""
-    return {
-        "stream": name,
-        "id": int(row["id"]),
-        "created_at": row["created_at"],
-        "source": source,
-        "level": _worker_log_display_level(name, row["level"]),
-        "identifier": identifier,
-        "subject_id": subject,
-        "message": row["message"],
-    }
-
-
-def worker_log_page(
-    conn: sqlite3.Connection,
-    *,
-    limit: int = 100,
-    offset: int = 0,
-    source: str = "",
-    severity: str = "",
-) -> tuple[list[dict[str, Any]], int]:
-    row_limit = max(1, min(200, int(limit)))
-    row_offset = max(0, int(offset))
-    source_filter = str(source or "").strip().lower()
-    severity_filter = str(severity or "").strip().lower()
-    if source_filter not in {"", "queue", "metadata", "clip", "playlist", "history", "placeholder"} and not re.fullmatch(
-        r"plugin:[a-z][a-z0-9_-]*", source_filter
-    ):
-        raise ValueError(f"Unknown log source: {source}")
-    if severity_filter not in {"", "info", "warn", "error", "debug"}:
-        raise ValueError(f"Unknown log severity: {severity}")
-
-    candidates: list[dict[str, Any]] = []
-    total = 0
-    candidate_limit = row_offset + row_limit
-    for name, table in _WORKER_LOG_TABLES.items():
-        filter_result = _worker_log_filter_sql(name, source_filter, severity_filter)
-        if filter_result is None:
-            continue
-        where_sql, params = filter_result
-        total += _worker_log_count(
-            conn,
-            name,
-            table,
-            source_filter,
-            severity_filter,
-        )
-        rows = conn.execute(
-            worker_log_select(name)
-            + f" WHERE {where_sql} ORDER BY l.created_at DESC, l.id DESC LIMIT ?",
-            [*params, candidate_limit],
-        ).fetchall()
-        candidates.extend(_normalized_worker_log(name, row) for row in rows)
-
-    candidates.sort(
-        key=lambda row: (
-            str(row["created_at"] or ""),
-            str(row["stream"]),
-            int(row["id"]),
-        ),
-        reverse=True,
-    )
-    return candidates[row_offset : row_offset + row_limit], total
-
-
-def worker_queue_count(conn: sqlite3.Connection) -> int:
-    row = conn.execute("SELECT COUNT(*) AS count FROM worker_queue").fetchone()
-    return int(row["count"] or 0)
 
 
 def worker_queue_type_count(conn: sqlite3.Connection, worker_type: str) -> int:
@@ -9143,7 +6539,7 @@ def record_youtube_access_failure(conn: sqlite3.Connection, exc: YouTubeAuthenti
     if isinstance(exc, YouTubeBotChallenge):
         hold_worker_queue(conn, "youtube", "bot_challenge", str(exc))
     else:
-        record_cookie_auth_status(conn, "youtube", cookie_auth_failure_status(str(exc)), str(exc))
+        record_cookie_auth_status(conn, "youtube", exc.status, str(exc))
 
 
 def clear_cookie_auth_status(conn: sqlite3.Connection, service: str) -> bool:
@@ -9156,19 +6552,6 @@ def clear_cookie_auth_status(conn: sqlite3.Connection, service: str) -> bool:
             (service,),
         ).rowcount
     )
-
-
-def cookie_auth_failure_status(message: str) -> str:
-    normalized = str(message or "").casefold()
-    if "expired" in normalized:
-        return "expired"
-    if "missing" in normalized:
-        return "missing"
-    if "could not be read" in normalized:
-        return "error"
-    if "youtube request failed" in normalized:
-        return "error"
-    return "rejected"
 
 
 def set_external_service_block(
@@ -9205,35 +6588,16 @@ def clear_external_service_block(conn: sqlite3.Connection, service: str) -> bool
     return cursor.rowcount > 0
 
 
-def clear_worker_queue_type(conn: sqlite3.Connection, worker_type: str) -> int:
-    worker_type = (worker_type or "").strip()
-    count = worker_queue_type_count(conn, worker_type)
-    conn.execute("DELETE FROM worker_queue WHERE worker_type = ?", (worker_type,))
-    return count
-
-
 def clear_automatic_worker_queue_type(conn: sqlite3.Connection, worker_type: str) -> int:
     worker_type = (worker_type or "").strip()
-    row = conn.execute(
-        """
-        SELECT COUNT(*) AS count
-        FROM worker_queue
-        WHERE worker_type = ? AND COALESCE(manual, 0) = 0
-        """,
-        (worker_type,),
-    ).fetchone()
-    count = int(row["count"] or 0)
-    conn.execute(
+    return conn.execute(
         "DELETE FROM worker_queue WHERE worker_type = ? AND COALESCE(manual, 0) = 0",
         (worker_type,),
-    )
-    return count
+    ).rowcount
 
 
 def clear_worker_queue(conn: sqlite3.Connection) -> int:
-    count = worker_queue_count(conn)
-    conn.execute("DELETE FROM worker_queue")
-    return count
+    return conn.execute("DELETE FROM worker_queue").rowcount
 
 
 def remove_worker_queue_entry(conn: sqlite3.Connection, queue_id: int) -> bool:
@@ -9472,10 +6836,6 @@ def playlist_scan_queue_count(conn: sqlite3.Connection) -> int:
     return worker_queue_type_count(conn, "playlist")
 
 
-def clear_playlist_scan_queue(conn: sqlite3.Connection) -> int:
-    return clear_worker_queue_type(conn, "playlist")
-
-
 def enqueue_all_playlist_scan_items(
     conn: sqlite3.Connection,
     *,
@@ -9483,6 +6843,7 @@ def enqueue_all_playlist_scan_items(
     discover_current: bool = False,
     manual: bool = False,
 ) -> dict[str, int]:
+    begin_write(conn)
     rows = playlist_scan_candidate_rows(conn, force=force)
     queued_before = playlist_scan_queue_count(conn)
     if discover_current:
@@ -9516,6 +6877,7 @@ def enqueue_all_playlist_scan_items(
 def enqueue_all_playlist_metadata_scan_items(
     conn: sqlite3.Connection,
 ) -> dict[str, int | str]:
+    begin_write(conn)
     rows = conn.execute(
         """
         SELECT playlist_id, title
@@ -9544,21 +6906,6 @@ def enqueue_all_playlist_metadata_scan_items(
         "inserted": max(0, queued_after - queued_before),
         "queued": queued_after,
     }
-
-
-def rebuild_playlist_scan_queue(
-    conn: sqlite3.Connection,
-    *,
-    force: bool = False,
-    discover_current: bool = False,
-) -> dict[str, int]:
-    cleared = clear_playlist_scan_queue(conn)
-    stats = enqueue_all_playlist_scan_items(
-        conn,
-        force=force,
-        discover_current=discover_current,
-    )
-    return {**stats, "cleared": cleared}
 
 
 FEATURE_BACKFILL_KINDS = {
@@ -9691,7 +7038,7 @@ def feature_backfill_candidate_rows(
               p.playlist_id
         """
     else:
-        sql = """
+        sql = f"""
             WITH playlist_counts AS (
               SELECT video_id, COUNT(DISTINCT playlist_id) AS playlist_count
               FROM playlist_items
@@ -9700,7 +7047,7 @@ def feature_backfill_candidate_rows(
             ),
             history_stats AS (
               SELECT video_id,
-                     MAX(COALESCE(watched_at, watch_date, '')) AS latest_history_at
+                     {LATEST_WATCH_SQL} AS latest_history_at
               FROM history_events
               GROUP BY video_id
             )
@@ -9727,7 +7074,7 @@ def feature_backfill_candidate_rows(
               priority,
               CASE
                 WHEN COALESCE(pc.playlist_count, 0) = 0
-                  THEN COALESCE(hs.latest_history_at, '')
+                  THEN {playback_order_sql("COALESCE(hs.latest_history_at, '')")}
                 ELSE ''
               END DESC,
               COALESCE(v.fetched_at, ''),
@@ -9747,6 +7094,7 @@ def enqueue_feature_backfill(
     limit: int = 0,
 ) -> dict[str, int | str]:
     kind = (kind or "").strip().lower()
+    begin_write(conn)
     rows = feature_backfill_candidate_rows(conn, kind, limit=limit)
     before = worker_queue_count(conn)
     if kind == "playlist_metadata":
@@ -9858,7 +7206,7 @@ def metadata_queue_candidate_rows(
           LEFT JOIN channels ch ON ch.channel_id = v.channel_id
           LEFT JOIN playlist_items pi ON pi.video_id = v.video_id
           LEFT JOIN (
-            SELECT video_id, MAX(COALESCE(watched_at, watch_date, '')) AS latest_history_at
+            SELECT video_id, {LATEST_WATCH_SQL} AS latest_history_at
             FROM history_events
             GROUP BY video_id
           ) h ON h.video_id = v.video_id
@@ -9869,7 +7217,7 @@ def metadata_queue_candidate_rows(
         FROM candidates
         {where}
         ORDER BY priority,
-                 CASE WHEN metadata_source = 'history' THEN latest_history_at ELSE '' END DESC,
+                 CASE WHEN metadata_source = 'history' THEN {playback_order_sql("latest_history_at")} ELSE '' END DESC,
                  CASE WHEN metadata_source = 'history' THEN '' ELSE COALESCE(fetched_at, '') END,
                  current_title COLLATE NOCASE,
                  video_id
@@ -10011,22 +7359,6 @@ def metadata_queue_count(
     return int(row[0] or 0)
 
 
-def clear_metadata_queue(conn: sqlite3.Connection, metadata_kind: str = "all") -> int:
-    metadata_kind = (metadata_kind or "all").strip().lower()
-    if metadata_kind == "all":
-        return clear_worker_queue_type(conn, "metadata")
-    count = metadata_queue_count(conn, metadata_kind=metadata_kind)
-    operator = "=" if metadata_kind == "channel" else "<>"
-    conn.execute(
-        f"""
-        DELETE FROM worker_queue
-        WHERE worker_type = 'metadata'
-          AND task_type {operator} 'channel'
-        """
-    )
-    return count
-
-
 def enqueue_metadata_item(
     conn: sqlite3.Connection,
     *,
@@ -10134,21 +7466,23 @@ def enqueue_new_history_metadata_targets(
     return video_ids
 
 
-def rebuild_metadata_queue(
+def enqueue_metadata_if_empty(
     conn: sqlite3.Connection,
     *,
     force: bool = False,
     stale_days: int = 30,
     metadata_kind: str = "all",
 ) -> dict[str, int]:
+    begin_write(conn)
+    queued = metadata_queue_count(conn, metadata_kind)
+    if queued:
+        return {"cleared": 0, "inserted": 0, "queued": queued}
     rows = metadata_queue_candidate_rows(
         conn,
         force=force,
         stale_days=stale_days,
         metadata_kind=metadata_kind,
     )
-    cleared = clear_metadata_queue(conn, metadata_kind=metadata_kind)
-    inserted = 0
     for index, row in enumerate(rows, start=1):
         source = row["metadata_source"] or "history"
         priority = int(row["priority"] or 0) * 1_000_000 + index
@@ -10163,8 +7497,7 @@ def rebuild_metadata_queue(
             priority=priority,
             manual=False,
         )
-        inserted += 1
-    return {"cleared": cleared, "inserted": inserted}
+    return {"cleared": 0, "inserted": len(rows)}
 
 
 def library_has_data(conn: sqlite3.Connection) -> bool:
@@ -10259,6 +7592,7 @@ def enqueue_library_queue_plan(
     if plan.metadata_selection not in {"due", "never"}:
         raise ValueError(f"Unsupported metadata queue selection: {plan.metadata_selection}")
 
+    begin_write(conn)
     playlist_rows = playlist_scan_candidate_rows(
         conn,
         force=plan.playlist_selection == "all",
@@ -10428,6 +7762,7 @@ def enqueue_update_tasks(conn: sqlite3.Connection, config_data: dict[str, Any] |
 
 
 def enqueue_initialization_tasks(conn: sqlite3.Connection, config_data: dict[str, Any] | None = None) -> dict[str, int | bool]:
+    begin_write(conn)
     had_data = library_has_data(conn)
     stats = enqueue_library_queue_plan(conn, INITIALIZATION_QUEUE_PLAN, config_data)
     return {
@@ -10458,6 +7793,7 @@ def enqueue_playlist_metadata_targets(
     playlist_id = (playlist_id or "").strip()
     if not playlist_id:
         raise ValueError("Enter a YouTube playlist URL or playlist ID.")
+    begin_write(conn)
     metadata_condition = ""
     if never_fetched_only:
         metadata_condition = "AND pi.membership_state = 'current' AND v.fetched_at IS NULL"
@@ -10707,9 +8043,6 @@ def enqueue_worker_queue_target(conn: sqlite3.Connection, target: str) -> dict[s
 
 def admin_status(
     db_path: Path,
-    metadata_worker: "MetadataWorker | None" = None,
-    playlist_worker: "PlaylistScanWorker | None" = None,
-    live_history_worker: "LiveHistoryWorker | None" = None,
     queue_dispatcher: "WorkerQueueDispatcher | None" = None,
     include_logs: bool = True,
     worker_queue_limit: int = 500,
@@ -10887,12 +8220,14 @@ def admin_status(
         conn.close()
     return {
         **runtime_status,
-        "metadataRunning": metadata_worker.is_running() if metadata_worker else False,
-        "metadataStopping": metadata_worker.is_stopping() if metadata_worker else False,
-        "playlistScanRunning": playlist_worker.is_running() if playlist_worker else False,
-        "playlistScanStopping": playlist_worker.is_stopping() if playlist_worker else False,
-        "liveHistoryRunning": live_history_worker.is_running() if live_history_worker else False,
-        "liveHistoryStopping": live_history_worker.is_stopping() if live_history_worker else False,
+        **(queue_dispatcher.worker_status() if queue_dispatcher else {
+            "metadataRunning": False,
+            "metadataStopping": False,
+            "playlistScanRunning": False,
+            "playlistScanStopping": False,
+            "liveHistoryRunning": False,
+            "liveHistoryStopping": False,
+        }),
         "counts": counts,
         "liveHistoryCounts": live_history_counts,
         "playlistCounts": playlist_counts,
@@ -10955,82 +8290,48 @@ def reconcile_worker_runs(
 
 
 def recover_archivarix_thumbnails(args: argparse.Namespace) -> None:
-    db_path = Path(args.db)
+    from .queries import unavailable_playlist_titles
+
+    if args.limit < 0 or args.page_size < 1:
+        raise SystemExit("--limit must be nonnegative and --page-size must be positive")
     thumb_dir = Path(args.thumbs)
-    proxy_url = configured_proxy(getattr(args, "config_data", {}))
-    opener = network_opener(proxy_url)
-    conn = connect(db_path)
-    rows = conn.execute(
-        """
-        SELECT p.playlist_id, p.title, s.unavailable_count
-        FROM playlist_scans s
-        JOIN playlists p ON p.playlist_id = s.playlist_id
-        WHERE s.unavailable_count > 0
-        ORDER BY s.unavailable_count DESC, p.title COLLATE NOCASE
-        """
-    ).fetchall()
-    if args.limit:
-        rows = rows[: args.limit]
-    print(f"Searching Archivarix for {len(rows)} affected playlists...")
-    total_candidates = 0
-    total_cached = 0
-    for index, row in enumerate(rows, start=1):
-        query = row["title"]
-        try:
-            videos = archivarix_search_deleted(
-                query,
-                page_size=args.page_size,
-                opener=opener,
-            )
-        except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
-            print(f"[{index:03d}/{len(rows):03d}] ERROR {query}: {exc}")
-            continue
-        candidates = [
-            video
-            for video in videos
-            if isinstance(video, dict)
-            and isinstance(video.get("videoId"), str)
-            and video.get("status", "").upper().startswith("DELETED")
-        ]
-        cached = 0
-        with conn:
-            for video in candidates:
-                video_id = video["videoId"]
-                thumbnail_url = (
-                    video.get("thumbnailArchiveUrl")
-                    or video.get("thumbnailUrl")
-                    or ""
-                )
-                thumbnail_path = cache_archivarix_thumbnail(
-                    video_id,
-                    thumbnail_url,
-                    thumb_dir,
-                    opener,
-                )
-                if thumbnail_path:
-                    cached += 1
-                if conn.execute("SELECT 1 FROM videos WHERE video_id = ?", (video_id,)).fetchone():
-                    save_video_recovery(
-                        conn,
-                        video_id,
-                        video,
-                        "found",
-                        "",
-                        thumbnail_url,
-                        thumbnail_path,
-                    )
-        total_candidates += len(candidates)
-        total_cached += cached
-        print(
-            f"[{index:03d}/{len(rows):03d}] "
-            f"{len(candidates)} candidates, {cached} thumbnails - {query}"
-        )
+    opener = network_opener(configured_proxy(getattr(args, "config_data", {})))
+    total_candidates = total_cached = 0
+    with closing(connect(Path(args.db))) as conn:
+        titles = unavailable_playlist_titles(conn, args.limit)
+        print(f"Searching Archivarix for {len(titles)} affected playlists...")
+        for index, query in enumerate(titles, start=1):
+            prefix = f"[{index:03d}/{len(titles):03d}]"
+            try:
+                videos = archivarix_search_deleted(query, page_size=args.page_size, opener=opener)
+            except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+                print(f"{prefix} ERROR {query}: {exc}")
+                continue
+            downloads = []
+            for video in videos:
+                if not isinstance(video, dict):
+                    continue
+                video_id = video.get("videoId")
+                if not isinstance(video_id, str) or not video_id.strip():
+                    continue
+                if not str(video.get("status") or "").upper().startswith("DELETED"):
+                    continue
+                url = video.get("thumbnailArchiveUrl") or video.get("thumbnailUrl") or ""
+                path = cache_archivarix_thumbnail(video_id, url, thumb_dir, opener)
+                downloads.append((video, url, path))
+
+            if downloads:
+                with conn:
+                    begin_write(conn)
+                    for video, url, path in downloads:
+                        video_id = video["videoId"]
+                        if conn.execute("SELECT 1 FROM videos WHERE video_id=?", (video_id,)).fetchone():
+                            save_video_recovery(conn, video_id, video, "found", "", url, path, media_checked=False)
+            cached = sum(bool(path) for _, _, path in downloads)
+            total_candidates += len(downloads)
+            total_cached += cached
+            print(f"{prefix} {len(downloads)} candidates, {cached} thumbnails - {query}")
     print(f"Found {total_candidates} candidates and cached {total_cached} thumbnails.")
-
-
-def normalized_playlist_title(value: str) -> str:
-    value = re.sub(r"\(\d+\)$", "", value).strip()
-    return value
 
 
 def save_takeout_playlist_header(
@@ -11060,322 +8361,92 @@ def save_takeout_playlist_header(
     return True
 
 
-def import_takeout_playlists(args: argparse.Namespace) -> None:
-    db_path = Path(args.db)
-    takeout_dir = Path(args.takeout)
-    playlists_dir = takeout_dir / "playlists"
-    playlists_csv = playlists_dir / "playlists.csv"
-    if not playlists_csv.exists():
-        raise SystemExit(f"Takeout playlists.csv not found: {playlists_csv}")
+def _import_takeout_members(
+    conn: sqlite3.Connection, playlist_id: str, members: list[dict[str, Any]], now: str,
+) -> int:
+    """Seed unscanned membership, otherwise only enrich unambiguous dates."""
+    for item in members:
+        upsert_video(conn, item["video_id"], source="takeout", updated_at=now)
+    scanned = conn.execute("SELECT 1 FROM playlist_scans WHERE playlist_id=?", (playlist_id,)).fetchone()
+    if scanned:
+        apply_added_dates(conn, playlist_id, members)
+    else:
+        reconcile_memberships(conn, playlist_id, members, now)
+    _refresh_playlist_known_change_at(conn, playlist_id)
+    return 0 if scanned else len(members)
 
-    conn = connect(db_path)
+
+def _import_playlist_export(
+    conn: sqlite3.Connection,
+    headers: list[takeout.ExportedPlaylist],
+    files: Iterator[takeout.PlaylistFile],
+    *,
+    allow_filename_ids: bool,
+) -> dict[str, int]:
     now = utc_now()
-    playlist_rows: list[dict[str, str]] = []
-    with playlists_csv.open("r", encoding="utf-8-sig", newline="") as handle:
-        playlist_rows = list(csv.DictReader(handle))
+    by_title = {row.title.casefold(): row for row in headers if row.title}
+    imported: set[str] = set()
+    tombstoned = 0
+    for row in headers:
+        if not row.playlist_id:
+            continue
+        if save_takeout_playlist_header(
+            conn, row.playlist_id, row.title, normalize_playlist_visibility(row.visibility), now,
+        ):
+            imported.add(row.playlist_id)
+        else:
+            tombstoned += 1
 
-    playlist_by_title: dict[str, dict[str, str]] = {}
-    for row in playlist_rows:
-        title = row.get("Playlist Title (Original)", "").strip()
-        if title:
-            playlist_by_title[title.casefold()] = row
+    items = unmatched = 0
+    for source in files:
+        row = source.match(by_title)
+        if row is None:
+            unmatched += 1
+            if not allow_filename_ids:
+                continue
+            playlist_id = f"takeout:{source.title}"
+            if not save_takeout_playlist_header(conn, playlist_id, source.title, "", now):
+                continue
+        else:
+            playlist_id = row.playlist_id
+            if playlist_id not in imported:
+                continue
+        items += _import_takeout_members(conn, playlist_id, source.members(), now)
+    return {
+        "source_found": 1, "playlists": len(imported), "items": items,
+        "unmatched": unmatched, "tombstoned": tombstoned,
+    }
 
-    with conn:
-        for row in playlist_rows:
-            playlist_id = row.get("Playlist ID", "").strip()
-            if not playlist_id:
-                continue
-            save_takeout_playlist_header(
-                conn,
-                playlist_id,
-                row.get("Playlist Title (Original)", "").strip(),
-                normalize_playlist_visibility(row.get("Playlist Visibility", "")),
-                now,
-            )
 
-    imported_video_rows = 0
-    unmatched_files: list[str] = []
-    video_files = sorted(playlists_dir.glob("*-videos.csv"))
-    with conn:
-        for video_file in video_files:
-            title_from_file = normalized_playlist_title(video_file.name[: -len("-videos.csv")])
-            playlist_row = playlist_by_title.get(title_from_file.casefold())
-            if playlist_row is None:
-                playlist_row = playlist_by_title.get(title_from_file.replace("_", "/").casefold())
-            if playlist_row is None and title_from_file.endswith("_"):
-                playlist_row = playlist_by_title.get((title_from_file[:-1] + "?").casefold())
-            if playlist_row is None:
-                unmatched_files.append(video_file.name)
-                playlist_id = f"takeout:{title_from_file}"
-                playlist_title = title_from_file
-                save_takeout_playlist_header(
-                    conn,
-                    playlist_id,
-                    playlist_title,
-                    "",
-                    now,
-                )
-            else:
-                playlist_id = playlist_row.get("Playlist ID", "").strip()
-                playlist_title = playlist_row.get("Playlist Title (Original)", "").strip()
-            if not playlist_id:
-                continue
-            if playlist_is_tombstoned(conn, playlist_id):
-                continue
-            imported_memberships = []
-            with video_file.open("r", encoding="utf-8-sig", newline="") as handle:
-                for position, row in enumerate(csv.DictReader(handle), start=1):
-                    video_id = row.get("Video ID", "").strip()
-                    if not video_id:
-                        continue
-                    upsert_video(conn, video_id, source="takeout", updated_at=now)
-                    added_at = row.get("Playlist Video Creation Timestamp", "").strip()
-                    if added_at:
-                        try:
-                            added_at = normalize_utc_timestamp(added_at)
-                        except ValueError:
-                            pass
-                    imported_memberships.append({"video_id": video_id, "position": position,
-                        "source_quality": "takeout", "added_at": added_at or None, "added_at_source": "takeout"})
-                    imported_video_rows += 1
-            reconcile_memberships(conn, playlist_id, imported_memberships, now)
-            _refresh_playlist_known_change_at(conn, playlist_id)
+def import_takeout_playlists(args: argparse.Namespace) -> None:
+    directory = Path(args.takeout) / "playlists"
+    index = directory / "playlists.csv"
+    if not index.exists():
+        raise SystemExit(f"Takeout playlists.csv not found: {index}")
+
+    headers = takeout.playlist_headers(index.read_text(encoding="utf-8-sig"))
+    with closing(connect(Path(args.db))) as conn, conn:
+        stats = _import_playlist_export(
+            conn, headers, takeout.extracted_playlists(directory), allow_filename_ids=True,
+        )
         reconcile_stats = rebuild_playlist_reconciliation(conn)
-
-    print(
-        f"Imported {len(playlist_rows)} Takeout playlists and "
-        f"{imported_video_rows} current playlist items."
-    )
+    print(f"Imported {len(headers)} Takeout playlists and {stats['items']} current playlist items.")
     print(
         f"Reconciled {reconcile_stats['rows']} playlist rows across "
         f"{reconcile_stats['playlists']} playlists."
     )
-    if unmatched_files:
-        print(f"Used filename-derived IDs for {len(unmatched_files)} playlist files.")
-
-
-def strip_html_fragment(value: str) -> str:
-    value = re.sub(r"<[^>]+>", "", value)
-    value = html.unescape(value)
-    return re.sub(r"\s+", " ", value.replace("\xa0", " ")).strip()
-
-
-def extract_video_id(value: str) -> str:
-    parsed = urllib.parse.urlparse(html.unescape(value))
-    if parsed.netloc.endswith("youtube.com") and parsed.path == "/watch":
-        return (urllib.parse.parse_qs(parsed.query).get("v") or [""])[0]
-    if parsed.netloc.endswith("youtube.com") and parsed.path.startswith(("/shorts/", "/embed/")):
-        return parsed.path.strip("/").split("/", 1)[1].split("/", 1)[0]
-    if parsed.netloc == "youtu.be":
-        return parsed.path.strip("/")
-    return ""
-
-
-def parse_takeout_watch_history_text(text: str) -> list[dict[str, str]]:
-    stripped = text.lstrip()
-    if stripped.startswith("["):
-        rows: list[dict[str, str]] = []
-        try:
-            records = json.loads(text)
-        except json.JSONDecodeError:
-            records = []
-        for record in records if isinstance(records, list) else []:
-            if not isinstance(record, dict):
-                continue
-            url = str(record.get("titleUrl") or "")
-            video_id = extract_video_id(url)
-            if not video_id:
-                continue
-            title = str(record.get("title") or "").strip()
-            title = re.sub(r"^Watched\s+", "", title, flags=re.I).strip()
-            subtitles = record.get("subtitles") if isinstance(record.get("subtitles"), list) else []
-            channel = ""
-            channel_url = ""
-            if subtitles and isinstance(subtitles[0], dict):
-                channel = str(subtitles[0].get("name") or "")
-                channel_url = str(subtitles[0].get("url") or "")
-            rows.append(
-                {
-                    "url": url,
-                    "video_id": video_id,
-                    "title": video_title_or_blank(title, video_id),
-                    "channel_id": youtube_channel_id_from_url(channel_url),
-                    "channel_url": channel_url,
-                    "channel": channel,
-                    "watched_at": str(record.get("time") or ""),
-                }
-            )
-        return rows
-
-    action = r"(Watched|Viewed)"
-    sep = r"(?:\s|&nbsp;|\xa0)*"
-    anchor = r'<a href="([^"]+)">(.*?)</a>'
-    pattern = re.compile(
-        action + sep + anchor + r"<br>(?:" + anchor + r"<br>)?([^<]+)<br>",
-        re.IGNORECASE | re.DOTALL,
-    )
-    rows: list[dict[str, str]] = []
-    for match in pattern.finditer(text):
-        url = html.unescape(match.group(2))
-        video_id = extract_video_id(url)
-        if not video_id:
-            continue
-        rows.append(
-            {
-                "url": url,
-                "video_id": video_id,
-                "title": strip_html_fragment(match.group(3)),
-                "channel_id": youtube_channel_id_from_url(html.unescape(match.group(4) or "")),
-                "channel_url": html.unescape(match.group(4) or ""),
-                "channel": strip_html_fragment(match.group(5) or ""),
-                "watched_at": strip_html_fragment(match.group(6)),
-            }
-        )
-    return rows
-
-
-def takeout_key_from_path(path: Path) -> str:
-    found = re.search(r"takeout-([0-9]{8}T[0-9]{6}Z)", path.name, re.I)
-    if found:
-        return found.group(1)
-    return ""
-
-
-def find_takeout_zips(path: Path) -> list[Path]:
-    if path.is_file() and path.suffix.lower() == ".zip":
-        return [path]
-    if path.is_dir():
-        return sorted(path.glob("takeout-*.zip"), key=lambda item: takeout_key_from_path(item) or item.name)
-    return []
-
-
-def find_takeout_zip(path: Path) -> Path | None:
-    zips = find_takeout_zips(path)
-    return zips[-1] if zips else None
-
-
-def read_zip_member_text(zf: zipfile.ZipFile, suffix: str) -> str:
-    normalized_suffix = suffix.replace("\\", "/").lower()
-    for name in zf.namelist():
-        if name.replace("\\", "/").lower().endswith(normalized_suffix):
-            return zf.read(name).decode("utf-8", "replace")
-    return ""
+    if stats["unmatched"]:
+        print(f"Used filename-derived IDs for {stats['unmatched']} playlist files.")
 
 
 def import_takeout_playlists_zip(conn: sqlite3.Connection, zip_path: Path) -> dict[str, int]:
-    now = utc_now()
-    with zipfile.ZipFile(zip_path) as zf:
-        playlists_text = read_zip_member_text(zf, "playlists/playlists.csv")
-        if not playlists_text:
-            return {
-                "source_found": 0,
-                "playlists": 0,
-                "items": 0,
-                "unmatched": 0,
-                "tombstoned": 0,
-            }
-        playlist_rows = list(csv.DictReader(io.StringIO(playlists_text)))
-        by_title = {
-            (row.get("Playlist Title (Original)") or "").strip().casefold(): row
-            for row in playlist_rows
-            if (row.get("Playlist Title (Original)") or "").strip()
-        }
-        imported_playlist_ids: set[str] = set()
-        tombstoned = 0
-        for row in playlist_rows:
-            playlist_id = (row.get("Playlist ID") or "").strip()
-            if not playlist_id:
-                continue
-            if save_takeout_playlist_header(
-                conn,
-                playlist_id,
-                (row.get("Playlist Title (Original)") or "").strip(),
-                normalize_playlist_visibility(row.get("Playlist Visibility") or ""),
-                now,
-            ):
-                imported_playlist_ids.add(playlist_id)
-            else:
-                tombstoned += 1
-
-        item_count = 0
-        unmatched = 0
-        for member_name in zf.namelist():
-            normalized = member_name.replace("\\", "/")
-            if not normalized.lower().endswith("-videos.csv") or "/playlists/" not in normalized.lower():
-                continue
-            filename = normalized.rsplit("/", 1)[-1]
-            title = normalized_playlist_title(filename[: -len("-videos.csv")])
-            playlist_row = by_title.get(title.casefold())
-            if playlist_row is None:
-                playlist_row = by_title.get(title.replace("_", "/").casefold())
-            if playlist_row is None and title.endswith("_"):
-                playlist_row = by_title.get((title[:-1] + "?").casefold())
-            if playlist_row is None:
-                unmatched += 1
-                continue
-            playlist_id = (playlist_row.get("Playlist ID") or "").strip()
-            if not playlist_id or playlist_id not in imported_playlist_ids:
-                continue
-            scanned = conn.execute(
-                "SELECT 1 FROM playlist_scans WHERE playlist_id = ?",
-                (playlist_id,),
-            ).fetchone()
-            imported_memberships = []
-            text = zf.read(member_name).decode("utf-8-sig", "replace")
-            for position, row in enumerate(csv.DictReader(io.StringIO(text)), start=1):
-                video_id = (row.get("Video ID") or "").strip()
-                if not video_id:
-                    continue
-                upsert_video(conn, video_id, source="takeout", updated_at=now)
-                added_at = (row.get("Playlist Video Creation Timestamp") or "").strip()
-                if added_at:
-                    try:
-                        added_at = normalize_utc_timestamp(added_at)
-                    except ValueError:
-                        pass
-                imported_memberships.append({"video_id": video_id, "position": position,
-                    "source_quality": "takeout", "added_at": added_at or None, "added_at_source": "takeout"})
-                if not scanned:
-                    item_count += 1
-            if scanned:
-                from .playlist_dates import apply_added_dates
-                apply_added_dates(conn, playlist_id, imported_memberships)
-            else:
-                reconcile_memberships(conn, playlist_id, imported_memberships, now)
-            _refresh_playlist_known_change_at(conn, playlist_id)
-    return {
-        "source_found": 1,
-        "playlists": len(imported_playlist_ids),
-        "items": item_count,
-        "unmatched": unmatched,
-        "tombstoned": tombstoned,
-    }
-
-
-def load_takeout_subscriptions(takeout_path: Path) -> list[dict[str, str]]:
-    rows: list[dict[str, str]] = []
-    for zip_path in find_takeout_zips(takeout_path):
-        with zipfile.ZipFile(zip_path) as zf:
-            text = read_zip_member_text(zf, "subscriptions/subscriptions.csv")
+    with takeout.open_archive(zip_path) as archive:
+        text = read_zip_member_text(archive, "playlists/playlists.csv")
         if not text:
-            continue
-        for row in csv.DictReader(io.StringIO(text)):
-            channel_id = (row.get("Channel Id") or row.get("Channel ID") or "").strip()
-            channel_url = (row.get("Channel Url") or row.get("Channel URL") or "").strip()
-            if not channel_id:
-                channel_id = youtube_channel_id_from_url(channel_url)
-            if not channel_id:
-                continue
-            rows.append(
-                {
-                    "channel_id": channel_id,
-                    "channel_url": channel_url,
-                    "title": (row.get("Channel Title") or "").strip(),
-                }
-            )
-        if rows:
-            break
-    return rows
+            return {"source_found": 0, "playlists": 0, "items": 0, "unmatched": 0, "tombstoned": 0}
+        return _import_playlist_export(
+            conn, takeout.playlist_headers(text), takeout.archived_playlists(archive), allow_filename_ids=False,
+        )
 
 
 def sync_takeout_subscriptions(conn: sqlite3.Connection, takeout_path: Path) -> None:
@@ -11397,46 +8468,6 @@ def sync_takeout_subscriptions(conn: sqlite3.Connection, takeout_path: Path) -> 
         )
         if channel_id:
             conn.execute("UPDATE channels SET subscribed = 1 WHERE channel_id = ?", (channel_id,))
-
-
-def load_takeout_history_source(takeout_path: Path, requested_key: str = "") -> tuple[str, str]:
-    zip_path = find_takeout_zip(takeout_path)
-    if zip_path:
-        history_key = requested_key or takeout_key_from_path(zip_path)
-        with zipfile.ZipFile(zip_path) as zf:
-            watch_text = read_zip_member_text(zf, "history/watch-history.json")
-            if not watch_text:
-                watch_text = read_zip_member_text(zf, "history/watch-history.html")
-        if not watch_text:
-            raise SystemExit(f"Takeout watch history file not found in {zip_path}")
-        if not history_key:
-            raise SystemExit(f"Could not derive Takeout history key from {zip_path.name}")
-        return history_key, watch_text
-
-    history_dir = takeout_path / "history"
-    watch_file = history_dir / "watch-history.html"
-    if not watch_file.exists():
-        raise SystemExit(f"Takeout watch history file not found in {history_dir}")
-    history_key = requested_key or takeout_key_from_path(takeout_path) or takeout_path.name
-    watch_text = watch_file.read_text(encoding="utf-8", errors="replace") if watch_file.exists() else ""
-    return history_key, watch_text
-
-
-def load_takeout_history_sources(takeout_path: Path, requested_key: str = "") -> list[tuple[Path | None, str, str]]:
-    if requested_key:
-        source_zip = find_takeout_zip(takeout_path)
-        source_path = source_zip or takeout_path
-        history_key, watch_text = load_takeout_history_source(source_path, requested_key)
-        return [(source_zip, history_key, watch_text)]
-    zips = find_takeout_zips(takeout_path)
-    if zips:
-        sources = []
-        for zip_path in zips:
-            history_key, watch_text = load_takeout_history_source(zip_path, "")
-            sources.append((zip_path, history_key, watch_text))
-        return sources
-    history_key, watch_text = load_takeout_history_source(takeout_path, "")
-    return [(None, history_key, watch_text)]
 
 
 def existing_takeout_history_event_keys(conn: sqlite3.Connection) -> set[tuple[str, str]]:
@@ -11468,7 +8499,6 @@ def import_history(args: argparse.Namespace) -> dict[str, Any]:
     requested_key = getattr(args, "history_key", "") or ""
     sources = load_takeout_history_sources(takeout_path, requested_key)
 
-    conn = connect(db_path)
     imported_at = utc_now()
     total_watch_rows = 0
     inserted_watch_rows = 0
@@ -11482,7 +8512,7 @@ def import_history(args: argparse.Namespace) -> dict[str, Any]:
         "unmatched": 0,
         "tombstoned": 0,
     }
-    with conn:
+    with closing(connect(db_path)) as conn, conn:
         sync_takeout_subscriptions(conn, takeout_path)
         for zip_path, _history_key, _watch_text in reversed(sources):
             if zip_path:
@@ -11490,6 +8520,8 @@ def import_history(args: argparse.Namespace) -> dict[str, Any]:
                 if stats["source_found"]:
                     playlist_stats = stats
                     break
+        begin_write(conn)
+        timezone_name = effective_display_timezone(getattr(args, "config_data", {}))
         existing_events = existing_takeout_history_event_keys(conn)
         for _source_path, history_key, watch_text in sources:
             imported_keys.append(history_key)
@@ -11502,8 +8534,7 @@ def import_history(args: argparse.Namespace) -> dict[str, Any]:
                     duplicate_watch_rows += 1
                     continue
                 row_hash = history_row_hash(row)
-                if row["video_id"]:
-                    distinct_video_ids.add(row["video_id"])
+                distinct_video_ids.add(row["video_id"])
                 channel_id = upsert_channel(
                     conn,
                     row.get("channel_id") or youtube_channel_id_from_url(row["channel_url"]),
@@ -11537,7 +8568,7 @@ def import_history(args: argparse.Namespace) -> dict[str, Any]:
                         f"takeout:{history_key}:{row_key}",
                         row["video_id"],
                         watched_at_iso,
-                        watched_at_iso[:10] if watched_at_iso else None,
+                        local_date_for_utc_instant(watched_at_iso, timezone_name) or None,
                         "exact" if watched_at_iso else "unknown",
                         history_key,
                         row_key,
@@ -11547,10 +8578,8 @@ def import_history(args: argparse.Namespace) -> dict[str, Any]:
                 )
                 inserted_watch_rows += 1
                 existing_events.add(event_key)
-        timezone_name = effective_display_timezone(getattr(args, "config_data", {}))
         merge_stats = merge_my_activity_takeout_duplicates(conn)
         stats = rebuild_history_reconciliation(conn, timezone_name)
-    conn.close()
     result = {
         "total_watch_rows": total_watch_rows,
         "inserted_watch_rows": inserted_watch_rows,

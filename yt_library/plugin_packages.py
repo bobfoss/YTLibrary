@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import configparser
+from dataclasses import dataclass
 from email.parser import BytesParser
 import hashlib
 import importlib.metadata as metadata
@@ -137,6 +138,8 @@ def validate_catalog(value: Any) -> dict[str, Any]:
         for release in releases:
             if not isinstance(release, dict):
                 raise PackageError("Invalid release record")
+            if not isinstance(release.get("version"), str):
+                raise PackageError("Missing or invalid release version")
             version = Version(release["version"])
             if str(version) != release["version"] or version in versions or version.is_prerelease or version.is_devrelease or version.local:
                 raise PackageError("Expected a unique, canonical stable release version")
@@ -210,7 +213,10 @@ def inspect_wheel(path: Path) -> dict[str, Any]:
             raise PackageError("Wheel is missing the complete license text")
         entries = configparser.ConfigParser(interpolation=None)
         entries.optionxform = str
-        entries.read_string(archive.read(f"{dist_info}/entry_points.txt").decode("utf-8"))
+        try:
+            entries.read_string(archive.read(f"{dist_info}/entry_points.txt").decode("utf-8"))
+        except (KeyError, UnicodeDecodeError, configparser.Error) as exc:
+            raise PackageError("Missing or malformed YTL entry point declaration") from exc
         if ENTRY_GROUP not in entries or len(entries[ENTRY_GROUP]) != 1:
             raise PackageError("Wheel must declare exactly one YTL entry point")
         plugin_id, factory = next(iter(entries[ENTRY_GROUP].items()))
@@ -298,6 +304,17 @@ def installed_inventory(distributions: Any = None) -> list[dict[str, Any]]:
     return sorted(result, key=lambda item: (item["id"], item["distribution"]))
 
 
+def installed_plugin(plugin: dict[str, Any], inventory: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """An installation must match both the plugin ID and the distribution, exactly once."""
+    matches = [p for p in inventory if p["id"] == plugin["id"] or p["distribution"] == plugin["distribution"]]
+    if not matches:
+        return None
+    installed = matches[0]
+    if len(matches) != 1 or installed["id"] != plugin["id"] or installed["distribution"] != plugin["distribution"]:
+        raise PackageError("Conflicting installed plugin identities; resolve manually.")
+    return installed
+
+
 def verify_artifact(path: Path, artifact: dict[str, Any]) -> None:
     if path.name != artifact["filename"] or path.stat().st_size != artifact["size"] or sha256(path) != artifact["sha256"]:
         raise PackageError("Artifact filename, size or SHA-256 does not match the trusted catalog")
@@ -352,13 +369,16 @@ def environment_snapshot(distributions: Any = None) -> list[dict[str, str]]:
     ], key=lambda item: (item["name"], item["version"], item["origin_sha256"]))
 
 
-def download_dependency(url: str, target: Path, digest: str, *, proxy: str = "") -> None:
-    from .network import socks5_proxy_handlers
-
-    parsed = urllib.parse.urlsplit(url)
+def _check_dependency_url(parsed: urllib.parse.SplitResult) -> None:
     if (parsed.scheme != "https" or parsed.hostname != "files.pythonhosted.org"
             or parsed.username or parsed.password or parsed.port not in (None, 443)):
         raise PackageError("Dependency URL is not an approved PyPI wheel")
+
+
+def download_dependency(url: str, target: Path, digest: str, *, proxy: str = "") -> None:
+    from .network import socks5_proxy_handlers
+
+    _check_dependency_url(urllib.parse.urlsplit(url))
     # PyPI artifact URLs are final; do not follow redirects to other origins.
     class NoRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, *args, **kwargs):
@@ -398,6 +418,71 @@ def installed_plugin_requirements(exclude_distribution: str) -> list[str]:
     return sorted(requirements)
 
 
+@dataclass(frozen=True)
+class _PlannedWheel:
+    distribution: str
+    version: str
+    sha256: str
+    filename: str
+    url: str
+
+    def record(self, *, staged: bool) -> dict[str, str]:
+        # Resolver URLs are temporary download inputs, never durable plan fields.
+        result = {"distribution": self.distribution, "version": self.version, "sha256": self.sha256}
+        if staged:
+            result["filename"] = self.filename
+        return result
+
+
+def _dependency_plan(
+    report: Any, plugin: dict[str, Any], release: dict[str, Any], before: list[dict[str, str]],
+) -> list[_PlannedWheel]:
+    """Check the entire resolver result before accepting a plan or fetching dependencies."""
+    if not isinstance(report, dict) or report.get("version") != "1":
+        raise PackageError("Unsupported pip installation report")
+    planned = report.get("install")
+    if not isinstance(planned, list) or len(planned) > 200:
+        raise PackageError("Invalid pip dependency plan")
+    installed = {d["name"]: d["version"] for d in before}
+    result = []
+    supported = set(sys_tags())
+    for item in planned:
+        try:
+            name = item["metadata"]["name"]
+            version = item["metadata"]["version"]
+            source = item["download_info"]
+            url = source["url"]
+            digest = source["archive_info"]["hashes"]["sha256"]
+        except (KeyError, TypeError) as exc:
+            raise PackageError("Incomplete pip dependency plan") from exc
+        if not all(isinstance(value, str) and value for value in (name, version, url, digest)):
+            raise PackageError("Invalid pip dependency plan fields")
+        name = canonicalize_name(name)
+        if name != plugin["distribution"] and name in installed and version != installed[name]:
+            raise PackageError("Dependency plan would replace an installed package")
+        parsed = urllib.parse.urlsplit(url)
+        if not parsed.path.endswith(".whl") or not SHA256.fullmatch(digest):
+            raise PackageError("Dependency plan must contain hashed wheels only")
+        if name != plugin["distribution"]:
+            _check_dependency_url(parsed)
+        filename = urllib.parse.unquote(parsed.path.rsplit("/", 1)[-1])
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.+-]*\.whl", filename):
+            raise PackageError("Unsafe dependency filename")
+        wheel_name, wheel_version, _build, tags = parse_wheel_filename(filename)
+        if wheel_name != name or str(wheel_version) != version or not tags.intersection(supported):
+            raise PackageError("Dependency wheel identity/platform mismatch")
+        result.append(_PlannedWheel(name, version, digest, filename, url))
+    targets = [item for item in result if item.distribution == plugin["distribution"]]
+    artifact = release["wheel"]
+    if (len(targets) != 1 or targets[0].version != release["version"]
+            or targets[0].filename != artifact["filename"] or targets[0].sha256 != artifact["sha256"]):
+        raise PackageError("Dependency plan does not install the exact selected plugin artifact")
+    if len({item.distribution for item in result}) != len(result):
+        raise PackageError("Duplicate dependency in pip installation report")
+    return result
+
+
+
 def prepare(catalog: dict[str, Any], plugin_id: str, version: str, destination: Path, *,
             local_wheel: Path | None = None, proxy: str = "", stage_dependencies: bool = False) -> dict[str, Any]:
     """Stage verified wheel + wheel-only dependency plan without installing it."""
@@ -414,12 +499,10 @@ def prepare(catalog: dict[str, Any], plugin_id: str, version: str, destination: 
     errors = compatibility_errors(release, plugin_api=PLUGIN_API_VERSION, browser_api=2, features=PLUGIN_HOST_FEATURES)
     if errors:
         raise PackageError("; ".join(errors))
-    existing = [p for p in installed_inventory() if p["id"] == plugin_id or p["distribution"] == plugin["distribution"]]
-    if any(p["protected"] for p in existing):
+    existing = installed_plugin(plugin, installed_inventory())
+    if existing and existing["protected"]:
         raise PackageError("Development or unknown-origin install is protected; manage it from its source checkout")
-    if len(existing) > 1 or any(p["id"] != plugin_id or p["distribution"] != plugin["distribution"] for p in existing):
-        raise PackageError("Conflicting installed plugin identities")
-    if existing and Version(version) <= Version(existing[0]["version"]):
+    if existing and Version(version) <= Version(existing["version"]):
         raise PackageError("Selected version must be newer than the installed package")
     destination = destination.resolve()
     if destination.exists():
@@ -451,41 +534,12 @@ def prepare(catalog: dict[str, Any], plugin_id: str, version: str, destination: 
         if result.returncode:
             # Do not persist pip output: private proxy/index URLs can appear in it.
             raise PackageError("Wheel-only dependency resolution failed. Check Python/platform support and dependency conflicts; existing versions were pinned.")
-        report = read_json(report_path)
-        if report.get("version") != "1":
-            raise PackageError("Unsupported pip installation report")
-        planned = report.get("install", [])
-        if not isinstance(planned, list) or len(planned) > 200:
-            raise PackageError("Invalid pip dependency plan")
-        installed = {d["name"]: d["version"] for d in before}
-        dependency_plan = []
-        for item in planned:
-            name = canonicalize_name(item["metadata"]["name"])
-            selected_version = item["metadata"]["version"]
-            if name != plugin["distribution"] and name in installed and selected_version != installed[name]:
-                raise PackageError("Dependency plan would replace an installed package")
-            source = item["download_info"]
-            url = urllib.parse.urlsplit(source["url"])
-            digest = source.get("archive_info", {}).get("hashes", {}).get("sha256", "")
-            if not url.path.endswith(".whl") or not SHA256.fullmatch(digest):
-                raise PackageError("Dependency plan must contain hashed wheels only")
-            if name != plugin["distribution"] and (url.scheme != "https" or url.hostname != "files.pythonhosted.org"):
-                raise PackageError("Dependencies must come from PyPI wheel assets")
-            entry = {"distribution": name, "version": selected_version, "sha256": digest}
-            if stage_dependencies:
-                filename = urllib.parse.unquote(url.path.rsplit("/", 1)[-1])
-                if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.+-]*\.whl", filename):
-                    raise PackageError("Unsafe dependency filename")
-                wheel_name, wheel_version, _build, tags = parse_wheel_filename(filename)
-                if wheel_name != name or str(wheel_version) != selected_version or not tags.intersection(sys_tags()):
-                    raise PackageError("Dependency wheel identity/platform mismatch")
-                if name != plugin["distribution"]:
-                    download_dependency(source["url"], stage / filename, digest, proxy=proxy)
-                entry["filename"] = filename
-            dependency_plan.append(entry)
-        targets = [item for item in dependency_plan if item["distribution"] == plugin["distribution"]]
-        if len(targets) != 1 or targets[0]["version"] != version or targets[0]["sha256"] != release["wheel"]["sha256"]:
-            raise PackageError("Dependency plan does not install the exact selected plugin artifact")
+        planned = _dependency_plan(read_json(report_path), plugin, release, before)
+        if stage_dependencies:
+            for item in planned:
+                if item.distribution != plugin["distribution"]:
+                    download_dependency(item.url, stage / item.filename, item.sha256, proxy=proxy)
+        dependency_plan = [item.record(staged=stage_dependencies) for item in planned]
         if environment_snapshot() != before:
             raise PackageError("Environment changed during preparation; retry against the new state")
         plan = {"schema_version": 1, "state": "prepared_not_installed", "plugin_id": plugin_id,

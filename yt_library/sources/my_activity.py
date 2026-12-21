@@ -5,28 +5,29 @@ from __future__ import annotations
 import hashlib
 import http.cookiejar
 import json
-import os
 import re
-import tempfile
-import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from copy import deepcopy
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from itertools import islice
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
-from .network import socks5_proxy_handlers
-from .request_pacing import open_with_request_pacing
-
-
-MY_ACTIVITY_YOUTUBE_URL = "https://myactivity.google.com/product/youtube?hl=en"
-MY_ACTIVITY_CONTINUATION_URL = (
-    "https://myactivity.google.com/_/FootprintsMyactivityUi/data/batchexecute"
+from ..cookie_files import (
+    CookieFileVersion, cookie_version, matches_cookie_domain, read_netscape_jar, save_rotated_cookies,
 )
+from ..network import read_response_bytes, socks5_proxy_handlers
+from ..request_pacing import open_with_request_pacing
+
+
+MY_ACTIVITY_ORIGIN = "https://myactivity.google.com"
+MY_ACTIVITY_YOUTUBE_PATH = "/product/youtube?hl=en"
+MY_ACTIVITY_YOUTUBE_URL = MY_ACTIVITY_ORIGIN + MY_ACTIVITY_YOUTUBE_PATH
+MY_ACTIVITY_CONTINUATION_PATH = "/_/FootprintsMyactivityUi/data/batchexecute"
 _CALLBACK_MARKER = "AF_initDataCallback("
 _DATA_PATTERN = re.compile(r"\bdata\s*:\s*")
 _CALLBACK_KEY_PATTERN = re.compile(r"\bkey\s*:\s*['\"]([^'\"]+)['\"]")
@@ -34,11 +35,14 @@ _WIZ_GLOBAL_PATTERN = re.compile(r"\bWIZ_global_data\s*=\s*")
 _REQUEST_PATTERN = re.compile(r"\brequest\s*:\s*")
 _MIN_ACTIVITY_TIMESTAMP_US = 946_684_800_000_000
 _MAX_ACTIVITY_TIMESTAMP_US = 4_102_444_800_000_000
-_COOKIE_SAVE_LOCK = threading.Lock()
 
 
 class MyActivityError(RuntimeError):
     """Base class for actionable My Activity collection failures."""
+
+
+class MyActivityAuthenticationError(MyActivityError):
+    """The export is unusable or Google explicitly requested a new sign-in."""
 
 
 @dataclass(frozen=True)
@@ -64,7 +68,7 @@ class MyActivityHttpSession:
     opener: Any
     cookie_jar: http.cookiejar.MozillaCookieJar
     cookie_path: Path
-    original_mtime_ns: int
+    original_version: CookieFileVersion
 
 
 @dataclass(frozen=True)
@@ -75,6 +79,7 @@ class MyActivityWatchEvent:
     title: str
     url: str
     source: str = "google_my_activity"
+
 
 @dataclass(frozen=True)
 class MyActivitySubscriptionEvent:
@@ -210,34 +215,33 @@ def _normalized_text(value: str) -> str:
     return value
 
 
-def _watch_event_from_record(record: list[Any]) -> MyActivityWatchEvent | None:
+def _record_action(record: list[Any]) -> tuple[int, list[str]] | None:
     if len(record) <= 9:
         return None
-    timestamp_us = record[4]
-    token = record[5]
-    action = record[9]
+    timestamp_us, action = record[4], record[9]
     if (
         isinstance(timestamp_us, bool)
         or not isinstance(timestamp_us, int)
         or not (_MIN_ACTIVITY_TIMESTAMP_US <= timestamp_us <= _MAX_ACTIVITY_TIMESTAMP_US)
-        or not isinstance(token, str)
-        or not token
         or not isinstance(action, list)
     ):
         return None
+    return timestamp_us, list(_string_leaves(action))
 
-    values = list(_string_leaves(action))
+
+def _action_target(
+    values: list[str], extract: Callable[[str], str],
+) -> tuple[str, str]:
+    for value in values:
+        if value.startswith(("https://", "http://")) and (subject := extract(value)):
+            return value, subject
+    return "", ""
+
+
+def _watch_event(timestamp_us: int, values: list[str]) -> MyActivityWatchEvent | None:
     if not any(value.casefold() == "watched" for value in values):
         return None
-    url = next(
-        (
-            value
-            for value in values
-            if value.startswith(("https://", "http://")) and _youtube_video_id(value)
-        ),
-        "",
-    )
-    video_id = _youtube_video_id(url)
+    url, video_id = _action_target(values, _youtube_video_id)
     if not video_id:
         return None
     title = next(
@@ -258,25 +262,7 @@ def _watch_event_from_record(record: list[Any]) -> MyActivityWatchEvent | None:
     )
 
 
-def _subscription_event_from_record(
-    record: list[Any],
-) -> MyActivitySubscriptionEvent | None:
-    if len(record) <= 9:
-        return None
-    timestamp_us = record[4]
-    token = record[5]
-    action = record[9]
-    if (
-        isinstance(timestamp_us, bool)
-        or not isinstance(timestamp_us, int)
-        or not (_MIN_ACTIVITY_TIMESTAMP_US <= timestamp_us <= _MAX_ACTIVITY_TIMESTAMP_US)
-        or not isinstance(token, str)
-        or not token
-        or not isinstance(action, list)
-    ):
-        return None
-
-    values = list(_string_leaves(action))
+def _subscription_event(timestamp_us: int, values: list[str]) -> MyActivitySubscriptionEvent | None:
     action_values = {
         value.casefold().rstrip(":")
         for value in values
@@ -287,15 +273,7 @@ def _subscription_event_from_record(
         for value in action_values
     ):
         return None
-    url = next(
-        (
-            value
-            for value in values
-            if value.startswith(("https://", "http://")) and _youtube_channel_id(value)
-        ),
-        "",
-    )
-    channel_id = _youtube_channel_id(url)
+    url, channel_id = _action_target(values, _youtube_channel_id)
     if not channel_id:
         return None
     title = next(
@@ -318,6 +296,28 @@ def _subscription_event_from_record(
     )
 
 
+def _ordered_events(
+    watches: Iterable[MyActivityWatchEvent],
+    subscriptions: Iterable[MyActivitySubscriptionEvent],
+) -> tuple[list[MyActivityWatchEvent], list[MyActivitySubscriptionEvent]]:
+    """Later evidence for the same occurrence wins; use stable newest-first ordering."""
+    by_watch = {event.event_id: event for event in watches}
+    by_subscription = {event.event_id: event for event in subscriptions}
+    return (
+        sorted(by_watch.values(), key=lambda event: (event.watched_at, event.event_id), reverse=True),
+        sorted(by_subscription.values(), key=lambda event: (event.subscribed_at, event.event_id), reverse=True),
+    )
+
+
+def activity_events(
+    pages: Sequence[MyActivityPage],
+) -> tuple[list[MyActivityWatchEvent], list[MyActivitySubscriptionEvent]]:
+    return _ordered_events(
+        (event for page in pages for event in page.events),
+        (event for page in pages for event in page.subscription_events),
+    )
+
+
 def _record_id(record: Any) -> str:
     if not isinstance(record, list) or len(record) <= 5:
         return ""
@@ -325,7 +325,7 @@ def _record_id(record: Any) -> str:
     if not isinstance(token, str) or not token:
         return ""
     # Google can reuse a token across distinct YouTube and Music occurrences.
-    timestamp = record[4] if len(record) > 4 else None
+    timestamp = record[4]
     identity = json.dumps([token, timestamp], separators=(",", ":"))
     return hashlib.sha256(identity.encode("utf-8", "replace")).hexdigest()
 
@@ -352,48 +352,41 @@ def _activity_page_from_payload(payload: Any) -> MyActivityPage:
             "My Activity returned activity rows with missing or duplicate stable tokens"
         )
 
-    events: dict[str, MyActivityWatchEvent] = {}
-    subscription_events: dict[str, MyActivitySubscriptionEvent] = {}
+    watches = []
+    subscriptions = []
     for record in records:
-        if not isinstance(record, list):
+        action = _record_action(record)
+        if action is None:
             continue
-        event = _watch_event_from_record(record)
-        if event:
-            events[event.event_id] = event
-        subscription_event = _subscription_event_from_record(record)
-        if subscription_event:
-            subscription_events[subscription_event.event_id] = subscription_event
+        if event := _watch_event(*action):
+            watches.append(event)
+        if subscription := _subscription_event(*action):
+            subscriptions.append(subscription)
+
+    events, subscription_events = _ordered_events(watches, subscriptions)
     return MyActivityPage(
-        events=sorted(
-            events.values(),
-            key=lambda event: (event.watched_at, event.event_id),
-            reverse=True,
-        ),
-        subscription_events=sorted(
-            subscription_events.values(),
-            key=lambda event: (event.subscribed_at, event.event_id),
-            reverse=True,
-        ),
+        events=events,
+        subscription_events=subscription_events,
         continuation_token=payload[1] or "",
         activity_records=len(records),
         record_ids=record_ids,
     )
 
 
-def _activity_callback(
+def parse_saved_activity_page(
     page_text: str,
     *,
-    require_watch_events: bool = True,
-) -> tuple[str, MyActivityPage]:
+    require_watch_events: bool = False,
+) -> MyActivityPage:
     found_callback = False
-    for key, payload in _callback_entries(page_text):
+    for _, payload in _callback_entries(page_text):
         found_callback = True
         try:
             page = _activity_page_from_payload(payload)
         except MyActivityError:
             continue
         if page.record_ids and (page.events or not require_watch_events):
-            return key, page
+            return page
     if not found_callback:
         raise MyActivityError(
             "No My Activity bootstrap payload was found; the cookies may be expired "
@@ -409,8 +402,7 @@ def _activity_callback(
 def parse_my_activity_watch_events(page_text: str) -> list[MyActivityWatchEvent]:
     """Parse exact watched-event records from My Activity bootstrap callbacks."""
 
-    _, page = _activity_callback(page_text)
-    return page.events
+    return parse_saved_activity_page(page_text, require_watch_events=True).events
 
 
 def parse_my_activity_subscription_events(
@@ -418,8 +410,7 @@ def parse_my_activity_subscription_events(
 ) -> list[MyActivitySubscriptionEvent]:
     """Parse exact channel-subscription records from My Activity callbacks."""
 
-    _, page = _activity_callback(page_text, require_watch_events=False)
-    return page.subscription_events
+    return parse_saved_activity_page(page_text).subscription_events
 
 
 def _data_service_request(page_text: str, data_key: str) -> tuple[str, list[Any]]:
@@ -463,6 +454,13 @@ def _wiz_global_data(page_text: str) -> dict[str, Any]:
     return value
 
 
+def _check_login_shell(text: str) -> None:
+    if re.search(r"""(?:^|https://accounts\.google\.com/)ServiceLogin(?:$|[?/#'"])""", text.strip()):
+        raise MyActivityAuthenticationError(
+            "Google returned a signed-out My Activity shell; refresh the google.com cookie export"
+        )
+
+
 def parse_my_activity_bootstrap(
     page_text: str,
     *,
@@ -489,11 +487,7 @@ def parse_my_activity_bootstrap(
         request_template = candidate_request
         break
     if page is None:
-        if "ServiceLogin" in page_text or "accounts.google.com" in page_text:
-            raise MyActivityError(
-                "Google returned a signed-out My Activity shell; refresh the "
-                "google.com cookie export"
-            )
+        _check_login_shell(page_text)
         raise MyActivityError(
             "My Activity did not expose a YouTube activity page with continuation metadata"
         )
@@ -539,6 +533,7 @@ def parse_my_activity_continuation_response(
                         "My Activity continuation payload was invalid JSON"
                     ) from exc
                 return _activity_page_from_payload(payload)
+    _check_login_shell(response_text)
     raise MyActivityError("My Activity continuation response contained no history data")
 
 
@@ -547,19 +542,18 @@ def _my_activity_opener(
     proxy_url: str = "",
 ) -> MyActivityHttpSession:
     if not cookie_path.is_file():
-        raise MyActivityError(f"My Activity cookie file not found: {cookie_path}")
-    cookie_jar = http.cookiejar.MozillaCookieJar(str(cookie_path))
+        raise MyActivityAuthenticationError(f"My Activity cookie file not found: {cookie_path}")
     try:
-        cookie_jar.load(ignore_discard=True, ignore_expires=False)
-    except (http.cookiejar.LoadError, OSError) as exc:
-        raise MyActivityError(
-            f"Could not load Netscape-format My Activity cookies from {cookie_path}: {exc}"
-        ) from exc
-    if not any(
-        (cookie.domain or "").lstrip(".").endswith("google.com")
-        for cookie in cookie_jar
-    ):
-        raise MyActivityError(
+        version = cookie_version(cookie_path)
+        cookie_jar = read_netscape_jar(cookie_path, include_expired=False)
+        if version != cookie_version(cookie_path):
+            raise MyActivityError("My Activity cookies changed while loading; retry with the current export")
+    except http.cookiejar.LoadError as exc:
+        raise MyActivityAuthenticationError("Invalid Netscape-format My Activity cookies") from exc
+    except OSError as exc:
+        raise MyActivityError("Could not read My Activity cookies; retry when the export is accessible") from exc
+    if not any(matches_cookie_domain(cookie.domain, ("google.com",)) for cookie in cookie_jar):
+        raise MyActivityAuthenticationError(
             "The My Activity cookie export contains no google.com cookies; "
             "a youtube.com-only export cannot authenticate this page"
         )
@@ -570,38 +564,14 @@ def _my_activity_opener(
         ),
         cookie_jar=cookie_jar,
         cookie_path=cookie_path,
-        original_mtime_ns=cookie_path.stat().st_mtime_ns,
+        original_version=version,
     )
 
 
 def _save_refreshed_cookies(session: MyActivityHttpSession) -> bool:
     """Persist server-issued cookie rotation without overwriting a newer Admin upload."""
 
-    with _COOKIE_SAVE_LOCK:
-        try:
-            if session.cookie_path.stat().st_mtime_ns != session.original_mtime_ns:
-                return False
-        except OSError:
-            return False
-        handle = tempfile.NamedTemporaryFile(
-            prefix=f".{session.cookie_path.name}.",
-            suffix=".tmp",
-            dir=session.cookie_path.parent,
-            delete=False,
-        )
-        temp_path = Path(handle.name)
-        handle.close()
-        try:
-            session.cookie_jar.save(
-                str(temp_path),
-                ignore_discard=True,
-                ignore_expires=False,
-            )
-            os.replace(temp_path, session.cookie_path)
-        finally:
-            if temp_path.exists():
-                temp_path.unlink()
-        return True
+    return save_rotated_cookies(session.cookie_jar, session.cookie_path, session.original_version)
 
 
 def _request_headers() -> dict[str, str]:
@@ -615,31 +585,58 @@ def _request_headers() -> dict[str, str]:
     }
 
 
-def _fetch_my_activity_page(opener: Any, *, timeout: float) -> str:
-    request = urllib.request.Request(
-        MY_ACTIVITY_YOUTUBE_URL,
-        headers=_request_headers(),
-    )
+def _check_activity_origin(url: str) -> None:
     try:
-        with open_with_request_pacing(opener, request, timeout=timeout) as response:
-            final_url = response.geturl()
-            page_bytes = response.read()
-            charset = response.headers.get_content_charset() or "utf-8"
-    except OSError as exc:
-        raise MyActivityError(f"Could not fetch Google My Activity: {exc}") from exc
-    if "accounts.google.com" in urllib.parse.urlparse(final_url).netloc:
-        raise MyActivityError(
+        parsed = urllib.parse.urlsplit(url)
+        secure = parsed.scheme == "https" and parsed.port in (None, 443)
+    except ValueError as exc:
+        raise MyActivityError("Invalid My Activity response location") from exc
+    if secure and parsed.hostname == "accounts.google.com":
+        raise MyActivityAuthenticationError(
             "Google redirected the My Activity request to sign-in; refresh the cookie export"
         )
-    return page_bytes.decode(charset, errors="replace")
+    if not secure or parsed.hostname != "myactivity.google.com":
+        raise MyActivityError("Unexpected My Activity response location")
 
 
-def _continuation_request(
-    session: MyActivitySession,
-    continuation_token: str,
-) -> urllib.request.Request:
-    request_arguments = deepcopy(session.request_template)
+def request_activity_text(
+    opener: Any,
+    request: urllib.request.Request,
+    *,
+    timeout: float,
+    max_bytes: int | None = None,
+) -> str:
+    label = "Google My Activity continuation" if request.data is not None else "Google My Activity"
+    try:
+        with open_with_request_pacing(opener, request, timeout=timeout) as response:
+            _check_activity_origin(response.geturl())
+            data = read_response_bytes(response, max_bytes=max_bytes)
+            charset = response.headers.get_content_charset() or "utf-8"
+    except urllib.error.HTTPError as exc:
+        exc.close()
+        raise MyActivityError(f"{label} request failed with HTTP {exc.code}") from exc
+    except OSError as exc:
+        raise MyActivityError(f"Could not fetch {label}: {exc}") from exc
+    try:
+        return data.decode(charset, errors="replace")
+    except LookupError as exc:
+        raise MyActivityError(f"{label} returned an unsupported encoding") from exc
+
+
+def _fetch_my_activity_page(opener: Any, *, timeout: float) -> str:
+    request = urllib.request.Request(MY_ACTIVITY_YOUTUBE_URL, headers=_request_headers())
+    return request_activity_text(opener, request, timeout=timeout)
+
+
+def activity_continuation_form(
+    session: MyActivitySession, continuation_token: str, *, page_size: int | None = None,
+) -> tuple[str, dict[str, str]]:
+    request_arguments = session.request_template.copy()
     request_arguments[1] = continuation_token
+    if page_size is not None:
+        if len(request_arguments) < 3:
+            raise MyActivityError("My Activity history request has no page-size field")
+        request_arguments[2] = page_size
     rpc_envelope = [[[
         session.rpc_id,
         json.dumps(request_arguments, ensure_ascii=False, separators=(",", ":")),
@@ -657,20 +654,25 @@ def _continuation_request(
             "rt": "c",
         }
     )
-    body = urllib.parse.urlencode(
-        {
-            "f.req": json.dumps(rpc_envelope, ensure_ascii=False, separators=(",", ":")),
-            "at": session.at,
-        }
-    ).encode("utf-8")
+    return f"{MY_ACTIVITY_CONTINUATION_PATH}?{query}", {
+        "f.req": json.dumps(rpc_envelope, ensure_ascii=False, separators=(",", ":")),
+        "at": session.at,
+    }
+
+
+def _continuation_request(
+    session: MyActivitySession,
+    continuation_token: str,
+) -> urllib.request.Request:
+    path, fields = activity_continuation_form(session, continuation_token)
     return urllib.request.Request(
-        f"{MY_ACTIVITY_CONTINUATION_URL}?{query}",
-        data=body,
+        MY_ACTIVITY_ORIGIN + path,
+        data=urllib.parse.urlencode(fields).encode("utf-8"),
         method="POST",
         headers={
             **_request_headers(),
             "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
-            "Origin": "https://myactivity.google.com",
+            "Origin": MY_ACTIVITY_ORIGIN,
             "Referer": MY_ACTIVITY_YOUTUBE_URL,
             "X-Same-Domain": "1",
         },
@@ -685,22 +687,30 @@ def _fetch_my_activity_continuation(
     timeout: float,
 ) -> MyActivityPage:
     request = _continuation_request(session, continuation_token)
-    try:
-        with open_with_request_pacing(opener, request, timeout=timeout) as response:
-            response_bytes = response.read()
-            charset = response.headers.get_content_charset() or "utf-8"
-    except urllib.error.HTTPError as exc:
-        raise MyActivityError(
-            f"Google My Activity continuation request failed with HTTP {exc.code}"
-        ) from exc
-    except OSError as exc:
-        raise MyActivityError(
-            f"Could not fetch a Google My Activity continuation page: {exc}"
-        ) from exc
-    return parse_my_activity_continuation_response(
-        response_bytes.decode(charset, errors="replace"),
-        session.rpc_id,
-    )
+    text = request_activity_text(opener, request, timeout=timeout)
+    return parse_my_activity_continuation_response(text, session.rpc_id)
+
+
+def iter_activity_pages(
+    first_page: MyActivityPage,
+    fetch_next: Callable[[str], MyActivityPage],
+) -> Iterator[MyActivityPage]:
+    """Check progress before publishing a page, without prefetching the next one."""
+    seen_record_ids = set(first_page.record_ids)
+    seen_tokens: set[str] = set()
+    page = first_page
+    yield page
+    while token := page.continuation_token:
+        seen_tokens.add(token)
+        page = fetch_next(token)
+        if page.continuation_token in seen_tokens:
+            raise MyActivityError("My Activity returned a continuation loop; collection stopped")
+        if page.activity_records and page.record_ids.issubset(seen_record_ids):
+            raise MyActivityError("My Activity continuation returned no new activity records; collection stopped")
+        if page.continuation_token and not page.activity_records:
+            raise MyActivityError("My Activity returned an empty non-terminal continuation page")
+        seen_record_ids.update(page.record_ids)
+        yield page
 
 
 def _follow_my_activity_continuations(
@@ -711,34 +721,7 @@ def _follow_my_activity_continuations(
 ) -> list[MyActivityPage]:
     if max_pages < 1:
         raise MyActivityError("--max-pages must be at least 1")
-    pages = [first_page]
-    seen_record_ids = set(first_page.record_ids)
-    seen_tokens: set[str] = set()
-    token = first_page.continuation_token
-    while token and len(pages) < max_pages:
-        if token in seen_tokens:
-            raise MyActivityError(
-                "My Activity repeated a continuation token; collection stopped"
-            )
-        seen_tokens.add(token)
-        page = fetch_next(token)
-        if page.continuation_token in seen_tokens:
-            raise MyActivityError(
-                "My Activity returned a continuation loop; collection stopped"
-            )
-        if page.activity_records and not page.record_ids - seen_record_ids:
-            raise MyActivityError(
-                "My Activity continuation returned no new activity records; "
-                "collection stopped"
-            )
-        if page.continuation_token and not page.activity_records:
-            raise MyActivityError(
-                "My Activity returned an empty non-terminal continuation page"
-            )
-        pages.append(page)
-        seen_record_ids.update(page.record_ids)
-        token = page.continuation_token
-    return pages
+    return list(islice(iter_activity_pages(first_page, fetch_next), max_pages))
 
 
 def fetch_my_activity_pages(
@@ -765,111 +748,3 @@ def fetch_my_activity_pages(
     )
     _save_refreshed_cookies(http_session)
     return pages
-
-
-def collect_my_activity(args: Any) -> dict[str, Any]:
-    max_pages = int(getattr(args, "max_pages", 1))
-    if max_pages < 1:
-        raise SystemExit("--max-pages must be at least 1")
-    html_path = Path(args.html) if getattr(args, "html", "") else None
-    if html_path:
-        if max_pages != 1:
-            raise SystemExit("--html supports only --max-pages 1")
-        if not html_path.is_file():
-            raise SystemExit(f"My Activity HTML file not found: {html_path}")
-        page_text = html_path.read_text(encoding="utf-8", errors="replace")
-        try:
-            _, page = _activity_callback(page_text, require_watch_events=False)
-        except (MyActivityError, OSError, RuntimeError, ValueError) as exc:
-            raise SystemExit(str(exc)) from exc
-        pages = [page]
-    else:
-        try:
-            from .config import configured_proxy
-
-            pages = fetch_my_activity_pages(
-                Path(args.cookies),
-                max_pages=max_pages,
-                proxy_url=configured_proxy(getattr(args, "config_data", {})),
-            )
-        except (MyActivityError, OSError, RuntimeError, ValueError) as exc:
-            raise SystemExit(str(exc)) from exc
-    watch_events_by_id = {
-            event.event_id: event
-            for page in pages
-            for event in page.events
-        }
-    subscription_events_by_id = {
-        event.event_id: event
-        for page in pages
-        for event in page.subscription_events
-    }
-    watch_events = sorted(
-        watch_events_by_id.values(),
-        key=lambda event: (event.watched_at, event.event_id),
-        reverse=True,
-    )
-    subscription_events = sorted(
-        subscription_events_by_id.values(),
-        key=lambda event: (event.subscribed_at, event.event_id),
-        reverse=True,
-    )
-    if not watch_events and not subscription_events:
-        raise SystemExit(
-            "The fetched My Activity pages contained no relevant YouTube events"
-        )
-
-    from .config import effective_display_timezone
-    from .core import connect, migrate_database, save_my_activity_events
-
-    db_path = Path(args.db)
-    migrate_database(db_path)
-    conn = connect(db_path)
-    try:
-        with conn:
-            stats = save_my_activity_events(
-                conn,
-                watch_events,
-                subscription_events,
-                effective_display_timezone(getattr(args, "config_data", {})),
-            )
-    finally:
-        conn.close()
-
-    overlap = (
-        "first collection"
-        if stats["first_collection"]
-        else f"{stats['overlap_events']} overlapping events"
-    )
-    print(
-        f"Collected {stats['watch_inserted']} new exact watch events and "
-        f"{stats['subscription_inserted']} new subscription events in {db_path}; "
-        f"{len(pages)} page(s) contained {sum(page.activity_records for page in pages)} "
-        f"activity records, {stats['watch_events']} watched events, and "
-        f"{stats['subscription_events']} subscription events "
-        f"({overlap})."
-    )
-    continuation_remaining = bool(pages[-1].continuation_token)
-    stats.update(
-        {
-            "pages_fetched": len(pages),
-            "activity_records": sum(page.activity_records for page in pages),
-            "continuation_remaining": continuation_remaining,
-            "coverage_gap": bool(
-                not stats["first_collection"] and not stats["overlap_events"]
-            ),
-        }
-    )
-    if stats["coverage_gap"]:
-        print(
-            "Warning: this collection did not overlap stored My Activity events; "
-            "a collection gap may exist. Received events were preserved."
-        )
-    if continuation_remaining:
-        print(
-            "Older activity remains available. Increase --max-pages for a deeper "
-            "bounded backfill."
-        )
-    else:
-        print("Reached the end of the available My Activity history.")
-    return stats

@@ -4,14 +4,17 @@ import base64
 from datetime import datetime, timedelta, timezone
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from tests.support import migrated_connection
+from tests.support import counted_id_type, migrated_connection
 from yt_library import core
 from yt_library.config import configured_youtube_data_api_enabled
+from yt_library.network import ProxyUnavailableError
 from yt_library.playlist_dates import DateCollectionStopped, api_playlist_dates, apply_added_dates, collect_playlist_dates, match_music_dates, valid_added_date
 from yt_library.queries import video_collection_data
+from yt_library.request_pacing import QueueRateLimitStop
 
 
 class PlaylistDateCollectionTests(unittest.TestCase):
@@ -86,6 +89,113 @@ class PlaylistDateCollectionTests(unittest.TestCase):
             self.conn.execute("UPDATE playlist_items SET set_video_id=? WHERE position=2", (evidence["set_video_id"],))
         self.assertEqual(apply_added_dates(self.conn, "PLtest", [evidence]), 0)
 
+    def test_unique_key_matching_does_not_rescan_members_per_candidate(self):
+        CountedId = counted_id_type()
+
+        size = 128
+        with self.conn:
+            core.save_playlist_scan(self.conn, "PLlarge", [{"video_id": f"v{i}"} for i in range(size)], "ok", "")
+            self.conn.execute("""
+                UPDATE playlist_items SET set_video_id=video_id, added_at='2025-01-01', added_at_source='youtube_api'
+                WHERE playlist_id='PLlarge'
+            """)
+        for key in ("video_id", "set_video_id"):
+            with self.subTest(key=key):
+                evidence = [
+                    {key: CountedId(f"v{i}"), "added_at": "2025-01-01", "added_at_source": "youtube_api"}
+                    for i in range(size)
+                ]
+                CountedId.comparisons = 0
+                self.assertEqual(apply_added_dates(self.conn, "PLlarge", evidence), 0)
+                self.assertLess(CountedId.comparisons, size * 10)
+
+    def test_both_keys_share_updates_and_repeated_evidence_is_a_no_op(self):
+        with self.conn:
+            self.conn.execute("UPDATE playlist_items SET set_video_id='a' WHERE video_id='one'")
+            self.conn.execute("UPDATE playlist_items SET added_at='2025-02-01' WHERE video_id='two'")
+        evidence = [
+            {"set_video_id": "a", "added_at": "2025-01-01", "added_at_source": "music_web"},
+            {"video_id": "one", "added_at": "2025-03-01", "added_at_source": "youtube_api"},
+            {"video_id": "two", "added_at": "2025-02-01", "added_at_source": "takeout"},
+        ]
+        self.assertEqual(apply_added_dates(self.conn, "PLtest", evidence), 2)
+        rows = self.conn.execute("SELECT added_at, added_at_source FROM playlist_items ORDER BY position")
+        self.assertEqual(list(map(tuple, rows)), [("2025-01-01", "music_web"), ("2025-02-01", "takeout")])
+        changes = self.conn.total_changes
+        self.assertEqual(apply_added_dates(self.conn, "PLtest", evidence), 0)
+        self.assertEqual(self.conn.total_changes, changes)
+
+    def test_only_absent_occurrences_can_fall_back_to_a_unique_video(self):
+        with self.conn:
+            self.conn.execute("UPDATE playlist_items SET set_video_id='a' WHERE video_id='one'")
+        evidence = {"set_video_id": "a", "video_id": "two", "added_at": "2025-01-01", "added_at_source": "youtube_api"}
+        self.assertEqual(apply_added_dates(self.conn, "PLtest", [evidence]), 0)  # Different video.
+        self.assertEqual(apply_added_dates(self.conn, "PLtest", [dict(evidence, video_id="one", set_video_id="b")]), 0)
+        with self.conn:
+            self.conn.execute("UPDATE playlist_items SET set_video_id='a' WHERE video_id='two'")
+        self.assertEqual(apply_added_dates(self.conn, "PLtest", [evidence]), 0)  # Ambiguous occurrence.
+        self.assertEqual(self.conn.execute("SELECT COUNT(added_at) FROM playlist_items").fetchone()[0], 0)
+
+    def test_occurrence_matches_are_playlist_local_and_follow_the_callers_transaction(self):
+        with self.conn:
+            self.conn.execute("UPDATE playlist_items SET video_id='one', set_video_id=CAST(position AS TEXT)")
+            core.save_playlist_scan(self.conn, "PLother", [{"video_id": "one", "set_video_id": "1"}], "ok", "")
+        evidence = [
+            {"video_id": "one", "set_video_id": "2", "added_at": "2025-02-01", "added_at_source": "music_web"},
+            {"video_id": "one", "set_video_id": "1", "added_at": "2025-01-01", "added_at_source": "music_web"},
+        ]
+        sql = "SELECT rowid, * FROM playlist_items ORDER BY rowid"
+        before = self.conn.execute(sql).fetchall()
+        self.assertEqual(apply_added_dates(self.conn, "PLtest", evidence), 2)
+        dated = self.conn.execute("SELECT playlist_id, position, added_at FROM playlist_items WHERE added_at ORDER BY position")
+        self.assertEqual(list(map(tuple, dated)), [("PLtest", 1, "2025-01-01"), ("PLtest", 2, "2025-02-01")])
+        self.conn.rollback()
+        self.assertEqual(self.conn.execute(sql).fetchall(), before)
+
+    def test_invalid_evidence_still_counts_toward_ambiguity(self):
+        valid = {"video_id": "one", "added_at": "2025-01-01", "added_at_source": "youtube_api"}
+        bad_date = dict(valid, added_at="invalid")
+        bad_source = dict(valid, video_id="two", set_video_id="a", added_at_source="unknown")
+        self.assertEqual(apply_added_dates(self.conn, "PLtest", [valid, bad_date]), 0)
+        self.assertEqual(apply_added_dates(self.conn, "PLtest", [dict(valid, set_video_id="a"), bad_source]), 0)
+        self.assertEqual(apply_added_dates(self.conn, "PLtest", [bad_source]), 0)
+        self.assertEqual(apply_added_dates(self.conn, "PLtest", [valid]), 1)
+
+    def test_unresolved_slot_can_only_match_by_occurrence_without_a_conflicting_video(self):
+        with self.conn:
+            self.conn.execute("""
+                UPDATE playlist_items SET membership_state='unresolved_unavailable', video_id=NULL, set_video_id='slot'
+                WHERE position=1
+            """)
+        evidence = {"added_at": "2025-01-01", "added_at_source": "music_web"}
+        self.assertEqual(apply_added_dates(self.conn, "PLtest", [evidence]), 0)
+        self.assertEqual(apply_added_dates(self.conn, "PLtest", [dict(evidence, set_video_id="slot", video_id="two")]), 0)
+        self.assertEqual(apply_added_dates(self.conn, "PLtest", [dict(evidence, set_video_id="slot")]), 1)
+        row = self.conn.execute("SELECT video_id, membership_state, added_at FROM playlist_items WHERE position=1").fetchone()
+        self.assertEqual(tuple(row), (None, "unresolved_unavailable", "2025-01-01"))
+
+    def test_takeout_enriches_scanned_playlist_without_replacing_or_guessing_members(self):
+        with self.conn:
+            self.conn.execute("""
+                INSERT INTO playlist_items(playlist_id, position, video_id, membership_state)
+                VALUES ('PLtest', 3, 'one', 'retained_unavailable')
+            """)
+        identity = "SELECT rowid, position, video_id, membership_state FROM playlist_items ORDER BY position"
+        before = self.conn.execute(identity).fetchall()
+        archive = Path(self.temp.name) / "takeout.zip"
+        with zipfile.ZipFile(archive, "w") as source:
+            source.writestr("Takeout/playlists/playlists.csv", "Playlist ID,Playlist Title (Original)\nPLtest,Example\n")
+            source.writestr(
+                "Takeout/playlists/Example-videos.csv",
+                "Video ID,Playlist Video Creation Timestamp\n"
+                "two,2025-02-01T00:00:00Z\none,2025-01-01T00:00:00Z\nother,2025-03-01T00:00:00Z\n",
+            )
+        with self.conn:
+            self.assertEqual(core.import_takeout_playlists_zip(self.conn, archive)["items"], 0)
+        self.assertEqual(self.conn.execute(identity).fetchall(), before)
+        dated = self.conn.execute("SELECT video_id, added_at, added_at_source FROM playlist_items WHERE added_at IS NOT NULL")
+        self.assertEqual(list(map(tuple, dated)), [("two", "2025-02-01T00:00:00Z", "takeout")])
+
     def test_api_stages_all_pages_with_guarded_ids_before_matching(self):
         service = Mock()
         encoded = base64.urlsafe_b64encode(b"PLtest.090796A75D153932").decode()
@@ -100,6 +210,22 @@ class PlaylistDateCollectionTests(unittest.TestCase):
         self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM playlist_items WHERE added_at IS NOT NULL OR set_video_id!=''").fetchone()[0], 0)
         self.assertEqual(apply_added_dates(self.conn, "PLtest", evidence), 2)
         self.assertEqual(self.conn.execute("SELECT added_at FROM playlist_items WHERE video_id='two'").fetchone()[0], "2025-02-01")
+
+    def test_interrupted_or_unbounded_api_does_not_apply_partial_pages(self):
+        config = {"youtube_oauth_client_secrets": "client.json", "youtube_oauth_token": "token.json"}
+        service = Mock()
+        execute = service.playlistItems.return_value.list.return_value.execute
+        with (
+            patch("yt_library.playlist_dates.build_youtube_data_service", return_value=service),
+            patch("yt_library.playlist_dates.pace_outbound_request") as pace,
+        ):
+            execute.return_value = {"nextPageToken": "second"}
+            with self.assertRaises(DateCollectionStopped):
+                api_playlist_dates(config, "PLtest", should_stop=Mock(side_effect=[False, True]))
+            pace.assert_called_once()
+            execute.side_effect = ({"nextPageToken": str(i)} for i in range(201))
+            with self.assertRaisesRegex(ValueError, "page limit"):
+                api_playlist_dates(config, "PLtest")
 
     def test_api_disabled_by_default_and_failures_preserve_dates(self):
         self.assertFalse(configured_youtube_data_api_enabled({}))
@@ -177,6 +303,31 @@ class PlaylistDateCollectionTests(unittest.TestCase):
             api.assert_not_called()
             web.assert_called_once()
 
+    def test_interrupted_api_clears_attempt_but_proxy_failures_keep_it(self):
+        config = {"youtube_data_api_enabled": True, "proxy": "socks5://127.0.0.1:1080"}
+        previous = "2025-01-01T00:00:00Z"
+        for failure, expected, keep in (
+            (core.YouTubeAuthenticationError("rejected"), core.YouTubeAuthenticationError, False),
+            (QueueRateLimitStop(), QueueRateLimitStop, False),
+            (ProxyUnavailableError(), ProxyUnavailableError, True),
+            (ConnectionRefusedError(), ProxyUnavailableError, True),
+        ):
+            with self.subTest(failure=type(failure).__name__):
+                with self.conn:
+                    self.conn.execute("UPDATE playlist_scans SET date_checked_at=?, api_date_checked_at=NULL", (previous,))
+                with (
+                    patch("yt_library.playlist_dates.api_playlist_dates", side_effect=failure),
+                    patch("yt_library.playlist_dates.web_playlist_dates") as web,
+                    self.assertRaises(expected),
+                ):
+                    collect_playlist_dates(self.conn, config, "PLtest")
+                web.assert_not_called()
+                scan = self.conn.execute("SELECT * FROM playlist_scans").fetchone()
+                self.assertIsNone(scan["music_date_checked_at"])
+                self.assertEqual(bool(scan["api_date_checked_at"]), keep)
+                self.assertEqual(scan["date_checked_at"], scan["api_date_checked_at"] if keep else previous)
+                self.assertEqual(self.conn.execute("SELECT COUNT(added_at) FROM playlist_items").fetchone()[0], 0)
+
     def test_new_membership_resets_both_timers_but_unchanged_scan_does_not(self):
         stamp = core.utc_now()
         with self.conn:
@@ -221,6 +372,10 @@ class PlaylistDateCollectionTests(unittest.TestCase):
         self.assertEqual(result[0]["video_id"], "one")
         self.assertEqual(result[0]["added_at"], "2025-01-01T00:00:00Z")
         self.assertEqual(match_music_dates(originals * 2, music), [])
+        for raw in (True, "1735689600", 0, 10**30):
+            with self.subTest(raw=raw):
+                item = {"playlistItemData": {"playlistSetVideoId": "a", "voteSortValue": raw}}
+                self.assertEqual(match_music_dates(originals, [item]), [])
 
     def test_sort_uses_displayed_date_and_unknowns_last(self):
         with self.conn:

@@ -12,6 +12,22 @@ from functools import partial
 from typing import Any
 
 
+class ResponseTooLargeError(RuntimeError):
+    """The response exceeded the caller's byte limit."""
+
+
+def read_response_bytes(response: Any, *, max_bytes: int | None = None) -> bytes:
+    """Read at most one extra byte to distinguish a full response from a truncated one."""
+    if max_bytes is None:
+        return response.read()
+    if max_bytes < 0:
+        raise ValueError("Invalid response size limit")
+    data = response.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise ResponseTooLargeError(f"Remote response exceeds {max_bytes} bytes")
+    return data
+
+
 class ProxyUnavailableError(RuntimeError):
     """Raised when the configured SOCKS proxy cannot accept requests."""
 
@@ -94,8 +110,9 @@ def _explicit_proxy_failure(exc: BaseException) -> bool:
 
 def _safe_proxy_error_detail(exc: BaseException) -> str:
     detail = " ".join(str(exc).split()) or type(exc).__name__
+    # urlsplit uses the last @. Cross spaces only for a proxy endpoint with a port.
     return re.sub(
-        r"(?i)(socks5h?://)[^@\s/]+@",
+        r"(?i)(socks5h?://)(?:[^/]*@(?=[^\s/@]+:\d+)|[^\s/]*@)",
         r"\1",
         detail,
     )
@@ -131,6 +148,8 @@ def parse_socks5_proxy_url(value: str | None) -> Socks5Proxy | None:
         raise ValueError("SOCKS5 proxy must include a valid port") from exc
     if port is None:
         raise ValueError("SOCKS5 proxy must include a port")
+    if port == 0:
+        raise ValueError("SOCKS5 proxy must include a valid port")
     if parsed.path not in {"", "/"} or parsed.query or parsed.fragment:
         raise ValueError("SOCKS5 proxy must not include a path, query, or fragment")
     return Socks5Proxy(
@@ -163,7 +182,6 @@ def probe_socks5_proxy(
     proxy = parse_socks5_proxy_url(proxy_url)
     if proxy is None:
         return True, ""
-    sock = None
     try:
         socks_module = _load_socks_module()
         sock = socks_module.create_connection(
@@ -176,6 +194,7 @@ def probe_socks5_proxy(
             proxy_username=proxy.username,
             proxy_password=proxy.password,
         )
+        sock.close()
     except Exception as exc:
         proxy_error = proxy_unavailable_error(exc, proxy_url)
         if proxy_error:
@@ -184,9 +203,6 @@ def probe_socks5_proxy(
             f"SOCKS5 proxy {_proxy_endpoint(proxy)} is unavailable: "
             f"{_safe_proxy_error_detail(exc)}"
         )
-    finally:
-        if sock is not None:
-            sock.close()
     return True, ""
 
 
@@ -305,3 +321,9 @@ def socks5_proxy_handlers(proxy_url: str | None) -> list[urllib.request.BaseHand
         _Socks5HTTPHandler(socks_module, proxy),
         _Socks5HTTPSHandler(socks_module, proxy),
     ]
+
+
+def network_opener(proxy_url: str = "") -> urllib.request.OpenerDirector:
+    return urllib.request.build_opener(
+        *socks5_proxy_handlers(proxy_url),
+    )

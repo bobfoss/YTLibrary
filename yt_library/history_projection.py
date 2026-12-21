@@ -6,15 +6,13 @@ import json
 import re
 import sqlite3
 from collections import defaultdict
+from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Any, Iterable, Mapping
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
-
-WATCH_SUMMARY_SQL = """COUNT(*) AS watch_count,
-    MAX(COALESCE(watched_at, watch_date, '')) AS latest_watch_at,
-    MAX(watch_progress_percent) AS watch_progress_percent"""
+from .history import WATCH_SUMMARY_SQL
 
 
 def exact_time(value: str) -> str:
@@ -28,12 +26,28 @@ def provider_history_event_id(plugin_id: str, identity: str) -> str:
     return f"plugin:{plugin_id}:{identity}"
 
 
-def normalize_events(plugin_id: str, events: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+HISTORY_EVENT_LIMIT = 250_000
+
+
+class HistoryLimitExceeded(ValueError):
+    """A contribution exceeded its event budget."""
+
+
+class HistoryCancelled(InterruptedError):
+    """The host requested cancellation, not a failure from a provider."""
+
+
+def normalize_events(
+    plugin_id: str, events: Iterable[Mapping[str, Any]], *,
+    limit: int = HISTORY_EVENT_LIMIT, stop_requested: Callable[[], bool] | None = None,
+) -> list[dict[str, Any]]:
     result = []
     seen = set()
     for raw in events:
-        if len(result) >= 250_000:
-            raise ValueError("Plugin history limit exceeded")
+        if stop_requested and stop_requested():
+            raise HistoryCancelled("History snapshot cancelled")
+        if len(result) >= limit:
+            raise HistoryLimitExceeded("Plugin history limit exceeded")
         identity = str(raw.get("id") or "")
         video_id = str(raw.get("video_id") or "")
         if not identity or len(identity) > 512 or identity in seen:
@@ -46,6 +60,10 @@ def normalize_events(plugin_id: str, events: Iterable[Mapping[str, Any]]) -> lis
             raise ValueError("Invalid history date")
         item = {key: str(raw.get(key) or "")[:8192] for key in
                 ("title", "channel", "duration", "thumbnail_url", "url", "played_label", "label", "action", "activity_id")}
+        # Reject the provider batch before malformed text reaches SQLite or a shared response.
+        identity.encode("utf-8")
+        for value in item.values():
+            value.encode("utf-8")
         for key in ("url", "thumbnail_url"):
             if item[key] and (urlsplit(item[key]).scheme != "https" or not urlsplit(item[key]).hostname):
                 raise ValueError("History links must use HTTPS")
@@ -69,11 +87,12 @@ def _match_history_events(
         batch = ids[start:start + 500]
         for row in conn.execute(f"""SELECT event_id, video_id, watched_at, watch_date, my_activity_event_id
                 FROM main.history_events WHERE video_id IN ({','.join('?' for _ in batch)}) ORDER BY event_id""", batch):
-            core_events[row["video_id"]][row["event_id"]] = row["watched_at"] or row["watch_date"] or ""
+            instant = exact_time(row["watched_at"]) if row["watched_at"] else None
+            core_events[row["video_id"]][row["event_id"]] = instant or row["watch_date"] or ""
             if row["my_activity_event_id"]:
                 by_activity[(row["video_id"], row["my_activity_event_id"])].append(row["event_id"])
-            if row["watched_at"]:
-                by_time[(row["video_id"], exact_time(row["watched_at"]))].append(row["event_id"])
+            if instant:
+                by_time[(row["video_id"], instant)].append(row["event_id"])
     used = set()
     matches = {}
     # Reserve identity matches before timestamp matches can consume them.

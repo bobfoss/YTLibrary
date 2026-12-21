@@ -140,13 +140,15 @@ def save_entity_annotation(
     note: str,
     tags: Sequence[str],
 ) -> dict[str, Any]:
+    """Commit a standalone edit or leave it pending in the caller's active transaction."""
     config = annotation_config(entity_kind)
     clean_note = str(note or "").strip()
     if len(clean_note) > MAX_NOTE_LENGTH:
         raise ValueError(f"Notes must be {MAX_NOTE_LENGTH} characters or fewer")
     normalized_tags = normalize_tags(tags)
     now = utc_now()
-    with conn:
+    conn.execute("SAVEPOINT entity_annotation")
+    try:
         updated = conn.execute(
             f"UPDATE {config.table} SET note = ? WHERE {config.id_column} = ?",
             (clean_note, entity_id),
@@ -173,16 +175,29 @@ def save_entity_annotation(
                 """,
                 (entity_id, normalized_name),
             )
-        conn.execute(
-            """
-            DELETE FROM tags
-            WHERE NOT EXISTS (SELECT 1 FROM video_tags WHERE video_tags.tag_id = tags.tag_id)
-              AND NOT EXISTS (SELECT 1 FROM clip_tags WHERE clip_tags.tag_id = tags.tag_id)
-              AND NOT EXISTS (SELECT 1 FROM playlist_tags WHERE playlist_tags.tag_id = tags.tag_id)
-              AND NOT EXISTS (SELECT 1 FROM channel_tags WHERE channel_tags.tag_id = tags.tag_id)
-            """
-        )
+        delete_unused_tags(conn)
+        conn.execute("RELEASE entity_annotation")
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK TO entity_annotation")
+            conn.execute("RELEASE entity_annotation")
+        raise
     return {"note": clean_note, "tags": [name for name, _ in normalized_tags]}
+
+
+def delete_unused_tags(conn: sqlite3.Connection, tag_ids: Sequence[int] | None = None) -> None:
+    sql = """
+        DELETE FROM tags
+        WHERE NOT EXISTS (SELECT 1 FROM video_tags WHERE video_tags.tag_id = tags.tag_id)
+          AND NOT EXISTS (SELECT 1 FROM clip_tags WHERE clip_tags.tag_id = tags.tag_id)
+          AND NOT EXISTS (SELECT 1 FROM playlist_tags WHERE playlist_tags.tag_id = tags.tag_id)
+          AND NOT EXISTS (SELECT 1 FROM channel_tags WHERE channel_tags.tag_id = tags.tag_id)
+    """
+    if tag_ids is not None:
+        sql += " AND tag_id IN (SELECT value FROM json_each(?))"
+        conn.execute(sql, (json.dumps(tag_ids),))
+    else:
+        conn.execute(sql)
 
 
 def tag_suggestions(

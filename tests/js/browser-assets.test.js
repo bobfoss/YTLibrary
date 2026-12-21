@@ -3,16 +3,19 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
+const browserState = require('./browser-state');
 
 const templateDirectory = path.join(process.cwd(), 'yt_library', 'templates');
 const assetNames = [
   'theme.js',
+  'library-client.js',
   'timezone.js',
   'video-card.js',
   'collection-card.js',
   'entity-card-extensions.js',
   'search-result-presentations.js',
   'history-workflow.js',
+  'browser-state.js',
   'index.js',
   'admin-transport.js',
   'admin.js',
@@ -47,7 +50,7 @@ function timezoneHelpers(displayTimezone) {
 }
 
 function videoCardHelpers(overrides = {}) {
-  const context = { console, window: {}, ...overrides };
+  const context = { console, window: {}, YTLibraryClient: { image: path => '/' + path }, ...overrides };
   vm.runInNewContext(source('video-card.js'), context, { filename: 'video-card.js' });
   return context.window.YTLibraryVideoCard;
 }
@@ -508,24 +511,6 @@ test('admin formats service uptime as a stable ticking clock', () => {
   assert.equal(context.formatServiceUptime(-1000), '00:00:00');
 });
 
-test('detail navigation retains the active search state', () => {
-  const indexSource = source('index.js');
-
-  assert.match(indexSource, /let retainedSearchUrl = loadRetainedSearchUrl\(\);/);
-  assert.match(indexSource, /window\.sessionStorage\.getItem\('yt-library-retained-search-url'\)/);
-  assert.match(indexSource, /window\.sessionStorage\.setItem\('yt-library-retained-search-url', href\)/);
-  assert.match(indexSource, /rememberSearchUrl\(currentBrowserUrl\(\)\)/);
-  assert.match(indexSource, /setBrowserUrl\(retainedSearchUrl \|\| '\/search'\)/);
-  assert.match(
-    indexSource,
-    /searchNav\?\.addEventListener\('click', event => \{[\s\S]{0,120}handleSidebarLinkClick\(event, activateSearchNavigation\)/,
-  );
-  assert.doesNotMatch(
-    indexSource,
-    /if \(selected !== '__search__'\) search\.value = '';/,
-  );
-});
-
 test('history keeps search fields focused on occurrence results without showing facets', () => {
   const indexSource = source('index.js');
   const indexHtml = source('index.html');
@@ -611,18 +596,13 @@ test('playlist detail reuses the sidebar video search facets', () => {
 
 test('scoped searches surface incomplete results without caching their facet counts', async () => {
   const indexSource = source('index.js');
-  const fetchCollection = indexSource.slice(indexSource.indexOf('async function fetchVideoCollection('),
-    indexSource.indexOf('async function fetchChannelPlaylists('));
-  assert.match(fetchCollection, /const payload = await fetchViewData\(path\);\s*if \(payload.resultsIncomplete \|\| payload.pluginErrors\?\.length\) return payload;/);
   assert.equal((indexSource.match(/const pluginErrors = \[\.\.\.\(payload.pluginErrors \|\| \[\]\)\];/g) || []).length, 3);
   assert.match(indexSource, /if \(!payload.resultsIncomplete\) scheduleAdjacentPagePrefetch\(pageInfo, page => fetchVideoCollection/);
   const context = {
     pageSizeNumber: () => 100,
     remotePageInfo: (total, length, limit) => ({total, length, limit}),
-    viewDataCache: new Map(),
-    viewDataCacheLimit: 1,
-    cachedRequest: (cache, path, fetchData) => fetchData(),
-    fetch: async () => ({ok: false, status: 404, json: async () => ({message: 'Item missing'})}),
+    browserState: browserState(),
+    YTLibraryClient: { request: async () => ({ok: false, status: 404, json: async () => ({message: 'Item missing'})}) },
   };
   vm.createContext(context);
   vm.runInContext(namedFunctionSource(indexSource, 'remotePayloadPageInfo'), context);
@@ -711,11 +691,6 @@ test('foreground loads share the app loading status lifecycle', () => {
   assert.doesNotMatch(indexSource, /meta\.textContent = ['`]Loading /);
   assert.match(indexSource, /stopSearchProgress\(\);\s*empty\.hidden = true;\s*empty\.textContent = '';\s*const preserveHistoryChrome/);
   assert.match(source('index.html'), /<div id="empty"[^>]*><\/div>/);
-  assert.match(
-    indexSource,
-    /function scheduleAdjacentPagePrefetch[\s\S]{0,900}await withLoadingStatus\(\(\) => Promise\.all/,
-    'background page warming must share the visible loading status',
-  );
 });
 
 test('scroll pagination shows loading before rendering an already available page', async () => {
@@ -728,10 +703,10 @@ test('scroll pagination shows loading before rendering an already available page
   };
   const context = {
     loadingStatus: status, loadingStatusEpoch: 0, loadingStatusToken: 0,
-    activeLoadingStatusTokens: new Set(), pendingPageBoundaryLanding: 'top', renderGeneration: 0,
+    activeLoadingStatusTokens: new Set(), pendingPageBoundaryLanding: 'top', browserState: browserState({clearTimeout}),
     document: {hidden: false, createElement: () => ({setAttribute() {}})},
     window: {requestAnimationFrame: callback => frames.push(callback)},
-    cancelAdjacentPagePrefetch() {}, activeBrowserCollection: () => null,
+    activeBrowserCollection: () => null,
     selected: '__search__', data: null, title: {textContent: 'Previous page'}, meta: {textContent: ''},
   };
   const indexSource = source('index.js');
@@ -1039,7 +1014,6 @@ test('admin runtime polling owns queue controls and recovers on tab return', () 
   assert.match(adminSource, /function suspendAdminPage\(\)/);
   assert.match(adminSource, /function resumeAdminPage\(\)/);
   assert.match(adminSource, /disconnectAdminEventStreams\(\);/);
-  assert.match(adminSource, /state\.controller\?\.abort\(\);/);
   assert.match(adminSource, /window\.addEventListener\('pagehide', suspendAdminPage\)/);
   assert.match(adminSource, /window\.addEventListener\('pageshow', resumeAdminPage\)/);
   assert.match(adminSource, /document\.addEventListener\('freeze', suspendAdminPage\)/);
@@ -1054,10 +1028,6 @@ test('admin bounds unattended live logs and rebuilds streams after wake', () => 
   assert.match(adminSource, /const maxLiveLogRows = 500;/);
   assert.match(adminSource, /function trimLiveLogRows\(\)/);
   assert.match(adminSource, /logState\.rows\.splice\(maxLiveLogRows\)/);
-  assert.match(adminSource, /queueEventStream\?\.close\(\);/);
-  assert.match(adminSource, /logEventStream\?\.close\(\);/);
-  assert.match(adminSource, /if \(queueEventStream \|\| !adminPageIsActive\(\)\) return;/);
-  assert.match(adminSource, /if \(logEventStream \|\| !adminPageIsActive\(\)\) return;/);
   assert.match(adminSource, /if \(!adminPageIsActive\(\)\) return;/);
 });
 
@@ -1254,8 +1224,6 @@ test('admin log level selector uses cumulative verbosity with error as the defau
 
   assert.doesNotMatch(adminHtml, /All levels/);
   assert.match(adminHtml, /<option value="error" selected>Error<\/option>/);
-  assert.match(adminSource, /logSeverityRanks = Object\.freeze\(\{ info: 0, warn: 1, error: 2, debug: 3 \}\)/);
-  assert.match(adminSource, /return logRank <= selectedRank;/);
   assert.match(adminSource, /fields\.logLevelFilter\.value \|\| 'error'/);
 });
 
@@ -1549,12 +1517,7 @@ test('numbered browser pages navigate across scroll boundaries', () => {
 test('numbered browser pages cache and prefetch adjacent payloads', () => {
   const indexSource = source('index.js');
 
-  assert.match(indexSource, /function cachedRequest\(cache, key, load, maxEntries\)/);
-  assert.match(indexSource, /function scheduleAdjacentPagePrefetch\(pageInfo, fetchPage, additionalRequests = \[\]\)/);
-  assert.match(indexSource, /const pages = \[page \+ 1, page - 1\]/);
-  assert.match(indexSource, /Promise\.all\(\[[\s\S]*runRequests\(additionalRequests\)[\s\S]*runRequests\(pageRequests\)/);
-  assert.match(indexSource, /window\.setTimeout\(\(\) => void run\(\), 150\)/);
-  assert.match(indexSource, /async function fetchHistoryPage\(channelId = '', page = currentPage\)/);
+  assert.match(indexSource, /async function fetchHistoryPage\(channelId, page = currentPage, size = pageSizeNumber\(\)\)/);
   assert.match(indexSource, /function historyYearPagePrefetches\(channelId, rows\)/);
   assert.match(indexSource, /const shifts = historyActivityYearOffset > 0 \? \[1, -1\] : \[1\]/);
   assert.match(indexSource, /async function fetchOmniSearch\(query, page = currentPage\)/);
@@ -2296,9 +2259,7 @@ test('copying an entity ID supports HTTPS and the local HTTP app', async () => {
 test('shared cards prefer cached thumbnails, use safe remote artwork, and preserve progress', () => {
   const element = tag => ({tagName: tag, children: [], style: {}, classList: {add() {}},
     append(...children) { this.children.push(...children); }});
-  const context = {document: {createElement: element}, window: {}};
-  vm.runInNewContext(source('video-card.js'), context);
-  const create = context.window.YTLibraryVideoCard.create;
+  const {create} = videoCardHelpers({document: {createElement: element}});
   const local = create({thumbnailPath: 'thumbs/local.jpg', thumbnailUrl: 'https://example.test/art.jpg', progressVideo: {watch_progress_percent: 50}});
   assert.equal(local.children[0].children[0].src, '/thumbs/local.jpg');
   assert.equal(local.children[0].children[1].style.width, '50%');

@@ -12,7 +12,6 @@ import secrets
 import shutil
 import subprocess
 import sys
-import tempfile
 import threading
 from typing import Any
 import urllib.request
@@ -22,6 +21,7 @@ from packaging.version import Version
 
 from . import plugin_packages as packages
 from .config import configured_proxy, load_config, save_config
+from .plugin_storage import atomic_json, hosted_plugin_settings, plugin_config_path
 
 ROOT = packages.ROOT
 CATALOG_URL = "https://raw.githubusercontent.com/bobfoss/YTLibrary/main/plugins/catalog.json"
@@ -29,27 +29,14 @@ TERMINAL = {"succeeded", "failed"}
 ACTIONS = {"install", "update", "remove", "enable", "disable"}
 
 
-def maintenance_pending(config: dict[str, Any]) -> bool:
-    path = config.get("_config_path")
-    return bool(path and Installer(Path(str(path)).resolve().parent).maintenance())
-
-
-def atomic_json(path: Path, value: Any) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    descriptor, temporary = tempfile.mkstemp(prefix=".write-", dir=path.parent)
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-            json.dump(value, stream, ensure_ascii=False, indent=2)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary, path)
-    finally:
-        Path(temporary).unlink(missing_ok=True)
+def maintenance_pending() -> bool:
+    """The controller pauses this checkout, independent of the selected library."""
+    return Installer().maintenance()
 
 
 class Installer:
-    def __init__(self, root: Path = ROOT) -> None:
-        self.root = root.resolve()
+    def __init__(self, root: Path | None = None) -> None:
+        self.root = (root or ROOT).resolve()
         self.directory = self.root / ".plugin-manager"
         self.operation_path = self.directory / "operation.json"
         self.token = secrets.token_urlsafe(32)
@@ -74,13 +61,18 @@ class Installer:
         atomic_json(self.directory / op["id"] / "operation.json", op)
 
     def catalog(self, candidate: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Resolve the runtime catalog, or preview release additions against the bundle alone."""
         bundled = packages.validate_catalog(packages.read_json(self.root / "plugins/catalog.json"))
         cache = self.directory / "catalog.json"
         if not cache.exists() and candidate is None:
             return bundled
-        cached = packages.validate_catalog(candidate if candidate is not None else packages.read_json(cache))
-        by_id = {p["id"]: p for p in bundled["plugins"]}
-        for plugin in cached["plugins"]:
+        additions = packages.validate_catalog(candidate if candidate is not None else packages.read_json(cache))
+        return self._merge_catalog(bundled, additions)
+
+    @staticmethod
+    def _merge_catalog(current: dict[str, Any], additions: dict[str, Any]) -> dict[str, Any]:
+        by_id = {p["id"]: p for p in current["plugins"]}
+        for plugin in additions["plugins"]:
             prior = by_id.get(plugin["id"])
             if prior:
                 if (plugin["distribution"], plugin["repository_url"]) != (prior["distribution"], prior["repository_url"]):
@@ -113,8 +105,8 @@ class Installer:
         with self.lock:
             if self.busy():
                 raise packages.PackageError("Wait for active maintenance before refreshing the catalog")
-            merged = self.catalog(candidate)
-            atomic_json(self.directory / "catalog.json", merged)
+            merged = self._merge_catalog(self.catalog(), candidate)
+            atomic_json(self.directory / "catalog.json", merged, max_bytes=packages.MAX_JSON_BYTES)
 
     def supported(self) -> bool:
         return (os.name == "nt" and self.running_config_matches_controller
@@ -127,33 +119,39 @@ class Installer:
         inventory = packages.installed_inventory()
         plugins = []
         for plugin in catalog["plugins"]:
-            matches = [p for p in inventory if p["id"] == plugin["id"] or p["distribution"] == plugin["distribution"]]
-            installed = matches[0] if len(matches) == 1 else None
+            reason = ""
+            try:
+                installed = packages.installed_plugin(plugin, inventory)
+            except packages.PackageError as exc:
+                installed = None
+                reason = str(exc)
             releases = sorted(plugin["releases"], key=lambda r: Version(r["version"]), reverse=True)
             compatible = [r for r in releases if not packages.compatibility_errors(
                 r, plugin_api=PLUGIN_API_VERSION, browser_api=2, features=PLUGIN_HOST_FEATURES)]
             latest = compatible[0] if compatible else None
-            reason = ""
             if not self.supported():
                 reason = "Automatic maintenance requires Windows, this checkout's .venv, and its standard configured service. Other launches use manual pip installation."
-            elif len(matches) > 1:
-                reason = "Conflicting installed identities; resolve manually."
             elif installed and installed["protected"]:
                 reason = "Development/unknown-origin install: Update and Remove are protected. Manage code in its source checkout."
-            elif not latest:
+            elif not latest and not reason:
                 reason = "; ".join(packages.compatibility_errors(releases[0], plugin_api=PLUGIN_API_VERSION,
                     browser_api=2, features=PLUGIN_HOST_FEATURES)) if releases else "No published package yet."
             plugin_config = config.get("plugins", {}).get(plugin["id"], {})
+            try:
+                config_file = plugin_config_path(config, plugin["id"], plugin_config) if plugin_config else ""
+            except ValueError as exc:
+                config_file = ""
+                reason = str(exc)
             can_update = bool(installed and latest and Version(latest["version"]) > Version(installed["version"]))
             if can_update and not reason and not any(r["version"] == installed["version"] for r in releases):
                 reason = "Installed version has no approved rollback wheel; update manually."
             plugins.append({**plugin, "releases": releases, "installed": installed,
                             "latest": latest, "enabled": plugin_config.get("enabled") is True,
-                            "config_path": plugin_config.get("config", ""), "reason": reason,
-                            "can_install": bool(not matches and latest and not reason),
+                            "config_path": config_file, "reason": reason,
+                            "can_install": bool(not installed and latest and not reason),
                             "can_update": bool(can_update and not reason),
                             "can_remove": bool(installed and not installed["protected"] and self.supported()),
-                            "can_toggle": bool(installed and len(matches) == 1 and self.supported()),
+                            "can_toggle": bool(installed and self.supported()),
                             "runtime": next((s for s in statuses if s["id"] == plugin["id"]), None)})
         operation = self.operation()
         public = {key: operation[key] for key in ("id", "action", "plugin_id", "version", "state", "message", "updated_at") if key in operation} if operation else None
@@ -166,10 +164,7 @@ class Installer:
         plugin = next((p for p in catalog["plugins"] if p["id"] == op["plugin_id"]), None)
         if not plugin:
             raise packages.PackageError("Unknown catalog plugin")
-        matches = [p for p in packages.installed_inventory() if p["id"] == plugin["id"] or p["distribution"] == plugin["distribution"]]
-        if len(matches) > 1 or (matches and (matches[0]["id"], matches[0]["distribution"]) != (plugin["id"], plugin["distribution"])):
-            raise packages.PackageError("Conflicting installed plugin identities")
-        installed = matches[0] if matches else None
+        installed = packages.installed_plugin(plugin, packages.installed_inventory())
         if (installed["version"] if installed else "") != op["expected_version"]:
             raise packages.PackageError("Installed version changed; reload Admin and try again")
         action = op["action"]
@@ -249,9 +244,12 @@ class Installer:
                 packages.verify_release_wheel(stage / rollback["wheel"]["filename"], plugin, rollback)
             plan = packages.prepare(self.catalog(), plugin["id"], op["version"], stage / "wheels",
                                     proxy=proxy, stage_dependencies=True)
+        environment = packages.environment_snapshot()
+        if plan is not None and plan["environment"] != environment:
+            raise packages.PackageError("Environment changed during preparation; retry against the new state")
         self.transition(op, "prepared", "Packages verified; pausing workers before maintenance",
                         stage=str(stage.relative_to(self.directory)), plugin=plugin, plan=plan,
-                        rollback=rollback, previous_config=previous, environment=packages.environment_snapshot())
+                        rollback=rollback, previous_config=previous, environment=environment)
 
     def arm(self, operation_id: str) -> None:
         op = self.get(operation_id)
@@ -276,28 +274,28 @@ class Installer:
         if restore and prior is None:
             entries.pop(op["plugin_id"], None)
         else:
-            if not entry.get("config"):
-                data_root = Path(str(config.get("plugin_data_directory") or "plugin-data"))
-                if not data_root.is_absolute():
-                    data_root = self.root / data_root
-                path = data_root / op["plugin_id"] / "config.json"
-                if not path.exists():
-                    atomic_json(path, (op.get("plan") or {}).get("config_template", {}))
-                entry["config"] = str(path)
+            entry = hosted_plugin_settings(
+                config, op["plugin_id"], entry, template=(op.get("plan") or {}).get("config_template"),
+            )
             entry.update(enabled=enabled, name=op["plugin"]["name"])
             entries[op["plugin_id"]] = entry
         config["plugins"] = entries
         save_config(config)
 
-    def bootstrap(self) -> None:
-        """Called only by the service entry point, before CLI/server/plugin imports."""
+    def bootstrap(self) -> bool:
+        """Apply once before plugin imports. Return whether settings need reloading."""
         op = self.operation()
         if not op or op["state"] not in {"armed", "applying"}:
-            return
+            return False
+        if not self.supported():
+            raise SystemExit(
+                "Pending plugin maintenance requires the standard configured service. "
+                "Use scripts/service.ps1 start or restart from this checkout before launching another library."
+            )
         if op["state"] == "applying":
             self.configure(op, enabled=False)
             self.transition(op, "failed", "Maintenance was interrupted. Plugin kept disabled; inspect installed code before retrying. Data retained.")
-            return
+            return True
         changed = False
         try:
             self.selected(op)
@@ -343,17 +341,18 @@ class Installer:
                 except Exception:
                     rollback_message = "Automatic package recovery failed. Plugin kept disabled; manual repair required."
             self.transition(op, "failed", f"{type(exc).__name__}: maintenance failed. {rollback_message}")
+        return True
 
     def verify(self, operation_id: str, base_url: str) -> None:
         op = self.get(operation_id)
         if op["state"] != "verifying":
             raise packages.PackageError(op.get("message", "Maintenance did not reach verification"))
-        matches = [p for p in packages.installed_inventory() if p["id"] == op["plugin_id"]]
+        installed = packages.installed_plugin(op["plugin"], packages.installed_inventory())
         expected = op["version"] if op["action"] in {"install", "update"} else op["expected_version"]
         if op["action"] == "remove":
-            if matches:
+            if installed:
                 raise packages.PackageError("Plugin distribution is still installed")
-        elif len(matches) != 1 or matches[0]["version"] != expected:
+        elif not installed or installed["version"] != expected:
             raise packages.PackageError("Installed version differs from the requested result")
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         with opener.open(base_url.rstrip("/") + "/api/admin/status?include_logs=0&queue_limit=0", timeout=30) as response:
@@ -372,6 +371,7 @@ def main() -> int:
     parser.add_argument("--url", default="")
     args = parser.parse_args()
     installer = Installer()
+    op = None
     try:
         op = installer.get(args.operation_id)
         if args.action == "state":
@@ -383,16 +383,23 @@ def main() -> int:
         elif args.action == "verify":
             installer.verify(args.operation_id, args.url)
         elif args.action == "finish":
+            if op["state"] != "verifying":
+                raise packages.PackageError("Operation did not reach verification")
             installer.transition(op, "succeeded", "Complete. Service verified; prior queue intent restored. Plugin configuration and data retained.")
         elif op["state"] not in TERMINAL:
             installer.transition(op, "failed", "Service controller could not complete maintenance. Check this operation's controller.log and run service.ps1 start to recover queue intent.")
         return 0
     except Exception as exc:
-        if args.action != "state":
-            op = installer.get(args.operation_id)
-            if op["state"] not in TERMINAL:
-                message = str(exc) if isinstance(exc, packages.PackageError) else f"{type(exc).__name__}: preparation failed; packages not changed"
-                installer.transition(op, "failed", message)
+        if op is not None and args.action != "state":
+            current = installer.operation()
+            if current and current["id"] == op["id"] and current["state"] not in TERMINAL:
+                if isinstance(exc, packages.PackageError):
+                    message = str(exc)
+                elif current["state"] == "verifying":
+                    message = f"{type(exc).__name__}: service verification failed; inspect plugin status before retrying"
+                else:
+                    message = f"{type(exc).__name__}: maintenance failed; inspect the operation log before retrying"
+                installer.transition(current, "failed", message)
         print(str(exc) if isinstance(exc, packages.PackageError) else type(exc).__name__, file=sys.stderr)
         return 1
 

@@ -2,6 +2,11 @@
 .venv/
 __pycache__/
 *.py[cod]
+.coverage
+.coverage.*
+coverage.json
+htmlcov/
+node_modules/
 
 # Local app state and generated caches
 *.sqlite3

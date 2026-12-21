@@ -1,0 +1,10 @@
+{
+  "private": true,
+  "scripts": {
+    "test": "node --test documents.test.js"
+  },
+  "devDependencies": {
+    "istanbul-lib-instrument": "6.0.3",
+    "jsdom": "26.1.0"
+  }
+}

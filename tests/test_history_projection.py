@@ -5,11 +5,28 @@ import urllib.parse
 from unittest.mock import Mock
 from yt_library import server
 
-from yt_library.history_projection import exclusive_history_providers, normalize_events
+from yt_library.history import history_match_type_for_identity, history_source_type_for_identity
+from yt_library.history_projection import exclusive_history_providers, normalize_events, prepare_search_history
 from yt_library.plugins import PluginManager
 from yt_library.queries import history_activity_data, history_search_data, omni_search_data
 from tests.support import migrated_connection
 from tests.test_plugins import FakeEntryPoint, FakePlugin
+
+
+class HistoryIdentityTests(unittest.TestCase):
+    def test_every_evidence_combination_including_zero_ordinal(self) -> None:
+        for identity, source, match in (
+            (("A", "T", 0), "takeout_my_activity_youtube", "video_id_time_date"),
+            (("A", "T", None), "takeout_my_activity", "video_id_time"),
+            (("A", None, 0), "my_activity_youtube", "video_id_date"),
+            ((None, "T", 0), "takeout_youtube", "video_id_date"),
+            (("A", None, None), "my_activity", "my_activity_only"),
+            ((None, "T", None), "takeout", "takeout_only"),
+            ((None, None, 0), "youtube", "youtube_only"),
+        ):
+            with self.subTest(identity=identity):
+                self.assertEqual(history_source_type_for_identity(*identity), source)
+                self.assertEqual(history_match_type_for_identity(*identity), match)
 
 
 class HistoryProjectionTests(unittest.TestCase):
@@ -129,11 +146,24 @@ class HistoryProjectionTests(unittest.TestCase):
 
     def test_normalization_rejects_ambiguous_time_ids_and_unsafe_links(self):
         for row in [self.event('bad', '2026-11-22T12:00:00'), self.event('bad', video_id='invalid'),
-                    self.event('bad', url='javascript:alert(1)'), self.event('bad', watch_date='2026-13-01')]:
+                    self.event('bad', url='javascript:alert(1)'), self.event('bad', watch_date='2026-13-01'),
+                    self.event('bad', watch_date='2026-1-2')]:
             with self.assertRaises(ValueError):
                 normalize_events('music', [row])
         with self.assertRaises(ValueError):
             normalize_events('music', [self.event('same'), self.event('same')])
+
+    def test_provider_identity_needs_a_label_and_date_only_matches_have_no_exact_listen(self):
+        self.conn.execute("DELETE FROM history_events WHERE event_id<>'date-only'")
+        self.conn.execute("INSERT INTO my_activity_watch_events(event_id,video_id,watched_at) VALUES ('a','abcdefghijk','2026-11-21T13:00:00Z')")
+        self.conn.execute("UPDATE history_events SET my_activity_event_id='a' WHERE event_id='date-only'")
+        events = normalize_events("example", [
+            self.event("date", activity_id="a", watch_date="2026-11-21"),
+            self.event("unidentified", video_id=""), self.event("unlabelled", video_id="12345678901", label=""),
+        ])
+        _, providers, represented = prepare_search_history(self.conn, events)
+        self.assertEqual(providers, {"abcdefghijk": {"id": "example", "label": "Music"}})
+        self.assertEqual(represented, {})
 
     def test_search_labels_exclusive_provider_history_using_shared_matching(self):
         self.conn.execute("DELETE FROM history_events WHERE event_id<>'existing'")
@@ -198,6 +228,7 @@ class HistoryProjectionTests(unittest.TestCase):
             'watch_progress_percent': 65,
         }})
         self.assertEqual(plugin.context.library_watch_summaries([]), {})
+        self.assertEqual(plugin.context.library_watch_summaries([self.event("absent", video_id="unindexed01")]), {})
         with self.assertRaises(ValueError):
             plugin.context.library_watch_summaries([self.event('bad', video_id='invalid')])
         self.assertEqual(self.conn.execute('SELECT COUNT(*) FROM history_events').fetchone()[0], 4)

@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
 import http.cookiejar
 import os
 import tempfile
+import threading
 import time
-from dataclasses import dataclass
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -44,17 +48,80 @@ class CookieFileError(ValueError):
     """Raised when a proposed cookie file is missing or invalid."""
 
 
-def _load_cookie_jar(path: Path) -> http.cookiejar.MozillaCookieJar:
+# Only the final check and replacement are serialized, never an HTTP request or jar save.
+_PUBLISH_LOCK = threading.Lock()
+
+
+@dataclass(frozen=True)
+class CookieFileVersion:
+    file_id: int
+    modified_ns: int
+    digest: bytes = field(repr=False)
+
+
+def cookie_content_digest(path: Path) -> bytes:
+    return hashlib.sha256(path.read_bytes()).digest()
+
+
+def cookie_version(path: Path) -> CookieFileVersion:
+    info = path.stat()
+    return CookieFileVersion(info.st_ino, info.st_mtime_ns, cookie_content_digest(path))
+
+
+def _publish_cookie_file(
+    staged: Path,
+    target: Path,
+    *,
+    expected: CookieFileVersion | None = None,
+) -> bool:
+    """Admin replaces unconditionally; a session may replace only its original export."""
+    with _PUBLISH_LOCK:
+        if expected is not None:
+            try:
+                if cookie_version(target) != expected:
+                    return False
+            except OSError:
+                return False
+        os.replace(staged, target)
+        return True
+
+def save_rotated_cookies(
+    jar: http.cookiejar.MozillaCookieJar, path: Path, version: CookieFileVersion,
+) -> bool:
+    """Do not recreate an export or parent removed while the session was active."""
+    if not path.is_file():
+        return False
+    with _stage_cookie_file(path) as staged:
+        jar.save(str(staged), ignore_discard=True, ignore_expires=False)
+        return _publish_cookie_file(staged, path, expected=version)
+
+
+@contextmanager
+def _stage_cookie_file(path: Path) -> Iterator[Path]:
+    with tempfile.NamedTemporaryFile(
+        prefix=f".{path.name}.", suffix=".tmp", dir=path.parent, delete=False,
+    ) as handle:
+        staged = Path(handle.name)
+    try:
+        yield staged
+    finally:
+        staged.unlink(missing_ok=True)
+
+
+def read_netscape_jar(
+    path: Path, *, include_expired: bool,
+) -> http.cookiejar.MozillaCookieJar:
     jar = http.cookiejar.MozillaCookieJar(str(path))
     try:
-        jar.load(ignore_discard=True, ignore_expires=True)
-    except (OSError, http.cookiejar.LoadError) as exc:
-        raise CookieFileError(f"Invalid Netscape cookie file: {exc}") from exc
+        jar.load(ignore_discard=True, ignore_expires=include_expired)
+    except (http.cookiejar.LoadError, UnicodeError):
+        # LoadError can contain the entire malformed row.
+        raise http.cookiejar.LoadError("Invalid Netscape cookie file.") from None
     return jar
 
 
-def _matches_expected_domain(domain: str, expected_domains: tuple[str, ...]) -> bool:
-    normalized = domain.lstrip(".").casefold()
+def matches_cookie_domain(domain: str, expected_domains: tuple[str, ...]) -> bool:
+    normalized = (domain or "").lstrip(".").casefold()
     return any(
         normalized == expected.casefold()
         or normalized.endswith("." + expected.casefold())
@@ -62,22 +129,21 @@ def _matches_expected_domain(domain: str, expected_domains: tuple[str, ...]) -> 
     )
 
 
-def _detected_cookie_services(path: Path, expected_kind: str) -> list[str]:
-    jar = _load_cookie_jar(path)
+def _detected_cookie_services(jar: http.cookiejar.CookieJar, expected_kind: str) -> list[str]:
     return [
         service.label
         for kind, service in COOKIE_CONFIG.items()
         if kind != expected_kind
         and any(
-            _matches_expected_domain(cookie.domain, service.expected_domains)
+            matches_cookie_domain(cookie.domain, service.expected_domains)
             for cookie in jar
         )
     ]
 
 
-def _cookie_service_error(path: Path, expected_kind: str) -> str:
+def _cookie_service_error(jar: http.cookiejar.CookieJar, expected_kind: str) -> str:
     expected = COOKIE_CONFIG[expected_kind]
-    detected = _detected_cookie_services(path, expected_kind)
+    detected = _detected_cookie_services(jar, expected_kind)
     if detected:
         return (
             f"Cookie export appears to belong to {detected[0]}, "
@@ -93,6 +159,8 @@ def _cookie_service_error(path: Path, expected_kind: str) -> str:
 def cookie_file_status(
     path: Path,
     expected_domains: tuple[str, ...],
+    *,
+    expected_kind: str = "",
 ) -> dict[str, Any]:
     status: dict[str, Any] = {
         "configuredPath": str(path),
@@ -105,22 +173,22 @@ def cookie_file_status(
         "modifiedAt": "",
         "message": "Cookie file has not been provided.",
     }
-    if not path.is_file():
+    if not status["exists"]:
         return status
     try:
         status["modifiedAt"] = time.strftime(
             "%Y-%m-%dT%H:%M:%SZ",
             time.gmtime(path.stat().st_mtime),
         )
-        jar = _load_cookie_jar(path)
-    except (CookieFileError, OSError) as exc:
+        jar = read_netscape_jar(path, include_expired=True)
+    except OSError as exc:
         status["message"] = str(exc)
         return status
     now = time.time()
     matching = [
         cookie
         for cookie in jar
-        if _matches_expected_domain(cookie.domain, expected_domains)
+        if matches_cookie_domain(cookie.domain, expected_domains)
     ]
     unexpired = [
         cookie
@@ -137,7 +205,10 @@ def cookie_file_status(
         }
     )
     if not matching:
-        status["message"] = "The file contains no cookies for the expected service."
+        status["message"] = (
+            _cookie_service_error(jar, expected_kind) if expected_kind in COOKIE_CONFIG
+            else "The file contains no cookies for the expected service."
+        )
     elif not unexpired:
         status["message"] = "All matching cookies with expiry dates have expired."
     else:
@@ -164,31 +235,12 @@ def replace_cookie_file(
         raise CookieFileError("Expected a Netscape HTTP Cookie File export.")
 
     path.parent.mkdir(parents=True, exist_ok=True)
-    handle = tempfile.NamedTemporaryFile(
-        mode="w",
-        encoding="utf-8",
-        newline="\n",
-        prefix=f".{path.name}.",
-        suffix=".tmp",
-        dir=path.parent,
-        delete=False,
-    )
-    temp_path = Path(handle.name)
-    try:
-        with handle:
-            handle.write(text)
-            if not text.endswith("\n"):
-                handle.write("\n")
-        status = cookie_file_status(temp_path, expected_domains)
+    with _stage_cookie_file(path) as temp_path:
+        if not text.endswith("\n"):
+            text += "\n"
+        temp_path.write_text(text, encoding="utf-8", newline="\n")
+        status = cookie_file_status(temp_path, expected_domains, expected_kind=expected_kind)
         if not status["valid"]:
-            message = (
-                _cookie_service_error(temp_path, expected_kind)
-                if expected_kind in COOKIE_CONFIG
-                else status["message"]
-            )
-            raise CookieFileError(message)
-        os.replace(temp_path, path)
-    finally:
-        if temp_path.exists():
-            temp_path.unlink()
+            raise CookieFileError(status["message"])
+        _publish_cookie_file(temp_path, path)
     return cookie_file_status(path, expected_domains)

@@ -11,6 +11,11 @@ FTS_MARK_START = "\ufdd0"
 FTS_MARK_END = "\ufdd1"
 
 
+def contains_search_term(value: str | None, folded_term: str) -> bool:
+    """Match the original field with the highlighter's Unicode rules, not SQLite's ASCII lower()."""
+    return folded_term in (value or "").casefold()
+
+
 def marked_segments(value: str, start: str = FTS_MARK_START, end: str = FTS_MARK_END) -> list[dict]:
     """Convert FTS delimiters into text and match flags."""
     segments = []
@@ -84,9 +89,6 @@ def normalize_search_hit(hit: Mapping, *, require_target: bool = False) -> dict:
     ]}
 
 
-_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
-
-
 def native_search_hits(kind: str, row: Mapping, query: str, fields: set[str], *, history: bool = False) -> list[dict]:
     """Describe the matching native fields of one hydrated result."""
     term = query.strip().casefold()
@@ -129,7 +131,7 @@ def native_search_hits(kind: str, row: Mapping, query: str, fields: set[str], *,
         if field not in fields:
             continue
         for value in dict.fromkeys(value for value in values if value):
-            segments = text_segments(value, [term], fold=lambda text: text.translate(_ASCII_LOWER))
+            segments = text_segments(value, [term])
             if any(segment.get("match") for segment in segments):
                 if field == "descriptions":
                     hits.extend({"field": field, "segments": line} for line in matching_lines(segments))

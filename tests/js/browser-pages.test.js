@@ -9,7 +9,7 @@ function setup() {
     document:{createElement:()=>{const node={dataset:{},remove(){this.removed=true;}};nodes.push(node);return node;}},
     title:{}, meta:{}, empty:{}, viewContext:{replaceChildren(){}},
     grid:{replaceChildren(...children){this.children=children;}},
-    pageConfig:{},window:{location:{search:'?value=one'}},renderGeneration:1,
+    pageConfig:{},window:{location:{search:'?value=one'}},browserState:{generation:1},
     browserPluginStatus:()=>({browserPage:{path:'/example',label:'Example'}}),
     browserPluginHost:()=>({}),hidePager(){},
   };
@@ -26,7 +26,7 @@ test('page navigation reuses its root and unmount aborts the plugin lifetime',as
   const {context,nodes}=setup();let mounts=0,updates=0,destroys=0,signal;
   const plugin={id:'example',page:{mount:(_root,host)=>{mounts++;signal=host.signal;return {update:()=>updates++,destroy:()=>destroys++};}}};
   await context.renderBrowserPage(plugin,1);
-  context.renderGeneration=2;context.window.location.search='?value=two';
+  context.browserState.generation=2;context.window.location.search='?value=two';
   await context.renderBrowserPage(plugin,2);
   assert.equal(mounts,1);assert.equal(updates,2);assert.equal(nodes.length,1);
   context.unmountBrowserPage();assert.equal(destroys,1);assert.equal(signal.aborted,true);assert.equal(nodes[0].removed,true);
@@ -46,7 +46,7 @@ test('page failures are contained in the shell',async()=>{
 
 test('page preferences use query POSTs and serialize rapid saves',async()=>{
   const {context}=setup();const requests=[];let host;
-  context.fetch=(url,options)=>new Promise(resolve=>requests.push({url,options,resolve}));
+  context.YTLibraryClient={request:(url,options)=>new Promise(resolve=>requests.push({url,options,resolve}))};
   await context.renderBrowserPage({id:'example',page:{mount:(_root,value)=>{host=value;return {update(){}};}}},1);
   const first=host.savePreferences({period:'week'});
   const second=host.savePreferences({period:'month'});

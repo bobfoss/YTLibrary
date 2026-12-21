@@ -84,7 +84,8 @@ def build_release(repository: Path, catalog_path: Path, plugin_id: str, destinat
         wheel, = output.glob("*.whl")
         sdist, = output.glob("*.tar.gz")
         details = inspect_wheel(wheel)
-        if details["id"] != plugin_id or details["version"] != version:
+        if (details["id"] != plugin_id or details["distribution"] != plugin["distribution"]
+                or details["version"] != version):
             raise ValueError("Built wheel identity differs from project metadata")
         with tarfile.open(sdist, "r:gz") as source_archive:
             names = source_archive.getnames()

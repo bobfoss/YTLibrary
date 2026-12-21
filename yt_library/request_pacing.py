@@ -56,29 +56,33 @@ class RequestPacer:
         maximum_delay: float = 0.0,
         *,
         monotonic=time.monotonic,
-        sleep=time.sleep,
+        sleep: Callable[[float], object] | None = None,
         uniform=random.uniform,
     ) -> None:
-        self.minimum_delay = max(0.0, minimum_delay)
-        self.maximum_delay = max(self.minimum_delay, maximum_delay)
+        self._condition = threading.Condition()
         self._monotonic = monotonic
-        self._sleep = sleep
+        self._sleep = sleep or self._condition.wait
         self._uniform = uniform
-        self._lock = threading.Lock()
         self._next_request_at: float | None = None
+        self.configure(minimum_delay, maximum_delay)
+
+    def configure(self, minimum_delay: float, maximum_delay: float) -> None:
+        """Honor an existing reservation while throttled; release everyone when disabled."""
+        with self._condition:
+            self.minimum_delay = max(0.0, minimum_delay)
+            self.maximum_delay = max(self.minimum_delay, maximum_delay)
+            if self.maximum_delay == 0:
+                self._next_request_at = None
+                self._condition.notify_all()
 
     def wait(self) -> None:
-        if self.maximum_delay <= 0.0:
-            return
-        with self._lock:
-            now = self._monotonic()
-            if self._next_request_at is not None and now < self._next_request_at:
-                self._sleep(self._next_request_at - now)
+        with self._condition:
+            while self.maximum_delay > 0:
                 now = self._monotonic()
-            self._next_request_at = now + self._uniform(
-                self.minimum_delay,
-                self.maximum_delay,
-            )
+                if self._next_request_at is None or now >= self._next_request_at:
+                    self._next_request_at = now + self._uniform(self.minimum_delay, self.maximum_delay)
+                    return
+                self._sleep(self._next_request_at - now)
 
 
 _YOUTUBE_REQUEST_HOSTS = (
@@ -98,16 +102,14 @@ _request_pacer = RequestPacer()
 
 
 def configure_request_pacing(config: dict[str, Any]) -> None:
-    global _request_pacer
-    throttle_requests = configured_dispatch_mode(config) == "throttle"
-    request_range = configured_request_delay_range(config)
-    if not throttle_requests:
-        request_range = (0.0, 0.0)
-    _request_pacer = RequestPacer(*request_range)
+    if configured_dispatch_mode(config) == "throttle":
+        _request_pacer.configure(*configured_request_delay_range(config))
+    else:
+        _request_pacer.configure(0.0, 0.0)
 
 
 def pace_outbound_request() -> None:
-    """Apply the configured global request gate to a non-urllib client."""
+    """Apply the shared process budget at a request boundary."""
 
     _request_pacer.wait()
 
@@ -134,7 +136,7 @@ def open_with_request_pacing(
     if is_youtube_request_url(request.full_url) or is_archivarix_request_url(
         request.full_url
     ):
-        _request_pacer.wait()
+        pace_outbound_request()
     source = urllib.parse.urlsplit(request.full_url).hostname or "Remote server"
     try:
         response = opener.open(request, timeout=timeout)

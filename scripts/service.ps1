@@ -14,6 +14,12 @@ When a call encounters an active operation, it emits a warning before waiting
 and reports the lock wait plus any known operation ID, action, and stage in the
 returned result. Restart intent is persisted before shutdown so a later start
 can finish an interrupted restart and restore a previously running queue.
+Saved intent is scoped to the configured library. The status result separates
+observed QueueRunning from verified QueueShouldRun. A live pause supersedes
+older running flags except during proxy hold or interrupted recovery. Legacy
+records and pre-identity listeners do not authorize automatic queue startup.
+If upgrading from one, check Admin and explicitly start the queue if needed.
+Stop the current library before changing the configured database or listener.
 
 Mutating operations write transitions and failures to the bounded rolling
 .codex\service-logs\service-control.log. The current service run writes to the
@@ -157,7 +163,7 @@ function Set-ServiceQueueIntent {
     )
 
     $value = if ($ShouldRun) { "running" } else { "stopped" }
-    $null = Invoke-ServiceRuntime -Arguments @("queue-intent", $value, "--source", $Source)
+    $null = Invoke-ServiceRuntime -Arguments @("queue-intent", $value, "--source", $Source, "--library-id", $serviceConfig.LibraryId)
 }
 
 function Get-ServiceQueueIntent {
@@ -166,7 +172,7 @@ function Get-ServiceQueueIntent {
     }
     try {
         $state = Get-Content -LiteralPath $queueIntentPath -Raw | ConvertFrom-Json
-        return [bool](Get-ObjectValue $state "queueShouldRun" $false)
+        return Test-QueueRequest $state "queueShouldRun"
     }
     catch {
         Write-ControlLog "WARN" "Could not read durable queue intent: $($_.Exception.Message)"
@@ -192,6 +198,68 @@ function Get-ObjectValue {
         return $Default
     }
     return $property.Value
+}
+
+function Test-LibraryRecord {
+    param([object]$Record)
+
+    $id = Get-ObjectValue $Record "libraryId" $null
+    return $id -is [string] -and $id -ceq $serviceConfig.LibraryId
+}
+
+function Test-QueueRequest {
+    param([object]$Record, [string]$Property)
+
+    $requested = Get-ObjectValue $Record $Property $false
+    return $requested -is [bool] -and $requested -and (Test-LibraryRecord $Record)
+}
+
+function Test-RestartQueue {
+    param([object]$RecoveryState)
+    return Test-QueueRequest $RecoveryState "queueWasRunning"
+}
+
+function Get-QueuePlan {
+    param([object]$Status, [object]$RecoveryState)
+
+    $verified = Test-LibraryRecord (Get-ObjectValue $Status "service" $null)
+    $running = Get-ObjectValue $Status "workerQueueRunning" $false
+    if ($running -isnot [bool]) { throw "Invalid worker queue status" }
+    # An online, idle queue supersedes the last observed running flag.
+    # An interrupted restart or blocked proxy still has work to restore.
+    $proxyBlock = Get-ObjectValue $Status "proxyBlock" $null
+    $useDurable = $null -eq $Status -or ($verified -and [bool](Get-ObjectValue $proxyBlock "blocked" $false))
+    $pending = if (Test-LibraryRecord $RecoveryState) {
+        Test-RestartQueue $RecoveryState
+    }
+    else {
+        $useDurable -and (Get-ServiceQueueIntent)
+    }
+    return [pscustomobject]@{
+        LibraryId = $serviceConfig.LibraryId
+        Verified = $verified
+        Running = $running
+        Pending = $pending
+        ShouldRun = ($verified -and $running) -or $pending
+        Count = if ($null -ne $Status) { [int]$Status.workerQueueCount } else { Get-PersistentQueueCount }
+    }
+}
+
+function Assert-ServiceTarget {
+    param([object]$Status, [switch]$AllowLegacy)
+
+    $service = Get-ObjectValue $Status "service" $null
+    if (Test-LibraryRecord $service) {
+        return
+    }
+    if ($AllowLegacy -and $null -ne $service -and $null -eq $service.PSObject.Properties["libraryId"]) {
+        return
+    }
+    throw "Cannot verify the selected library at $($serviceConfig.BaseUrl). Check the controller configuration and running listener."
+}
+
+function Get-ServiceHeaders {
+    return @{ $serviceConfig.LibraryHeader = $serviceConfig.LibraryId }
 }
 
 function Write-RecoveryState {
@@ -230,6 +298,7 @@ function New-RestartRecoveryState {
     $now = (Get-Date).ToUniversalTime().ToString("o")
     $state = [pscustomobject][ordered]@{
         operationId = [guid]::NewGuid().ToString()
+        libraryId = $serviceConfig.LibraryId
         action = "restart"
         controllerPid = $PID
         oldPid = $OldPid
@@ -269,77 +338,41 @@ function Update-RecoveryState {
 function Clear-RecoveryState {
     param([object]$State)
 
-    if (Test-Path -LiteralPath $recoveryStatePath -PathType Leaf) {
-        Remove-Item -LiteralPath $recoveryStatePath -Force
-    }
-    if ($null -ne $State) {
+    if ($null -ne $State -and (Test-LibraryRecord $State)) {
+        if (Test-Path -LiteralPath $recoveryStatePath -PathType Leaf) {
+            Remove-Item -LiteralPath $recoveryStatePath -Force
+        }
         Write-ControlLog "INFO" "Cleared restart recovery operation $($State.operationId)."
     }
 }
 
 function Get-ServiceConfiguration {
-    $config = [pscustomobject]@{}
-    if (Test-Path -LiteralPath $configPath) {
-        $config = Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json
+    if (-not (Test-Path -LiteralPath $venvPython -PathType Leaf)) {
+        throw "Project venv Python was not found: $venvPython"
     }
-
-    $bindHost = [string](Get-ObjectValue $config "host" "127.0.0.1")
-    $port = [int](Get-ObjectValue $config "port" 8765)
-    $databaseSetting = [string](Get-ObjectValue $config "database" "yt_library.sqlite3")
-    $databasePath = if ([System.IO.Path]::IsPathRooted($databaseSetting)) {
-        [System.IO.Path]::GetFullPath($databaseSetting)
-    }
-    else {
-        [System.IO.Path]::GetFullPath((Join-Path $repoRoot $databaseSetting))
-    }
-    $probeHost = if ($bindHost -in @("0.0.0.0", "::")) { "127.0.0.1" } else { $bindHost }
-    $uriHost = if ($probeHost.Contains(":")) { "[$probeHost]" } else { $probeHost }
-
-    return [pscustomobject]@{
-        BindHost = $bindHost
-        Port = $port
-        BaseUrl = "http://${uriHost}:$port"
-        DatabasePath = $databasePath
-    }
+    return Invoke-ServiceRuntime -Arguments @("target", "--config", $configPath) | ConvertFrom-Json
 }
-
-$serviceConfig = Get-ServiceConfiguration
 
 function Get-WindowsServiceRecord {
     return Get-CimInstance -ClassName Win32_Service -Filter "Name='$windowsServiceName'" -ErrorAction SilentlyContinue
 }
 
 function Get-PersistentQueueCount {
-    if (
-        -not (Test-Path -LiteralPath $venvPython -PathType Leaf) -or
-        -not (Test-Path -LiteralPath $serviceConfig.DatabasePath -PathType Leaf)
-    ) {
-        return 0
-    }
-
-    $query = @'
-import sqlite3
-import sys
-
-connection = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True, timeout=5)
-try:
-    print(connection.execute("SELECT COUNT(*) FROM worker_queue").fetchone()[0])
-finally:
-    connection.close()
-'@
-    try {
-        $value = & $venvPython -c $query $serviceConfig.DatabasePath 2>$null
-        if ($LASTEXITCODE -eq 0 -and $null -ne $value) {
-            return [int]$value
-        }
-    }
-    catch {
-        Write-Verbose "Persistent queue count unavailable: $($_.Exception.Message)"
-    }
-    return 0
+    $result = Invoke-ServiceRuntime -Arguments @("queue-count", "--database", $serviceConfig.DatabasePath) | ConvertFrom-Json
+    return [int]$result.count
 }
 
 function Get-ServiceStatus {
+    param([switch]$AllowLegacy)
+
+    $status = Read-ServiceStatus
+    if ($null -ne $status) {
+        Assert-ServiceTarget $status -AllowLegacy:$AllowLegacy
+    }
+    return $status
+}
+
+function Read-ServiceStatus {
     $timeout = [Math]::Min([Math]::Max($TimeoutSeconds, 5), 15)
     try {
         $request = @{
@@ -529,21 +562,26 @@ function Wait-ForWindowsServiceStartup {
 function Stop-QueueIfRunning {
     param([object]$Status)
 
-    if ($null -eq $Status -or -not [bool]$Status.workerQueueRunning) {
+    if ($null -eq $Status -or (-not [bool]$Status.workerQueueRunning -and
+        -not [bool](Get-ObjectValue $Status "workerQueueStopping" $false))) {
         Set-ServiceQueueIntent $false "controller-observed-stopped"
         return
     }
 
-    Write-ControlLog "INFO" "Requesting worker queue stop; count=$([int]$Status.workerQueueCount)."
-    $request = @{
-        Method = "Post"
-        Uri = "$($serviceConfig.BaseUrl)/api/admin/queue/stop"
-        ContentType = "application/x-www-form-urlencoded"
-        Body = ""
+    Assert-ServiceTarget $Status -AllowLegacy
+    if ([bool]$Status.workerQueueRunning) {
+        Write-ControlLog "INFO" "Requesting worker queue stop; count=$([int]$Status.workerQueueCount)."
+        $request = @{
+            Method = "Post"
+            Uri = "$($serviceConfig.BaseUrl)/api/admin/queue/stop"
+            Headers = Get-ServiceHeaders
+            ContentType = "application/x-www-form-urlencoded"
+            Body = ""
+        }
+        $null = Invoke-RestMethod @request
     }
-    $null = Invoke-RestMethod @request
     Wait-ForCondition {
-        $current = Get-ServiceStatus
+        $current = Get-ServiceStatus -AllowLegacy
         $null -ne $current -and
             -not [bool]$current.workerQueueRunning -and
             -not [bool]$current.workerQueueStopping
@@ -672,6 +710,7 @@ function Restart-WindowsServiceChild {
     $request = @{
         Method = "Post"
         Uri = "$($serviceConfig.BaseUrl)/api/admin/service/restart"
+        Headers = Get-ServiceHeaders
         ContentType = "application/x-www-form-urlencoded"
         Body = ""
         TimeoutSec = [Math]::Min([Math]::Max($TimeoutSeconds, 5), 15)
@@ -694,7 +733,7 @@ function Restart-WindowsServiceChild {
         if ([string]$currentWindowsService.State -eq "Stopped") {
             throw "Windows service $windowsServiceName stopped during child replacement; see $logDirectory"
         }
-        $currentStatus = Get-ServiceStatus
+        $currentStatus = Get-ServiceStatus -AllowLegacy
         if ($null -ne $currentStatus) {
             $serviceProcessId = [int]$currentStatus.service.pid
             $listenerProcessId = Get-ListenerProcessId
@@ -711,10 +750,8 @@ function Restart-WindowsServiceChild {
                     $venvLauncher = Get-ProcessChildOfAncestor $serviceProcessId $windowsServiceProcessId
                 }
                 if ($null -ne $venvLauncher) {
-                    $recoveryStage = if (
-                        $null -ne $RecoveryState -and
-                        [bool](Get-ObjectValue $RecoveryState "queueWasRunning" $false)
-                    ) { "queue_resume_pending" } else { "verifying" }
+                    Assert-ServiceTarget $currentStatus
+                    $recoveryStage = if (Test-RestartQueue $RecoveryState) { "queue_resume_pending" } else { "verifying" }
                     Update-RecoveryState $RecoveryState $recoveryStage @{
                         servicePid = $serviceProcessId
                         launcherPid = [int]$venvLauncher.ProcessId
@@ -783,10 +820,7 @@ function Start-ServiceProcess {
             if ($null -eq $venvLauncher) {
                 throw "Service PID $serviceProcessId is not in the verified Windows service process chain"
             }
-            $recoveryStage = if (
-                $null -ne $RecoveryState -and
-                [bool](Get-ObjectValue $RecoveryState "queueWasRunning" $false)
-            ) { "queue_resume_pending" } else { "verifying" }
+            $recoveryStage = if (Test-RestartQueue $RecoveryState) { "queue_resume_pending" } else { "verifying" }
             Update-RecoveryState $RecoveryState $recoveryStage @{
                 servicePid = $serviceProcessId
                 launcherPid = [int]$venvLauncher.ProcessId
@@ -846,10 +880,7 @@ function Start-ServiceProcess {
         if ($null -eq $venvLauncher -or [int]$venvLauncher.ProcessId -ne $launcher.Id) {
             throw "Service PID $serviceProcessId is not a child of venv launcher PID $($launcher.Id)"
         }
-        $recoveryStage = if (
-            $null -ne $RecoveryState -and
-            [bool](Get-ObjectValue $RecoveryState "queueWasRunning" $false)
-        ) { "queue_resume_pending" } else { "verifying" }
+        $recoveryStage = if (Test-RestartQueue $RecoveryState) { "queue_resume_pending" } else { "verifying" }
         Update-RecoveryState $RecoveryState $recoveryStage @{
             servicePid = $serviceProcessId
             launcherPid = [int]$launcher.Id
@@ -875,7 +906,7 @@ function Start-ServiceProcess {
         $listenerProcessId = Get-ListenerProcessId
         if ($listenerProcessId) {
             $listener = Get-ProcessRecord $listenerProcessId
-            if (Test-YtLibraryProcess $listener) {
+            if ((Test-YtLibraryProcess $listener) -and (Test-ProcessDescendsFrom $listenerProcessId $launcher.Id)) {
                 Stop-Process -Id $listenerProcessId -ErrorAction SilentlyContinue
             }
         }
@@ -896,11 +927,13 @@ function Resume-Queue {
     Write-ControlLog "INFO" "Requesting worker queue resume."
     $request = @{
         Method = "Post"
-        Uri = "$($serviceConfig.BaseUrl)/api/admin/queue/start"
+        Uri = "$($serviceConfig.BaseUrl)$($serviceConfig.BoundQueueStart)"
+        Headers = Get-ServiceHeaders
         ContentType = "application/x-www-form-urlencoded"
         Body = ""
     }
     $response = Invoke-RestMethod @request
+    Assert-ServiceTarget $response
     $blocked = [bool](Get-ObjectValue $response.dispatcher "blocked" $false)
     if ($blocked) {
         Set-ServiceQueueIntent $true "controller-resume-blocked"
@@ -914,15 +947,16 @@ function Resume-Queue {
 function Complete-Recovery {
     param(
         [object]$RecoveryState,
-        [object]$CurrentStatus
+        [object]$CurrentStatus,
+        [object]$OfflinePlan = $null
     )
 
-    $queueShouldRun = (Get-ServiceQueueIntent) -or (
-        $null -ne $RecoveryState -and
-        [bool](Get-ObjectValue $RecoveryState "queueWasRunning" $false)
+    Assert-ServiceTarget $CurrentStatus
+    $queueShouldRun = (Get-QueuePlan $CurrentStatus $RecoveryState).Pending -or (
+        $null -eq $RecoveryState -and (Test-QueueRequest $OfflinePlan "Pending")
     )
     $resumeResult = $null
-    if ($queueShouldRun -and ($null -eq $CurrentStatus -or -not [bool]$CurrentStatus.workerQueueRunning)) {
+    if ($queueShouldRun -and -not [bool]$CurrentStatus.workerQueueRunning) {
         Update-RecoveryState $RecoveryState "queue_resume_pending"
         $resumeResult = Resume-Queue
         Wait-ForCondition {
@@ -1017,7 +1051,8 @@ try {
         }
     }
 
-    $initialStatus = Get-ServiceStatus
+    $serviceConfig = Get-ServiceConfiguration
+    $initialStatus = Get-ServiceStatus -AllowLegacy
     $initialListenerProcessId = Get-ListenerProcessId
     $initialWindowsService = Get-WindowsServiceRecord
     $windowsServiceInstalled = $null -ne $initialWindowsService
@@ -1030,20 +1065,16 @@ try {
         (Test-ProcessDescendsFrom $initialListenerProcessId $windowsServiceProcessId)
     ) { "windows-service" } else { "direct" }
     $recoveryState = Get-RecoveryState
-    $queueIsRunning = $null -ne $initialStatus -and [bool]$initialStatus.workerQueueRunning
-    $durableQueueExpected = Get-ServiceQueueIntent
-    $recoveryExpectedQueue = $durableQueueExpected -or (
-        $null -ne $recoveryState -and
-        [bool](Get-ObjectValue $recoveryState "queueWasRunning" $false)
-    )
-    $queueWasRunning = $queueIsRunning -or $recoveryExpectedQueue
-    $queueCount = if ($null -ne $initialStatus) {
-        [int]$initialStatus.workerQueueCount
-    }
-    else {
-        Get-PersistentQueueCount
-    }
+    if (-not (Test-LibraryRecord $recoveryState)) { $recoveryState = $null }
+    $plan = Get-QueuePlan $initialStatus $recoveryState
+    $queueIsRunning = $plan.Running
+    $recoveryExpectedQueue = $plan.Pending
+    $queueWasRunning = $plan.ShouldRun
+    $queueCount = $plan.Count
     if ($Action -ne "status") {
+        if ($queueIsRunning -and -not $plan.Verified) {
+            Write-ControlLog "WARN" "Legacy listener has no library ID. Check Admin after replacement and start the queue manually."
+        }
         $recoveryOperationId = if ($null -ne $recoveryState) { [string]$recoveryState.operationId } else { "" }
         Write-ControlLog "INFO" "Action=$Action; url=$($serviceConfig.BaseUrl); listener_pid=$initialListenerProcessId; queue_running=$queueIsRunning; queue_should_run=$queueWasRunning; queue_count=$queueCount; recovery_operation=$recoveryOperationId."
     }
@@ -1076,6 +1107,9 @@ try {
             else { 0 }
             Write-Result ([pscustomobject]@{
                 Action = "status"
+                LibraryId = $serviceConfig.LibraryId
+                QueueShouldRun = $queueWasRunning
+                LibraryVerified = $plan.Verified
                 State = $state
                 Url = $serviceConfig.BaseUrl
                 ServicePid = $initialListenerProcessId
@@ -1099,7 +1133,7 @@ try {
         "start" {
             $activeRecoveryState = $recoveryState
             if ($null -ne $initialStatus) {
-                $completed = if ($null -ne $recoveryState -or $durableQueueExpected) {
+                $completed = if ($null -ne $recoveryState -or $recoveryExpectedQueue) {
                     Write-ControlLog "INFO" "Healthy service found with pending restart recovery; completing queue restoration."
                     Complete-Recovery $recoveryState $initialStatus
                 }
@@ -1128,8 +1162,8 @@ try {
                 throw "Port $($serviceConfig.Port) is occupied by an unhealthy process; use restart -Force after inspecting it"
             }
             $started = Start-ServiceProcess $recoveryState
-            $completed = if ($null -ne $recoveryState -or $durableQueueExpected) {
-                Complete-Recovery $recoveryState $started.Status
+            $completed = if ($null -ne $recoveryState -or $recoveryExpectedQueue) {
+                Complete-Recovery $recoveryState $started.Status -OfflinePlan $plan
             }
             else {
                 [pscustomobject]@{ Status = $started.Status; QueueResumed = $false }
@@ -1193,8 +1227,9 @@ try {
                 # Preparation can take minutes. Capture intent immediately before
                 # the pause, not before downloads when the user could change it.
                 $initialStatus = Get-ServiceStatus
-                $queueWasRunning = ($null -ne $initialStatus -and [bool]$initialStatus.workerQueueRunning) -or (Get-ServiceQueueIntent)
-                $queueCount = if ($null -ne $initialStatus) { [int]$initialStatus.workerQueueCount } else { Get-PersistentQueueCount }
+                $plan = Get-QueuePlan $initialStatus $recoveryState
+                $queueWasRunning = $plan.ShouldRun
+                $queueCount = $plan.Count
             }
             if ($null -eq $initialStatus -and $initialListenerProcessId -and -not $Force) {
                 throw "The listener is not responding to status; use restart -Force after inspecting it"

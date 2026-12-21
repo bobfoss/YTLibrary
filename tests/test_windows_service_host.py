@@ -34,7 +34,7 @@ class WindowsServiceHostTests(unittest.TestCase):
             )
 
             self.assertEqual(
-                windows_service_host.service_base_url(root),
+                service_runtime.ServiceTarget.load(root / "yt_library.config.json").base_url,
                 "http://127.0.0.1:9876",
             )
 
@@ -47,7 +47,7 @@ class WindowsServiceHostTests(unittest.TestCase):
             )
 
             self.assertEqual(
-                windows_service_host.service_base_url(root),
+                service_runtime.ServiceTarget.load(root / "yt_library.config.json").base_url,
                 "http://[2001:db8::1]:8765",
             )
 
@@ -60,21 +60,24 @@ class WindowsServiceHostTests(unittest.TestCase):
                     service_name="YTLibraryManager-TEST",
                 )
             )
+            target = service_runtime.ServiceTarget.load(root / "yt_library.config.json")
             service_runtime.write_queue_intent(
                 host.config.log_directory,
                 True,
+                library_id=target.library_id,
                 source="unit-test",
             )
             with patch.object(
                 windows_service_host,
                 "_request_json",
                 return_value={
+                    "service": {"libraryId": target.library_id},
                     "workerQueueRunning": False,
                     "workerQueueStopping": False,
                     "proxyBlock": {"blocked": True},
                 },
             ):
-                host._remember_runtime_state()
+                host._remember_runtime_state(target)
 
             self.assertTrue(
                 service_runtime.queue_intent(host.config.log_directory)[

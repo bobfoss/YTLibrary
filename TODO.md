@@ -4,6 +4,24 @@ This is the backlog for unfinished work and deferred decisions. See
 [development state](DEVELOPMENT_STATE.md) for what exists and the
 [design guide](design.md#design-principles) for rules that already apply.
 
+## Library isolation follow-up
+
+On the isolated refactor branch, follow the [post-refactor review](CODE_REVIEW.md#post-refactor-review).
+The existing application's cleanup and coverage pass has met the
+[coverage goals](tests/README.md#coverage-contract). Start with a high-level
+architecture review before making multi-profile implementation decisions.
+Keep account enrollment, profile selection and rollout policy out of this
+cleanup. Do not treat coverage as evidence that profiles are implemented.
+
+- Keep one process pacing budget (P7); choose how simultaneous settings are reconciled before
+  allowing different profiles to change it.
+  Run the [storage check](tests/README.md#offline-libraries)
+  before exercising multiple libraries together.
+- Reduce large workflow owners behind stronger behavioral tests and coverage
+  gates (P9). Keep reader, transaction and dispatch responsibilities distinct.
+- Decide expected-account and mismatch policy when designing profiles.
+  Keep the [two-runtime acceptance test](tests/test_concurrent_libraries.py) passing.
+
 ## Ranked Remaining Cleanup
 
 ### 1. Foreign Playlist Continuation Extraction

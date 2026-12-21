@@ -93,12 +93,39 @@ utility:
 .\scripts\service.ps1 stop
 ```
 
+Keep the project venv in place for all controller commands, including status.
+The controller reads the configured endpoint and library paths using the same
+Python helpers as the application, without starting it.
+
 The restart action preserves the worker queue's running state, launches the
 project venv without a visible console window, redirects service output under
 `.codex\service-logs`, verifies the replacement process, and records control
 transitions in `.codex\service-logs\service-control.log`. Previous runs remain
 available under `.codex\service-logs\archive`; retention is bounded to the most
 recent 20 runs and 250 MiB, while always retaining the newest archived run.
+
+Stop the service **before** changing the configured database or listener.
+Automatic resume requires the same configuration file and database paths.
+The controller refuses to operate on a listener reporting a different library.
+An old listener without a library ID can still be stopped or replaced; neither
+it nor an unbound saved flag authorizes starting the queue. After that upgrade,
+check the library and any holds in Admin, then choose **Start queue** if
+appropriate. The jobs remain in their original database.
+
+**API clients:** Before writing, read `service.libraryId` from
+`GET /api/admin/service/status` and confirm you are targeting the intended
+library. Keep that value for the operation and send it in a single
+`X-YT-Library-Id` header on every POST, PUT and DELETE. Older clients
+without this header must be updated. A 409 with `X-YT-Library-Changed: 1`
+means the request was refused before processing. Check the target again;
+never replay a write automatically against a different library. Reload old
+browser tabs after upgrading. Ordinary read links still work.
+
+`status -Json` reports the configured `LibraryId`, whether a live listener
+confirmed it (`LibraryVerified`), observed `QueueRunning`, and whether the
+controller would preserve a run request (`QueueShouldRun`). A manual pause or
+an ongoing stop takes priority over the last observed running flag; a blocked
+proxy or interrupted restart can still have a pending request.
 
 ### Optional Windows auto-start service
 
@@ -210,6 +237,38 @@ from the generated configuration:
 Existing command-line options still work as one-off overrides, and `migrate`
 remains available for explicit setup or upgrade runs.
 
+Put `--config` before the command. Relative paths in that file are based
+on its directory. Relative command-line overrides are based on the directory
+where you invoke the CLI, including cookie and thumbnail paths saved with a
+queued job. Overrides are not saved as preferences.
+
+Thumbnail folders can live outside the installation. Set `thumbnail_dir`
+for playlist covers, `video_thumbnail_dir` for videos and channel avatars,
+and `archivarix_thumbnail_dir` for recovered images. The browser uses the
+selected library's folders only. If you previously stored files in the
+installation defaults, point the settings to those folders or copy the
+images to the configured locations. An import with a different `--thumbs`
+folder does not change where the service looks for images.
+
+`scan-hidden` and `recover-missing-thumbnails` queue jobs in the selected
+database. They use the running service only when it confirms the same
+configuration file and database. If the listener refuses the connection,
+the CLI runs just its selected jobs locally. An explicit `--db` different
+from the configured database also selects local execution; use that only
+for a separate database with no running dispatcher.
+
+If the listener times out, is restarting, reports a different library or
+cannot confirm its identity, the CLI stops without starting another worker.
+Pending work stays queued. Check `--config`, host and port, and restart an
+older service with the matching code before retrying.
+
+`archivarix-thumbnails` is a separate manual search by playlist title.
+It uses current unavailable counts, including explicit unidentified slots.
+`--limit` selects the most affected playlists first (zero means all).
+It may cache candidate images for videos outside the library but only saves
+recovery evidence for existing videos. It neither queues a scan nor checks
+whether archived video media is available.
+
 Existing databases are supported through versioned migrations in
 `yt_library/database.py`. Schema changes must preserve the fresh-install shape
 in `schema.sql` and provide an upgrade path for supported prior versions.
@@ -254,8 +313,9 @@ playlists** action. Set `update_frequency` to `off`, `hourly` (at
 Older daily schedule settings are migrated when the configuration is loaded.
 Set `use_proxy` to `true` and `proxy` to a URL such as
 `socks5h://127.0.0.1:1080` to route every outbound YouTube and Archivarix page,
-API, stream, thumbnail, and yt-dlp request through a SOCKS5 proxy. Use `socks5h`
-for proxy-side DNS resolution. The Admin Advanced panel has tabs for controls
+API, stream, thumbnail, and yt-dlp request through a SOCKS5 proxy. Use a port
+from 1 to 65535 and percent-encode special characters in credentials.
+Use `socks5h` for proxy-side DNS resolution. The Admin Advanced panel has tabs for controls
 and the YouTube, Google, and Archivarix cookie files. Cookie updates are
 validated as Netscape exports and saved atomically; existing cookie values are
 never sent back to the browser. Advanced header settings save automatically.
@@ -306,8 +366,20 @@ git diff --check
 ```
 
 `import-history` reads all Takeout zips in the selected path, skips duplicate
-watch events, imports current playlists and subscriptions, then reconciles exact
-Takeout times with live-history ordinals.
+watch events, imports playlists and subscriptions, then reconciles exact
+Takeout times with live-history ordinals. New exact watches use the library
+display timezone for their calendar day. Changing that timezone refreshes
+dates for exact watches without shifting date-only plays. Reimporting an
+existing watch skips it. The importer uses the latest archive with
+a playlist index and skips unrecognized playlist filenames. If a ZIP is
+damaged, replace it with a complete export and retry. Admin reports a failed
+run; the incomplete import does not commit partial library data.
+
+`import-takeout --takeout PATH` reads an extracted folder containing
+`playlists/playlists.csv`. It can seed unmatched files with filename-derived
+IDs. Both commands seed membership for playlists without a scan. After a
+scan, the export can supply missing dates for unambiguous matches but cannot
+replace the member list. A deleted playlist remains deleted.
 
 ### Personal activity and library dates
 
@@ -354,7 +426,7 @@ duplicating the same watch. Retain Takeout until the My Activity continuation
 backfill reaches the end of the available history.
 
 A saved signed-in page can be tested without a network request using
-`--html path\to\my-activity.html`; saved HTML supports only one page.
+`--html path\to\my-activity.html --max-pages 1`; saved HTML supports only one page.
 
 The YouTube Data API supplies the authoritative current subscription snapshot
 and its subscription `publishedAt` dates, plus owned-playlist creation dates and
@@ -368,8 +440,11 @@ python yt_library_manager.py collect-youtube-data-api
 ```
 
 The first command opens Google's OAuth consent flow and saves the refreshable
-token locally. The second explicitly imports the broad account snapshot; normal
-Update does not do so merely because credentials exist. To collect missing
+token locally. The second explicitly imports the broad account snapshot.
+A complete empty subscription list clears subscriptions. If a page is missing
+its list, has invalid or duplicate channels, or disagrees with a reported
+total, collection stops without applying the snapshot. Retry the command.
+Normal Update does not import this snapshot. To collect missing
 playlist-member added dates automatically, enable **Use YouTube Data API for
 playlist dates** in Advanced Admin. It saves automatically and defaults off.
 Successful member
@@ -425,6 +500,7 @@ key or OAuth setup.
 See [Testing guidelines](AGENTS.md#testing-guidelines) for the full commands.
 The Python `unittest` suite includes browser JavaScript checks using Node.js.
 Tests use local fixtures, never real cookies, network requests or personal data.
+For browser changes also run the [full-document tests and JavaScript coverage gate](tests/README.md#browser-documents).
 
 ## Data Notes
 
@@ -438,6 +514,10 @@ time as watch time. Watch progress belongs to an occurrence, not the video.
 Recent history fetches use 200-entry batches and stop after two consecutive complete days have the same per-video occurrence counts as the prior YouTube observation. Full history verification retains 1,000-entry batches and scans to the end. A live watch occurrence is reused by video ID, local watch date, and occurrence number within that video/day group; `youtube_ordinal` records current display order and is not event identity.
 
 The database stores canonical video metadata once in `videos`; playlist membership and history events link to that entity. User-authored notes attach to canonical videos, clips, playlists, and channels rather than individual watch occurrences. Tags are normalized once and linked to those entities through dedicated relationship tables. Note text is indexed with SQLite FTS5, while tag names use their normalized representation for search and suggestions. Metadata revisions are intentionally discarded, except that the last useful state is retained when a video becomes unavailable. Exact timestamps use ISO 8601 UTC. The configured display timezone lives in `yt_library.config.json`; the UI can update it from Admin.
+
+If a playlist is deleted, its own note and tags go with it. A video with a
+note or tag of its own stays searchable even if that was its last playlist
+and you never watched it. Tags used elsewhere remain available.
 
 ## Optional plugins
 
@@ -466,10 +546,20 @@ requests are rejected. **Refresh catalog** fetches the maintained GitHub catalog
 a failed refresh preserves the existing catalog. Only exact approved releases
 are accepted, not arbitrary URLs or pip commands.
 
-New plugins start disabled, with external config/data under
-`plugin-data/<plugin-id>/` (override `plugin_data_directory` in YTL's config).
-Existing configured paths are preserved. Removing code never deletes plugin
-configuration or databases; reinstalling reuses them. Development/editable
+During the brief pause before restart, browsing stays available while the
+server is online. If a save (including notes and tags) returns HTTP 409 for
+maintenance, keep the edit and retry after restart. Queue stop and maintenance
+recovery remain available. Manage packages and refresh the catalog from the
+standard configured service. A different config, listener or service path
+override makes the catalog read-only. If startup reports pending maintenance,
+finish recovery with the standard service before retrying a custom launch.
+
+Admin installs start disabled. Hosted plugins, including editable installs,
+default to `plugin-data/<plugin-id>/config.json` next to the active YTL config.
+Override the root with `plugin_data_directory`. Explicit plugin config paths
+take precedence. [Pin earlier implicit paths before upgrading](#pin-existing-plugin-data-before-upgrading).
+Removing code never deletes plugin configuration or databases;
+reinstalling reuses them. Development/editable
 checkouts display their source paths and are protected from Update and Remove.
 Unlisted plugins remain manually managed.
 
@@ -579,6 +669,49 @@ do not copy predicates, UI handlers or the library database.
 See [Search, facets, cards, and virtual videos](design.md#search-facets-cards-and-virtual-videos)
 for required declarations, Python integration and count semantics. If a
 capability is missing, extend the shared contract with generic tests.
+
+### Pin existing plugin data before upgrading
+
+**Before the first start on this version**, check each entry under `plugins`
+in the library's YTL config. If it already names a config file, leave it alone.
+If it uses `true`, a missing `config` or a blank path, set `config` to the
+existing plugin **JSON file**, not its database, to keep using the same data.
+Keep its other settings. For example, a library using the old Comments
+location would specify:
+
+```json
+{
+  "plugins": {
+    "comments": { "enabled": true, "config": "../YT Comments/yt_comments.config.json" }
+  }
+}
+```
+
+Relative paths start at the YTL config's directory; absolute paths also work.
+These are the previous defaults to check, not locations YTL searches:
+
+| Plugin | Earlier location without a configured path |
+|---|---|
+| Comments | `../YT Comments/yt_comments.config.json` relative to the YTL config |
+| Live Chat | `yt_live_chat.config.json` beside the Python package (editable checkout root) |
+| PocketTube | `yt_pockettube.config.json` in the old process working directory |
+| Subtitles | `yt_subtitles.config.json` beside the Python package (editable checkout root) |
+| YTLLM | No file by default. Create a plugin JSON file with `"database"` set to the absolute path of the old working directory's `yt_llm.sqlite3`, then pin that JSON file. |
+| Music | `plugin-data/music/yt_music.config.json` relative to the YTL config |
+| Insights | `plugin-data/data_mining/yt_data_mining.config.json` relative to the YTL config |
+
+Without a pin, the next activation uses the library default. It does **not**
+locate, copy or move old data. A plugin may appear empty or need its own
+initialization or import. Check **Config** in Advanced Admin's package list
+and verify familiar records before starting jobs. If the wrong location is
+selected, stop the service, correct the path and start again.
+
+Use separate config directories or distinct `plugin_data_directory` values
+for different libraries. Check plugin-specific database, capture, download
+and export paths too: explicit overrides can still point at shared files.
+If the storage volume does not support hard links, create the plugin config
+file yourself before first use. YTL uses a hard link to publish a new default
+without overwriting another writer's file.
 
 ### Local activation examples
 

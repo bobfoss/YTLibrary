@@ -313,22 +313,17 @@ class SchemaTests(unittest.TestCase):
     def test_v20_migration_tombstones_owned_removed_and_retains_foreign_unavailable(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             db_path = Path(temp_dir) / "library.sqlite3"
-            legacy_schema = core.SCHEMA.replace(
+            # v19 predates annotations. The v20 cleanup must work during the upgrade.
+            legacy_schema = (
+                core.SCHEMA[:core.SCHEMA.index("CREATE TABLE IF NOT EXISTS tags (")]
+                + core.SCHEMA[core.SCHEMA.index("CREATE TABLE IF NOT EXISTS playlist_scans ("):]
+            ).replace("  note TEXT NOT NULL DEFAULT '',\n", "").replace(
                 "  ownership TEXT NOT NULL DEFAULT 'unknown'\n"
                 "    CHECK (ownership IN ('mine', 'others', 'unknown')),\n"
                 "  in_library INTEGER NOT NULL DEFAULT 0 CHECK (in_library IN (0, 1)),\n"
                 "  library_missing_at TEXT,\n",
                 "  is_library_playlist INTEGER NOT NULL DEFAULT 0 "
                 "CHECK (is_library_playlist IN (0, 1)),\n",
-            ).replace(
-                "CREATE TABLE IF NOT EXISTS playlist_tombstones (\n"
-                "  playlist_id TEXT PRIMARY KEY,\n"
-                "  observed_removed_at TEXT NOT NULL,\n"
-                "  reason TEXT NOT NULL DEFAULT 'authenticated_missing'\n"
-                "    CHECK (reason IN ('authenticated_missing', 'missing_from_library', 'explicit_user')),\n"
-                "  last_confirmed_at TEXT NOT NULL\n"
-                ");\n\n",
-                "",
             ).replace(
                 (
                     "  reaction TEXT NOT NULL DEFAULT ''\n"
@@ -371,6 +366,8 @@ class SchemaTests(unittest.TestCase):
                     ) VALUES ('PLowned', 1, 'ownedvideo1', 'takeout')
                     """
                 )
+                raw.execute("INSERT INTO videos(video_id) VALUES ('unwatched01')")
+                raw.execute("INSERT INTO playlist_items(playlist_id, position, video_id) VALUES ('PLowned', 2, 'unwatched01')")
                 raw.commit()
             finally:
                 raw.close()
@@ -397,6 +394,8 @@ class SchemaTests(unittest.TestCase):
                 retained_reaction = conn.execute(
                     "SELECT reaction FROM videos WHERE video_id = 'ownedvideo1'"
                 ).fetchone()[0]
+                self.assertIsNone(conn.execute("SELECT 1 FROM videos WHERE video_id = 'unwatched01'").fetchone())
+                self.assertEqual(conn.execute("PRAGMA foreign_key_check").fetchall(), [])
             finally:
                 conn.close()
 
@@ -894,15 +893,15 @@ class SchemaTests(unittest.TestCase):
                 )
 
                 with conn:
-                    cleared = core.clear_metadata_queue(
-                        conn,
-                        metadata_kind="video",
-                    )
+                    video_queue_id = conn.execute(
+                        "SELECT queue_id FROM worker_queue WHERE video_id = 'videoqueue1'"
+                    ).fetchone()[0]
+                    removed = core.remove_worker_queue_entry(conn, video_queue_id)
                 remaining = core.metadata_queue_rows(conn)
             finally:
                 conn.close()
 
-        self.assertEqual(cleared, 1)
+        self.assertTrue(removed)
         self.assertEqual(
             [(row["metadata_source"], row["channel_id"]) for row in remaining],
             [("channel", "UCqueue")],
@@ -1474,7 +1473,7 @@ class SchemaTests(unittest.TestCase):
                     queued = core.metadata_queue_candidate_rows(conn, limit=10, stale_days=30)
                     self.assertEqual([row["video_id"] for row in queued], ["UCvmGOqGlxOgpZDoszBbWxmA"])
 
-                    stats = core.rebuild_metadata_queue(conn, stale_days=30)
+                    stats = core.enqueue_metadata_if_empty(conn, stale_days=30)
                     self.assertEqual(stats["inserted"], 1)
                     persisted = core.metadata_queue_rows(conn, limit=10)
                     self.assertEqual([row["video_id"] for row in persisted], ["UCvmGOqGlxOgpZDoszBbWxmA"])
@@ -1598,7 +1597,7 @@ class SchemaTests(unittest.TestCase):
                 )
 
                 with conn:
-                    core.rebuild_metadata_queue(conn, stale_days=30)
+                    core.enqueue_metadata_if_empty(conn, stale_days=30)
                 queued = core.metadata_queue_rows(conn, limit=10)
                 self.assertEqual(
                     [row["video_id"] for row in queued],
@@ -2487,31 +2486,31 @@ class SchemaTests(unittest.TestCase):
             },
         )
 
-    def test_playlist_queue_rebuild_includes_liked_video_sync(self) -> None:
+    def test_scan_all_playlists_includes_liked_video_sync(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             conn = migrated_connection(Path(temp_dir) / "library.sqlite3")
             try:
                 with conn:
                     conn.execute("INSERT INTO playlists(playlist_id, title) VALUES ('PLregular', 'Regular')")
-                    stats = core.rebuild_playlist_scan_queue(conn, force=True)
+                    stats = core.enqueue_all_playlist_scan_items(conn, force=True)
                 rows = core.playlist_scan_queue_rows(conn)
                 self.assertEqual(stats["inserted"], 2)
                 self.assertEqual([row["playlist_id"] for row in rows], ["LL", "PLregular"])
                 self.assertEqual(rows[0]["title"], "Liked videos")
                 with conn:
-                    core.clear_playlist_scan_queue(conn)
+                    core.clear_worker_queue(conn)
                     core.enqueue_playlist_scan_item(conn, "LL", title="LL", manual=True)
                 self.assertEqual(core.playlist_scan_queue_rows(conn)[0]["title"], "Liked videos")
             finally:
                 conn.close()
 
-    def test_playlist_queue_rebuild_can_prepend_live_discovery(self) -> None:
+    def test_scan_all_playlists_can_prepend_live_discovery(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             conn = migrated_connection(Path(temp_dir) / "library.sqlite3")
             try:
                 with conn:
                     conn.execute("INSERT INTO playlists(playlist_id, title) VALUES ('PLregular', 'Regular')")
-                    stats = core.rebuild_playlist_scan_queue(
+                    stats = core.enqueue_all_playlist_scan_items(
                         conn,
                         force=True,
                         discover_current=True,

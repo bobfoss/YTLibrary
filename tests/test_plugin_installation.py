@@ -9,19 +9,15 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from tests import test_plugin_packages
+from tests.package_fixture import WheelFixture
 from yt_library import plugin_installation as installation, plugin_packages as packages, server
 from yt_library.config import load_config
 
 
 class InstallationTests(unittest.TestCase):
     def setUp(self):
-        self.fixture = test_plugin_packages.PluginPackageTests()
-        self.fixture.setUp()
-        self.addCleanup(self.fixture.doCleanups)
-        self.temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temporary.cleanup)
-        self.root = Path(self.temporary.name).resolve()
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.fixture = WheelFixture(self.root)
         (self.root / "plugins").mkdir()
         installation.atomic_json(self.root / "plugins/catalog.json", self.fixture.catalog)
         self.installer = installation.Installer(self.root)
@@ -54,6 +50,57 @@ class InstallationTests(unittest.TestCase):
         with self.assertRaisesRegex(packages.PackageError, "version changed"):
             self.installer.begin({**self.payload, "expected_version": "9"})
 
+    def test_rejected_selections_do_not_record_or_launch_maintenance(self):
+        installed = {"id": "example", "distribution": "yt-example", "version": "1.2.3", "protected": False}
+        for inventory, changed, refusal in (
+            ([], {"plugin_id": "other"}, "Unknown"),
+            ([], {"version": "1.2.4"}, "not approved"),
+            ([], {"action": "enable"}, "not installed"),
+            ([installed], {"expected_version": "1.2.3"}, "already installed"),
+        ):
+            with self.subTest(refusal=refusal):
+                self.inventory.return_value = inventory
+                with self.assertRaisesRegex(packages.PackageError, refusal):
+                    self.installer.begin({**self.payload, **changed})
+                self.launch.assert_not_called()
+                self.assertIsNone(self.installer.operation())
+
+    def test_health_check_verifies_selected_version_and_runtime_without_proxy(self):
+        op = self.prepared()
+        installed = {"id": "example", "distribution": "yt-example", "version": "1.2.3", "protected": False}
+        active = {"id": "example", "enabled": True, "state": "ready"}
+        disabled = {"id": "example", "enabled": False, "state": "disabled"}
+        url = "http://test.invalid/"
+        with self.assertRaisesRegex(packages.PackageError, "ready"):
+            self.installer.verify(op["id"], url)
+        for action, inventory, runtime, failure in (
+            ("remove", [installed], [], "still installed"),
+            ("remove", [], [], ""),
+            ("install", [{**installed, "version": "1.0"}], [disabled], "version differs"),
+            ("install", [installed], [disabled], ""),
+            ("update", [installed], [active], ""),
+            ("disable", [installed], [active], "remains enabled"),
+            ("disable", [installed], [disabled], ""),
+            ("enable", [installed], [active], ""),
+            ("enable", [installed], [], "startup failed"),
+            ("enable", [installed], [disabled], "startup failed"),
+            ("enable", [installed], [{**active, "state": "error"}], "startup failed"),
+        ):
+            with self.subTest(action=action, failure=failure), patch.object(installation.urllib.request, "build_opener") as new:
+                self.inventory.return_value = inventory
+                op.update(action=action, expected_version="1.0" if action == "update" else "1.2.3",
+                          version="1.2.3" if action in {"update", "install"} else "")
+                self.installer.transition(op, "verifying", "checking", desired_enabled=action in {"enable", "update"})
+                opened = new.return_value.open
+                opened.return_value = io.BytesIO(json.dumps({"plugins": runtime}).encode())
+                if failure:
+                    with self.assertRaisesRegex(packages.PackageError, failure):
+                        self.installer.verify(op["id"], url)
+                else:
+                    self.installer.verify(op["id"], url)
+                    self.assertEqual(new.call_args.args[0].proxies, {})
+                    opened.assert_called_once_with(url + "api/admin/status?include_logs=0&queue_limit=0", timeout=30)
+
     def test_development_update_remove_protected_enable_allowed(self):
         self.inventory.return_value = [{"id": "example", "distribution": "yt-example", "version": "1.0", "protected": True}]
         for action in ("remove", "update"):
@@ -74,6 +121,40 @@ class InstallationTests(unittest.TestCase):
         self.assertFalse(plugin["can_update"])
         self.assertFalse(plugin["can_remove"])
 
+    def test_package_view_preserves_explicit_config_across_inventory_states(self):
+        config = {"plugins": {"example": {"enabled": True, "config": "../shared/custom.json"}}}
+        package = {"id": "example", "distribution": "yt-example", "version": "1.0", "protected": False}
+        for supported, inventory, released, reason in (
+            (False, [], True, "requires Windows"),
+            (True, [package, package], True, "Conflicting"),
+            (True, [], False, "No published package"),
+            (True, [package], True, "rollback"),
+        ):
+            catalog = deepcopy(self.fixture.catalog)
+            if not released:
+                catalog["plugins"][0]["releases"] = []
+            self.inventory.return_value = inventory
+            with (
+                self.subTest(reason=reason),
+                patch.object(self.installer, "supported", return_value=supported),
+                patch.object(self.installer, "catalog", return_value=catalog),
+            ):
+                plugin = self.installer.view(config, [])["plugins"][0]
+                self.assertIn(reason, plugin["reason"])
+                self.assertEqual(plugin["config_path"], "../shared/custom.json")
+                self.assertFalse((self.root / "plugin-data").exists())
+
+    def test_inventory_only_previews_the_library_path_and_contains_invalid_settings(self):
+        config = load_config(self.root / "yt_library.config.json")
+        config.update(plugin_data_directory="custom", plugins={"example": {"enabled": False}})
+        plugin = self.installer.view(config, [])["plugins"][0]
+        self.assertEqual(Path(plugin["config_path"]), self.root / "custom/example/config.json")
+        config["plugins"]["example"]["config"] = {"not": "a path"}
+        plugin = self.installer.view(config, [])["plugins"][0]
+        self.assertEqual(plugin["config_path"], "")
+        self.assertIn("file path", plugin["reason"])
+        self.assertFalse((self.root / "custom").exists())
+
     def test_bootstrap_installs_offline_disabled_and_does_not_replay(self):
         self.prepared()
         with patch.object(self.installer, "pip") as pip:
@@ -87,6 +168,36 @@ class InstallationTests(unittest.TestCase):
         path = Path(config["plugins"]["example"]["config"])
         self.assertTrue(path.is_relative_to(self.root / "plugin-data"))
         self.assertEqual(packages.read_json(path), {"database": "example.sqlite3"})
+
+    def test_custom_root_is_used_once_and_reinstall_keeps_config_and_data(self):
+        path = self.root / "yt_library.config.json"
+        data = self.root / "custom state"
+        installation.atomic_json(path, {"plugin_data_directory": str(data)})
+        op = self.prepared()
+        self.installer.configure(op, enabled=False)
+        own = data / "example" / "config.json"
+        self.assertEqual(packages.read_json(own), {"database": "example.sqlite3"})
+        own.write_text('{"database":"custom.db","option":5}', encoding="utf-8")
+        db = own.parent / "custom.db"
+        db.write_bytes(b"opaque")
+        for action, enabled in (("enable", True), ("update", True), ("remove", False), ("install", False)):
+            prior = load_config(path)["plugins"]["example"]
+            self.installer.configure({**op, "action": action, "previous_config": prior}, enabled=enabled)
+            entry = load_config(path)["plugins"]["example"]
+            self.assertEqual(entry["enabled"], enabled)
+            self.assertEqual(Path(entry["config"]), own)
+            self.assertEqual(own.read_text(encoding="utf-8"), '{"database":"custom.db","option":5}')
+            self.assertEqual(db.read_bytes(), b"opaque")
+        self.assertFalse((self.root / "plugin-data").exists())
+
+    def test_restore_without_prior_entry_leaves_existing_plugin_files_alone(self):
+        op = self.prepared()
+        self.installer.configure(op, enabled=False)
+        self.installer.configure(op, enabled=False, restore=True)
+        config = load_config(self.root / "yt_library.config.json")
+        self.assertNotIn("example", config["plugins"])
+        self.assertEqual(packages.read_json(self.root / "plugin-data/example/config.json"),
+                         {"database": "example.sqlite3"})
 
     def test_tampering_or_stale_environment_prevents_install(self):
         op = self.prepared()
@@ -127,6 +238,62 @@ class InstallationTests(unittest.TestCase):
         self.assertIn("Prior package restored", self.installer.operation()["message"])
         self.assertTrue(load_config(self.root / "yt_library.config.json")["plugins"]["example"]["enabled"])
 
+    def test_changed_environment_or_dependency_hash_refuses_to_apply(self):
+        op = self.prepared()
+        with patch.object(self.installer, "pip") as pip:
+            self.environment.return_value = ["changed"]
+            self.installer.bootstrap()
+            self.assertEqual(self.installer.operation()["state"], "failed")
+            self.assertFalse((self.root / "yt_library.config.json").exists())
+            self.environment.return_value = []
+            op["plan"]["dependency_plan"][0]["sha256"] = "0" * 64
+            self.installer.transition(op, "armed", "ready")
+            self.installer.bootstrap()
+            self.assertEqual(self.installer.operation()["state"], "failed")
+            self.assertFalse(load_config(self.root / "yt_library.config.json")["plugins"]["example"]["enabled"])
+        pip.assert_not_called()
+
+    def test_enable_then_disable_updates_settings_without_replacing_code(self):
+        op = self.prepared("enable")
+        op["expected_version"] = "1.2.3"
+        self.inventory.return_value = [
+            {"id": "example", "distribution": "yt-example", "version": "1.2.3", "protected": True}
+        ]
+        with patch.object(self.installer, "pip") as pip:
+            for action in ("enable", "disable"):
+                op["action"] = action
+                self.installer.transition(op, "armed", "ready")
+                self.installer.bootstrap()
+                self.assertEqual(self.installer.operation()["state"], "verifying")
+                op["previous_config"] = load_config(self.root / "yt_library.config.json")["plugins"]["example"]
+                self.assertEqual(op["previous_config"]["enabled"], action == "enable")
+        pip.assert_not_called()
+
+    def test_failed_replacement_and_recovery_leave_plugin_disabled(self):
+        op = self.prepared("update")
+        op.update(expected_version="1.2.3", previous_config={"enabled": True})
+        self.inventory.return_value = [
+            {"id": "example", "distribution": "yt-example", "version": "1.2.3", "protected": False}
+        ]
+        for rollback, message in ((None, "inspect installed code"), (self.fixture.release, "manual repair")):
+            op["rollback"] = rollback
+            self.installer.transition(op, "armed", "ready")
+            with patch.object(self.installer, "pip", side_effect=ValueError("failed")) as pip:
+                self.installer.bootstrap()
+            pip.assert_called_once()
+            self.assertIn(message, self.installer.operation()["message"])
+            self.assertFalse(load_config(self.root / "yt_library.config.json")["plugins"]["example"]["enabled"])
+
+    def test_controller_refusal_and_launch_failure_do_not_strand_an_operation(self):
+        with patch.object(self.installer, "supported", return_value=False), self.assertRaises(ValueError):
+            self.installer.begin(self.payload)
+        self.assertIsNone(self.installer.operation())
+        self.launch.side_effect = OSError("controller unavailable")
+        with self.assertRaises(OSError):
+            self.installer.begin(self.payload)
+        self.assertEqual(self.installer.operation()["state"], "failed")
+        self.assertFalse(self.installer.busy())
+
     def test_remove_preserves_owned_database_and_config(self):
         op = self.prepared("remove")
         op["expected_version"] = "1.2.3"
@@ -153,6 +320,110 @@ class InstallationTests(unittest.TestCase):
         installation.atomic_json(self.installer.directory / "catalog.json", remote)
         with self.assertRaisesRegex(ValueError, "immutable"):
             self.installer.catalog()
+
+    def refresh(self, catalog):
+        opener = Mock()
+        opener.open.return_value = io.BytesIO(json.dumps(catalog).encode())
+        with patch.object(installation.urllib.request, "build_opener", return_value=opener):
+            self.installer.refresh({})
+
+    def test_refresh_extends_prior_remote_releases_but_release_preview_is_bundled_only(self):
+        bundled = deepcopy(self.fixture.catalog)
+        bundled["plugins"][0]["releases"] = []
+        installation.atomic_json(self.root / "plugins/catalog.json", bundled)
+        self.refresh(self.fixture.catalog)
+        self.assertEqual(self.installer.catalog(), self.fixture.catalog)
+        self.assertEqual(self.installer.catalog(bundled), bundled)
+        self.refresh(bundled)
+        self.assertEqual(self.installer.catalog(), self.fixture.catalog)
+
+    def test_refresh_cannot_rewrite_cached_only_release_or_identity(self):
+        installation.atomic_json(self.root / "plugins/catalog.json", {"schema_version": 1, "plugins": []})
+        self.refresh(self.fixture.catalog)
+        cache = self.installer.directory / "catalog.json"
+        original = cache.read_bytes()
+        changed = deepcopy(self.fixture.plugin)
+        changed["releases"][0]["wheel"]["sha256"] = "e" * 64
+        renamed = {**self.fixture.plugin, "distribution": "another", "releases": []}
+        for plugin, reason in [(renamed, "identity"), (changed, "immutable")]:
+            with self.subTest(reason=reason):
+                with self.assertRaisesRegex(packages.PackageError, reason):
+                    self.refresh({"schema_version": 1, "plugins": [plugin]})
+                self.assertEqual(cache.read_bytes(), original)
+
+    def test_refresh_cannot_publish_a_cache_larger_than_the_reader_accepts(self):
+        self.refresh(self.fixture.catalog)
+        cache = self.installer.directory / "catalog.json"
+        original = cache.read_bytes()
+        new = {**self.fixture.plugin, "id": "another", "distribution": "yt-another", "releases": []}
+        with patch.object(packages, "MAX_JSON_BYTES", len(original)):
+            with self.assertRaisesRegex(ValueError, "size limit"):
+                self.refresh({"schema_version": 1, "plugins": [new]})
+            self.assertEqual(cache.read_bytes(), original)
+            self.assertEqual(self.installer.catalog(), self.fixture.catalog)
+
+    def test_refresh_failure_and_maintenance_race_preserve_active_catalog(self):
+        self.refresh(self.fixture.catalog)
+        cache = self.installer.directory / "catalog.json"
+        original = cache.read_bytes()
+
+        def start_during_download(*args, **kwargs):
+            self.installer.begin(self.payload)
+            return io.BytesIO(json.dumps(self.fixture.catalog).encode())
+
+        for response, message in (
+            (io.BytesIO(b"invalid"), "unchanged"),
+            (io.BytesIO(b" " * (packages.MAX_JSON_BYTES + 1)), "unchanged"),
+            (TimeoutError("private detail"), "unchanged"),
+            (start_during_download, "active maintenance"),
+        ):
+            with self.subTest(message=message), patch.object(installation.urllib.request, "build_opener") as build:
+                opener = build.return_value
+                if isinstance(response, io.BytesIO):
+                    opener.open.return_value = response
+                else:
+                    opener.open.side_effect = response
+                handler = self.handler({"action": "refresh"})
+                handler._handle_package_post()
+                self.assertEqual(handler.send_json.call_args.kwargs["status"], 409)
+                self.assertIn(message, handler.send_json.call_args.args[0]["error"])
+                self.assertEqual(cache.read_bytes(), original)
+                with self.assertRaisesRegex(packages.PackageError, "redirect"):
+                    build.call_args.args[0].redirect_request(None, None, 302, "", {}, "https://other.invalid/")
+
+    def test_view_and_actions_reject_partial_and_duplicate_installed_identities(self):
+        installed = {"id": "example", "distribution": "yt-example", "version": "1.2.3", "protected": False}
+        for inventory in (
+            [{**installed, "id": "unlisted"}], [{**installed, "distribution": "yt-unlisted"}],
+            [installed, installed],
+        ):
+            with self.subTest(inventory=inventory):
+                self.inventory.return_value = inventory
+                package = self.installer.view({}, [])["plugins"][0]
+                self.assertIn("Conflicting", package["reason"])
+                self.assertIsNone(package["installed"])
+                for key in ("can_remove", "can_toggle", "can_install", "can_update"):
+                    self.assertFalse(package[key])
+                with self.assertRaisesRegex(packages.PackageError, "Conflicting"):
+                    self.installer.begin({**self.payload, "action": "enable", "expected_version": "1.2.3"})
+                self.launch.assert_not_called()
+
+    def test_preparation_and_health_check_require_the_same_identity_as_admin(self):
+        operation = self.prepared()
+        for changed in ({"id": "other"}, {"distribution": "other-name"}):
+            with self.subTest(changed=changed):
+                self.inventory.return_value = [
+                    {"id": "example", "distribution": "yt-example", "version": "1.2.3", "protected": False, **changed}
+                ]
+                with self.assertRaisesRegex(packages.PackageError, "Conflicting"):
+                    packages.prepare(self.fixture.catalog, "example", "1.2.3", self.root / "delivery")
+                for action in ("install", "remove"):
+                    self.installer.transition(operation, "verifying", "ready", action=action, desired_enabled=False)
+                    with patch.object(installation.urllib.request, "build_opener") as opener:
+                        opener.return_value.open.return_value = io.BytesIO(b'{"plugins":[]}')
+                        with self.assertRaisesRegex(packages.PackageError, "Conflicting"):
+                            self.installer.verify(operation["id"], "http://test.invalid")
+                        opener.assert_not_called()
 
     def test_refresh_uses_renamed_repository_and_preserves_release_records(self):
         opener = Mock()
@@ -198,11 +469,6 @@ class InstallationTests(unittest.TestCase):
         handler = self.handler(self.payload)
         handler._handle_package_post()
         self.assertEqual(handler.send_json.call_args.kwargs["status"], 202)
-
-    def test_runtime_package_files_are_not_statically_served(self):
-        handler = self.handler({})
-        for path in ("/.plugin-manager/operation.json", "/plugin-data/example/config.json", "/a/../.plugin-manager/operation.json"):
-            self.assertIn(".not-a-served-plugin-resource", handler.translate_path(path))
 
 
 if __name__ == "__main__":

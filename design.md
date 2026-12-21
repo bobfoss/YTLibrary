@@ -59,15 +59,36 @@ The compatibility CLI shim is `yt_library_manager.py`. Use these owners in
 
 | Responsibility | Implementation |
 | --- | --- |
-| Commands, settings and shared preference writes | `cli.py`, `config.py` |
+| Commands, library paths, settings and shared preference writes | `cli.py`, `application/paths.py`, `config.py` |
+| Thumbnail publication, stored routes and file resolution | `thumbnails.py` |
 | Fresh SQLite schema and in-place upgrades | `schema.sql`, `schema.py`, `database.py` |
-| Acquisition, source merges, canonical classification and queue planning | `core.py`, `broadcasts.py`, `my_activity.py`, `youtube_data_api.py` |
+| Acquisition, integration writes and queue planning | `core.py`, `youtube_data_api.py` |
+| Canonical video and channel SQLite writes | `storage/entities.py` |
+| My Activity source evidence, canonical watch and subscription writes | `storage/my_activity.py` |
+| My Activity response checks, events and pagination for CLI, worker and plugin sessions | `sources/my_activity.py` |
+| Takeout archive selection, playlist, subscription and watch-history readers | `sources/takeout.py` |
+| Archivarix full-text and event-stream readers for video and channel lookups | `sources/archivarix.py` |
+| Disposable yt-dlp sessions for playlists, plugins and diagnostics; shared access signals | `sources/ytdlp.py`, `sources/youtube_access.py` |
+| External media links and channel references | `links.py` |
+| UTC instants, timezone validation and local calendar dates | `time_utils.py` |
+| Source priority, observation authority and canonical classification | `library/videos.py`, `library/channels.py`, `library/playlists.py`, `library/recovery.py`, `library/broadcasts.py` |
+| Time and configuration dependent broadcast scheduling | `broadcasts.py` |
 | Membership identity and date enrichment | `playlist_membership.py`, `playlist_dates.py` |
-| History identities, merged occurrences and playback summaries | `history.py`, `history_projection.py` |
-| HTTP routing, read models, annotations and match evidence | `server.py`, `queries.py`, `annotations.py`, `search_hits.py` |
-| Dispatch, run persistence, network policy and pacing | `workers.py`, `worker_runs.py`, `network.py`, `request_pacing.py` |
-| Optional integrations and package management | `plugins.py`, `plugin_transport.py`, `plugin_history.py`, `plugin_packages.py`, `plugin_installation.py` |
+| History identities, stored occurrence reconciliation and playback summaries | `history.py`, `history_reconciliation.py`, `history_projection.py` |
+| Queue ordering, projections, counts and change cursors | `queue_queries.py` |
+| Worker log classification, pages and per-connection Admin event batches | `log_queries.py`, `admin_events.py` |
+| HTTP routing, search requests, read models, annotations and match evidence | `server.py`, `search_request.py`, `queries.py`, `annotations.py`, `search_hits.py` |
+| Dispatch, run persistence, network policy and pacing | `workers/`, `worker_runs.py`, `network.py`, `request_pacing.py` |
+| Optional integrations and package management | `plugins.py`, `plugin_storage.py`, `plugin_transport.py`, `plugin_history.py`, `plugin_packages.py`, `plugin_installation.py` |
 | Browser, Admin and shared rendering | `templates/`; see [shared presentation](#shared-presentation) |
+
+Read models import labels, canonical classifiers and link helpers from their
+owners. Keep `queries.py` independent of configuration, acquisition,
+database bootstrap, writers and workers. Takeout readers may reuse pure helpers, but never
+decide where to persist evidence. Report an incomplete archive or missing
+watch source as `TakeoutSourceError`; the CLI owns process exit and Admin
+owns the HTTP response. Commit imported evidence together. Admin records
+the run separately so a rollback can still end with a failed run and log.
 
 On Windows, service lifecycle has two layers. `scripts/service.ps1` is the
 authoritative controller for queue intent, serialized start/stop/restart,
@@ -83,11 +104,33 @@ mode restarts while retaining its lock, queue intent, recovery record, process
 ownership checks, readiness verification, and caller-visible result. This layer
 does not replace or bypass the controller's operational contract.
 
+The controller, supervisor and CLI share [service target resolution](yt_library/application/service_target.py).
+Resolve the controller target after taking the operation lock. The supervisor
+keeps that target for one child's lifetime, including drain and shutdown;
+only the next launch rereads the config. Reading a target does not initialize
+the app or open its database. Reject malformed configuration instead of
+contacting the default listener. Unrelated invalid preferences must not
+prevent identifying the listener to stop it.
+
+Both queue intent and interrupted-restart records carry the library routing ID.
+Only a matching boolean request may automatically start work. An interrupted
+restart records its own intent before draining; otherwise a current pause
+supersedes an earlier running flag, except while a proxy block prevents a
+requested run. An offline controller captures intent before launch. Verify
+the listener and use the bound start endpoint without releasing holds. The
+supervisor uses the same binding for startup, monitoring and shutdown. A
+legacy listener can be replaced but cannot donate an unverified run request.
+These files record the state of one supervised service, not an inventory of
+multiple profiles or a replacement for the queue in each database.
+
 Primary surfaces:
 
 - `/` normalizes to `/search`.
 - `/search` is the unscoped omni-search across videos, clips, playlists, and channels.
 - `/videos`, `/clips`, `/playlists`, and `/channels` are canonical category-scoped search views. Query parameters refine text, fields, facets, sort, and pagination; they do not redefine the path's entity scope.
+- Channel-scoped video results require a known video with that channel ID.
+  Unidentified playlist slots remain visible in unscoped and playlist-member
+  searches but cannot be attributed to a channel, even the playlist owner.
 - `/history` is the separate occurrence view. It preserves repeated watches, occurrence ordering, pagination, and the daily heatmap instead of collapsing videos into canonical search results.
 - `/videos/{id}`, `/clips/{id}`, `/playlists/{id}`, and `/channels/{id}` are detail views. Playlist details reuse the video facet model for their member list. Channel details open on History, the leftmost tab, followed by Playlisted videos, Playlists, and any plugin tabs.
 - `/admin`: status dashboard and worker control plane for metadata, playlist scans, placeholder recovery, and history.
@@ -109,11 +152,131 @@ collections and the older browser-only result contract are described in
 
 Clip date sorting uses an exact `clipped_at` value when available. Otherwise it
 derives a coarse sortable date from YouTube's relative `clipped_at_text` and the
-time that label was first observed. `youtube_feed_ordinal` preserves the Clips
+time that label was first observed. An age change replaces the label and its
+observation time together. Omitted or repeated labels keep the pair. The
+server supplies the relative label with one “Clipped” prefix, including
+older rows without a prefix. Cards add it only for exact timestamps. Unknown
+view counts stay blank; observed zero is not unknown.
+`youtube_feed_ordinal` preserves the Clips
 feed's authoritative order within those coarse date buckets; manually scanned
 clips that are not present in the account feed have no feed ordinal.
 
 The main browser is also view-driven. `/api/bootstrap` returns only navigation structure and aggregate counts; playlist, video, channel, and detail endpoints fetch the current view's rows from SQLite with server-side filtering, sorting, and pagination. The browser caches completed request keys for navigation within the session and preserves the currently rendered view while a new page is loading. It does not download a whole-library metadata snapshot during startup.
+
+### Library paths and CLI dispatch
+
+`LibraryPaths` is an immutable set of locations, not a global selection.
+Resolve config entries relative to the config file and command arguments
+relative to the calling directory. Bind service overrides before constructing
+the plugin host, HTTP handlers and scheduler. Admin cookie checks and uploads
+use the same paths as the running workers. Keep `ConfigStore` responsible
+for live preferences; copy the current settings with bound paths at dispatch
+without writing overrides back to disk. Job-specific overrides travel with
+the queued row. A worker reads the credential at its bound location, not a
+cached copy of the secret from startup. Direct channel jobs and channels
+discovered from a video use the same library's Archivarix cookie and proxy
+for optional fallback. A caller without that binding uses anonymous fallback,
+never a credential from the checkout or the YouTube session.
+
+Admin and My Activity publish through [the same file owner](yt_library/cookie_files.py).
+Capture the export revision around parsing, including identity, timestamp and
+contents. Stage a rotated jar outside the publication lock. Recheck its
+revision at replacement; a newer upload or rotation wins, and a removed
+export stays absent. This coordinates writers within the host, not external
+processes. Never include a malformed cookie row in a diagnostic.
+
+Match an export domain exactly or at a DNS label boundary. Admin validates
+the expected hosts for each upload; this is not a login check. Local session
+readers keep their service-specific rules (including Google login cookies
+for YouTube), and only the local YouTube and Archivarix readers support
+legacy exports with text before the Netscape header. A local expiry check
+does not establish which account the service currently recognizes.
+
+Pass the observed session status separately from the message and diagnostics.
+Clip, metadata, playlist and recovery workers must not derive queue policy
+from those strings. History collection and the playlist fallback's remote
+History check share explicit sign-out evidence. Only a confirmed sign-in
+passes that remote check. A generic page or transport error is a failed
+check, not a rejection. Keep its prior playlist membership; only rejection
+or expiry triggers the YouTube cookie hold. Challenges, proxy failure and
+rate limiting have separate stop rules.
+
+Different database filenames alone do not isolate two configurations.
+Before concurrent tests, use the [offline storage comparison](tests/README.md#offline-libraries).
+It reports overlapping configured locations, including SQLite sidecars,
+media and exports, credentials and enabled plugin config directories.
+Potential sharing is a finding, not permission to move files. The check is
+read-only, does not open plugin configs and cannot cover plugin-owned overrides,
+job-specific paths, command-line overrides or changes after inspection.
+It is not a startup restriction, runtime registry or account identity check.
+
+History and metadata share one diagnostic probe cache per dispatcher.
+Key observations by cookie location, content and proxy, and expire a probe
+after five minutes. A diagnostic is not an identity verdict. Keep account
+identity checks independent; never enroll an account from a cached message.
+
+Store cached artwork as a logical path, not a machine location. `thumbs/`
+names playlist covers, `video_thumbs/` names watch and channel artwork and
+`archivarix_thumbs/` names recovered artwork, including recovered avatars.
+Clip source images, clip and source owners, playlist owners and collaborators
+use the bound video folder. Standalone workers without explicit cache paths
+default to folders beside their database.
+Each prefix maps only to the corresponding configured cache. A previously
+stored checkout-relative folder is accepted if it is still the configured
+folder for this library. Never look in another library on a miss. An explicit
+CLI output folder must match the serving configuration to display its files.
+
+`service.libraryId` is an opaque comparison of the normalized config file
+and effective database locations. It is not an account ID, credential or
+authorization check. It is stable across preference writes, credential
+rotation and restarts at the same locations. It does not identify a database
+replacement at the same path. No path or credential is part of the status
+identifier's wire format.
+
+Both HTML shells give `templates/library-client.js` the original routing
+ID. Use its `request` for local API calls; it sends `X-YT-Library-Id`,
+preserves headers and abort signals, and requires the same origin. Use
+`resource` for plugin assets and Admin event streams, and `image` for cached
+artwork: these carry `_ytl` because the browser sets their request headers.
+Keep external artwork, browser links and plugin API parameters unchanged.
+Tab Search retention is scoped to that ID; the local color theme is not
+library data. Never adopt another library's binding in a running document.
+
+Before dispatch the HTTP parser requires exactly one matching
+`X-YT-Library-Id` header on every POST, PUT and DELETE, including plugins,
+maintenance, queue stop and restart. A query parameter cannot bind a write.
+Reads and public links can omit the binding. Missing required headers,
+duplicates on a write or mismatches return 409 with
+`X-YT-Library-Changed: 1` and close the connection without processing the body.
+Use the original ID from the document or the verified service status. Do not
+automatically replay failed edits or discard unsaved notes; reload deliberately
+to open the new library. This is a breaking change for unbound writers. It
+does not provide access control or protect against an older listener that
+ignores the binding.
+
+For requests that carry a body, verify the exact media type and bounded
+byte count before writing or calling a provider. A short transfer is a
+failure even when the received bytes alone would parse. Enforce the limit
+for that route: 2 MiB for cookie exports, 128 KiB for annotations, 64 KiB
+for plugin actions, and 4 KiB for package maintenance. Reject malformed
+settings without changing the saved configuration or live controls.
+
+For queued CLI work, require a running match at `/api/admin/service/status`,
+send `X-YT-Library-Id` to `POST /api/admin/queue/start-bound`, and check
+identity again on the start response and `/api/admin/runtime/status` polls.
+The separate endpoint prevents an older service from ignoring a precondition
+on the ordinary Admin start route. It cannot resume holds. Only a refused
+initial connection permits local fallback; an explicitly different database
+is local-only by design. Do not switch runners mid-batch.
+
+The process shares one outbound pacing budget. The plugin host's account
+lookup separately validates cookie content and rejects a mid-request replacement.
+
+Import job classes and the dispatcher from `yt_library.workers`. Keep resource
+arbitration in `workers/dispatcher.py`, thread and stop behavior in
+`workers/lifecycle.py` and per-library probes in `workers/diagnostics.py`.
+Job modules own their queue outcomes. Do not create a second dispatcher or
+eagerly import it during CLI package maintenance.
 
 ### Browser routes and search context
 
@@ -166,6 +329,23 @@ showing category facets. Detail navigation retains the last omni-search URL in
 session state so returning to Search restores the prior query, counts, filters,
 sort, and page.
 
+`browser-state.js` creates the document's request and cache owner. The last
+Search URL is tab-local (session storage with an in-memory fallback); theme
+is a device preference. Keep both out of result caches. A new render invalidates
+old DOM work and adjacent-page prefetch, not reusable reads. Search and History
+keep separate six-page caches; History activity, other views and channel tab
+counts have their own limits. A known zero is a cached count, not a miss.
+Native, video-provider and clip-provider snapshots use separate context keys;
+incomplete responses cannot seed them.
+
+Capture the read owner and request inputs before awaiting provider work.
+Refresh replaces the read owners together so late completions cannot populate
+new caches. Annotation saves invalidate detail and search reads; plugin
+`refreshSearch()` resets Search results and facets. Returning from browser
+page cache reloads the bootstrap unless it would discard an unsaved note.
+This is not an in-document library switch: a different library would also
+need a fresh navigation, preference and plugin context.
+
 The old named shortcuts such as Liked, Playlisted, Subscribed, and Terminated
 are not separate views or navigation entries. Their behavior is expressed by
 the applicable category facets. Playlist and channel group trees remain real
@@ -184,11 +364,31 @@ but do not narrow a facet's own counts by its current selection. Overlapping
 options need not sum to the total. Stable counts must not mask a scope or query
 change. Keep unknown or incomplete results distinguishable from zero matches.
 
+On the server, `search_request.py` translates wire names into a `SearchRequest`
+with scope, fields, filters and paging. Omitted selections are unrestricted;
+`__none__` explicitly selects nothing. The handler resolves providers separately.
+An empty required membership is not the absence of a restriction. Do not share
+provider matches, history indexes or temporary SQL tables between libraries.
+
+`queries.search_omni` prepares playable matches and history, selects candidates,
+combines SQL and supplemental facets, groups and orders eligible results, then
+hydrates the page. The bounded SQL candidate window is not a page or a total:
+account for tracks that replace native videos before slicing. The handler
+requests provider excerpts only for visible matches. `queries.search_collection`
+shares video facet predicates but ranks playlist occurrences in SQL and restores
+each position's evidence after video hydration. Keep the collection limit (500),
+omni limit (5,000), and History's occurrence paging distinct. The keyword-based
+Python entry points are adapters, not independent implementations.
+
 Card layouts persist independently for Search, playlist detail, History,
 channel playlists, channel playlisted videos and channel History. Defaults are
 compact for History, detailed for channel History and grid for the others.
-Sort choices and page size are also saved as user preferences rather
-than encoded as permanent layout state in every URL. Native video, clip,
+Sort and page size are saved per library. Search, Videos, Clips, Playlists,
+Channels, each group type, plugin collections and playlist members have
+separate sort contexts. An explicit sort in a link overrides the saved
+choice without replacing it. Query validation and preference storage share
+the search sort vocabulary in `search_request.py`. Recently subscribed is
+channel-only; playlist member order is independent. Native video, clip,
 playlist, and channel IDs are displayed on detailed cards only; grid and
 compact cards favor descriptive metadata. Detailed cards and entity detail views
 place the canonical ID beside the title as a separate button that copies the ID
@@ -220,7 +420,11 @@ the card shell. Keep optional slots empty when evidence is missing.
   and its source. Use the same decorator type, size and spacing; vary glyphs
   or colors for meaning. Place native decorators before ordered plugin slots.
 - Emit match evidence for visible results; use the same highlighting for
-  cards, History and provider content. Highlight visible fields in place or
+  cards, History and provider content. Native text matching is a literal
+  substring within one field after Unicode case folding. Highlight the
+  original characters, including when one expands (for example, ß to ss).
+  Keep note full-text matching, tag normalization and provider-owned
+  matching distinct. Highlight visible fields in place or
   show a labeled excerpt. Group related matches by playable and type: compact
   shows one line per type, grid up to three, detailed all, with an overflow
   indicator when truncated. A provider link opens the relevant detail panel
@@ -247,6 +451,17 @@ updates its controls before the request, and restart-sensitive settings wait
 for a replacement service. Cookie replacement remains a separate raw-text
 request because its body and security handling are meaningfully different.
 
+Bootstrap, Admin runtime status (5 seconds), full status (30 seconds) and
+paged logs have independent request slots. A forced refresh cancels only the
+previous request in that slot. Check ownership on settlement even after abort.
+Suspending Admin retires both event streams and the current action-poll cycle;
+resume starts fresh requests. Queue snapshots and deltas are not status polls.
+Admin requests `/api/admin/logs/events?view=rows`. Live log rows and pages
+share one server projection, including `visible_levels` for cumulative
+verbosity. Filter incoming rows by source and those levels, without parsing
+labels or guessing subjects in the browser. The original grouped event
+format is still available when the view is omitted.
+
 SQLite is the source of truth for local state. Cached thumbnails and avatars are derived local assets. Cookie files, Takeout zips, databases, logs, and thumbnail folders are private runtime data and should remain uncommitted.
 
 ## Plugin Architecture And Developer Contract
@@ -268,9 +483,14 @@ and the separate `window.YTLibraryBrowserPlugins.features` in `index.js`.
 Activated plugins receive the immutable Python set as `context.host_features`.
 Do not infer capabilities from the application version or a plugin name.
 
-This section is the handoff for designing and implementing another plugin. The
-authoritative implementation is `yt_library/plugins.py`; HTTP integration lives
-in `yt_library/server.py`, queue dispatch lives in `yt_library/workers.py`, and
+This section is the handoff for designing and implementing another plugin.
+`yt_library/plugins.py` owns the host contract and provider lifecycle.
+`yt_library/plugin_transport.py` owns the video, browse and My Activity
+sessions. It reports access failures only to the current worker context;
+it does not import the plugin manager or select a library. Use the host
+context factories, not a direct import of a transport implementation.
+HTTP integration lives
+in `yt_library/server.py`, queue dispatch lives in `yt_library/workers/dispatcher.py`, and
 the browser host lives in `yt_library/templates/index.js`. YT Subtitles is the
 reference implementation in the sibling `YT Subtitles` repository, especially
 `yt_subtitles/plugin.py`, `yt_subtitles/browser.js`, and `pyproject.toml`.
@@ -399,8 +619,9 @@ $python = "C:\Users\michael.keenan\personal\YT Library\.venv\Scripts\python.exe"
 & $python -m pip install -e "C:\path\to\YT Example"
 ```
 
-YTL configuration is keyed by plugin ID. The host interprets `enabled`; all
-other fields are opaque plugin configuration copied into `PluginContext`:
+YTL configuration is keyed by plugin ID. The host uses `enabled`, the optional
+display `name` and the `config` file pointer. Plugin-specific fields pass
+through to `PluginContext`:
 
 ```json
 {
@@ -420,6 +641,19 @@ on the directory containing `yt_library.config.json`, not the process working
 directory. `context.root` is the YTL repository root, `context.config_path` is
 the active YTL config path, `context.plugin_id` is the configured ID, and
 `context.plugin_config` is a copy of that plugin's settings.
+
+Use `context.resolve_path(context.plugin_config["config"])` when hosted.
+`plugin_storage.py` supplies the same target for manual activation, managed
+installation and Admin preview. A nonblank explicit path wins unchanged.
+Otherwise use `<plugin_data_directory>/<id>/config.json`. The default root
+is `plugin-data` beside the active YTL config. Different libraries need
+distinct roots and overrides. Do not fall back to the working directory,
+an adjacent checkout or package files on a hosted read or write failure.
+
+The plugin owns the file contents, database and auxiliary paths. Resolve its
+relative storage settings against its **own** config directory. Honor explicit
+overrides. Standalone tools can retain their own defaults. No new capability,
+profile registry or plugin database access by core is needed.
 
 With the negotiated `library_video_lookup_v1` feature, a plugin may call
 `context.library_videos(video_ids)` while activated to retrieve bounded,
@@ -442,9 +676,16 @@ On service startup, YTL follows this lifecycle:
 3. For an enabled plugin, require exactly one installed entry point with the
    configured name.
 4. Load its zero-argument factory, create the plugin object, and validate its
-   ID, Python API version, browser assets, and worker definitions.
-5. Call `start(context)` and contain any exception as plugin state `error`.
-6. On each status response, call `status()` and expose it as `pluginStatus`.
+   ID, Python API version, browser assets, and worker definitions. The host
+   retains declared capabilities, required features, browser asset paths and
+   static worker definitions for that activation. Iterables may be one-shot.
+5. Prepare the settings copy, creating a missing implicit config as `{}`
+   before `start(context)`. Neither step rewrites the YTL config. Contain
+   preparation or startup failures as plugin state `error`.
+6. On each status response, call `status()` and expose a detached JSON
+   snapshot as `pluginStatus`. If a declaration, status or Admin contribution
+   fails validation, report only that plugin as failed for this poll. Do not
+   include a partial payload or suppress the next status check.
 7. On service shutdown, call `shutdown()` in reverse load order and suppress a
    shutdown failure so core shutdown can finish.
 
@@ -509,8 +750,13 @@ and Install/Update/Enable/Disable/Remove controls. Installation defaults to
 disabled. Editable and unknown-origin installations cannot be updated or removed;
 their enabled state can still be managed. Unlisted plugins remain manual.
 The bundled catalog is merged with a cached copy refreshed explicitly from YTL's
-fixed GitHub URL. Conflicting immutable releases/identities are rejected; refresh
-failure leaves the previous valid catalog. There are no automatic code updates.
+fixed GitHub URL. Each refresh extends the effective catalog, including earlier
+cached releases. A conflict or an oversized merged file leaves the previous
+catalog intact. Release tooling previews additions against the bundle alone,
+so local Admin history never enters a release. There are no automatic code updates.
+Admin, preparation, activation and health checks require an installed plugin
+to match both its ID and distribution name exactly once. A partial match or a
+duplicate is a conflict, not an installation that can be managed.
 
 The host repository is `bobfoss/YTLibrary`; plugin repository names use `YT-`
 prefixes. Existing catalog repository/release URLs retain their original
@@ -526,15 +772,24 @@ entire operation, including contention with other chats and service actions:
 
 1. Prepare while the old service remains online. Resolve core and all installed
    plugins' requirements/extras with every existing dependency version pinned.
-   Accept wheels only, download new dependencies from PyPI, and verify hashes.
+   Validate the entire wheel-only report, including filenames, platform,
+   unique distributions and the selected artifact, before downloading new
+   dependencies from PyPI. The CLI dry run shares these checks but stops
+   without these downloads. Never save temporary dependency URLs in the plan.
+   Verify staged hashes.
    Include Subtitles' curl-cffi extra. Fetch the exact approved prior wheel before
    an update; refuse updates without a rollback artifact.
-2. Record the environment, reject stale installed selections, pause mutations and
+2. Retain the exact environment used for dependency resolution. Reject any
+   change before preparation completes, when arming or before application.
+   Reject stale installed selections, pause mutations and
    dispatch, then capture current queue intent and stop workers through the
    controller's existing graceful-stop path. Interrupted queue work remains queued.
 3. Arm the operation and restart through the existing SCM-child replacement or
-   direct-process path. The compatibility CLI shim applies maintenance before
-   importing the CLI/server or any plugins; the old plugin process has exited.
+   direct-process path. The compatibility shim delegates to the CLI. Once
+   parsing selects explicit or implicit `serve`, the CLI checks the launch
+   and applies maintenance before importing the server, workers or plugin host.
+   Reload the resulting settings before discovery, including on interrupted
+   apply or rollback. Help, invalid commands and non-service jobs never apply.
    Revalidate the environment and staged hashes, disable the affected plugin, and
    run bounded offline pip with explicit arguments, no dependency resolution,
    and hash-required wheel installation.
@@ -546,15 +801,39 @@ Progress survives page/service reloads in ignored `.plugin-manager/`. Admin
 rejects overlapping actions and provides controller reconnection for interrupted
 queued/prepared/verification phases. An interrupted applying phase is not replayed;
 next startup disables the target and reports manual inspection required.
+Only the current operation in its verification phase may finish successfully.
+Do not change a replacement operation or overwrite a terminal outcome when
+handling late commands. A failed service check does not imply rollback.
 Controller failures retain normal service recovery information; `service.ps1 start`
 can restore pending queue intent. Automatic maintenance currently requires Windows,
 PowerShell 7, and the project's `.venv`; other platforms use manual installation.
 
-New config/data live outside packages in `plugin-data/<id>/`, configurable via
-`plugin_data_directory`. Existing paths and config content are preserved. Removal
-uninstalls only code, never plugin databases/configuration or shared dependencies.
-Core does not open plugin databases. Package-operation/config folders are excluded
-from generic HTTP file serving and Git.
+Maintenance belongs to the **checkout**, not to a library. Only its standard
+config, listener and effective service paths can manage packages, refresh
+the catalog or reconnect the controller. Spelling the same values explicitly
+is equivalent. Other launches can inspect the catalog but must stop before
+plugin discovery if this checkout is armed or mid-apply. Never use a different
+library's settings to apply a pending operation.
+
+The scheduler, queue starts and HTTP writes observe the same checkout's
+`prepared`, `armed` and `applying` pause. Reject new POST, PUT (including
+notes and tags) and DELETE requests with HTTP 409 before reading the body
+or changing data. Keep reads, queue stop, service restart and authenticated
+package recovery available. Package actions keep their own same-origin,
+token, installation and operation checks. Verification releases the pause
+so queue intent can be restored before finalization.
+
+Package inventory previews the effective path without creating files. Managed
+installation records the path in YTL settings and can seed a new implicit file
+from the verified wheel's `config_template` even before enabling the plugin.
+Never replace an existing config, initialize an explicit path on behalf of a
+plugin, or search for older defaults. [Pin old paths before rollout](README.md#pin-existing-plugin-data-before-upgrading).
+Removal uninstalls only code, never plugin databases/configuration or shared
+dependencies.
+Core does not open plugin databases. Serve explicit browser and plugin assets;
+the filesystem fallback for GET and HEAD accepts only regular raster images
+directly in [configured thumbnail directories](#library-paths-and-cli-dispatch).
+Never serve directory listings, operation state or plugin data.
 
 A failed replacement may reinstall the prior wheel before activation; new
 dependencies are conservatively retained. No plugin database has been opened by
@@ -591,8 +870,7 @@ class ExamplePlugin:
         self._ready = False
 
     def start(self, context: Any) -> None:
-        configured = str(context.plugin_config.get("config") or "").strip()
-        self._config_path = context.resolve_path(configured) if configured else None
+        self._config_path = context.resolve_path(context.plugin_config["config"])
         self._ready = True
 
     def status(self) -> dict[str, Any]:
@@ -666,6 +944,10 @@ pagination and batch IDs, and return 400 for invalid input. Query values are
 URL-decoded, but plugins should explicitly use `urllib.parse.unquote` for
 dynamic route segments. Returning `None` produces 404. Plugin exceptions are
 contained and returned as 503 without taking down the request handler.
+Status and route data must encode as UTF-8 JSON, including nested values.
+The host rejects nonfinite numbers and invalid text before dispatching JSON
+mutations. An invalid plugin response returns 503; this does not imply the
+operation was rolled back. The host never automatically replays it.
 
 JSON mutations require the `plugin_json_mutations_v1` host feature. They are
 same-origin `application/json` POST requests with an object body capped at 64
@@ -685,6 +967,10 @@ automatically retry a command whose delivery is uncertain.
 
 `youtube_account_identity_v1` adds `context.youtube_account_identity()`, returning
 only `channel_id` and UTC `checked_at` for the active YouTube cookie account.
+The library runtime owns a single lazy lookup and gives the host its callable.
+All providers in that runtime share the observation; a provider never needs
+to locate credentials, pick an account or implement its own identity cache.
+The observed channel is not an enrolled owner or a routing ID.
 The host fetches the authenticated account settings page through its configured
 proxy and pacer, and accepts only its channel-settings avatar identity. Lookup
 is lazy, serialized, and cached for 15 minutes (failed lookups for one minute);
@@ -804,7 +1090,11 @@ explicit restrictions that cannot be resolved still fail closed.
 Descriptor and hydration failures are also reported through
 `pluginErrors`, `resultsIncomplete`, `countsAreExact: false`, and
 `totalIsExact: false`. Counts describe only the available subset, not a complete
-answer. The browser qualifies totals/pagination, marks filter counts unknown,
+answer. Return UTF-8 text and JSON-compatible values, including all nested
+fields on hydrated items and excerpts. The host snapshots visible provider
+data before composing the response. An iterator that raises partway through
+is a failed contribution, not an authoritative prefix. The browser
+qualifies totals/pagination, marks filter counts unknown,
 does not cache partial responses/counts, and preserves query/controls for
 Refresh or an explicit filter change. Failed searches clear stale result cards.
 
@@ -890,6 +1180,8 @@ are rejected. A browser feature should name a backend capability; the host
 enables it only when the plugin is enabled, ready, and advertises that
 capability.
 
+Use the browser host for plugin API requests rather than raw `fetch`. The
+host supplies the same document routing checks as native views.
 The browser `host` object passed to extension functions contains:
 
 - `pluginId`: current plugin ID.
@@ -994,7 +1286,12 @@ a canonical ID are not offered to extensions. `context` is a frozen
 `video-detail`, and `clip-detail`; layout is `grid`, `compact`, or `detailed`
 where the view supports it. Channel details separate playlist-member videos
 from playlists owned by that channel, with independent tab URLs and layout
-preferences for both collections.
+preferences for both collections. Inactive native tab counts request the
+first row through the same reader as the active tab. Playlisted videos
+uses the saved playlist visibility preferences, not temporary choices on
+the last playlist. Its cached count includes that visibility. Channel-wide
+Search is separate from these tabs, including when only a filter is active.
+Plugin tabs supply their own count and paged loader.
 
 The host deduplicates descriptors by kind and ID, then calls `prepare` at most
 once per plugin for the rendered batch. A repeated history occurrence is still
@@ -1119,7 +1416,10 @@ def filter_clips(self, query: str, clips: tuple[dict[str, object], ...]) -> dict
 ```
 
 The host supplies `filter_clips` only valid descriptors containing `clip_id`,
-`source_video_id`, `start_ms`, and `end_ms`. Plugins that index source-video
+`source_video_id`, `start_ms`, and `end_ms`. A known start of zero is valid.
+Missing bounds stay unknown; neither Search nor detail may invent a start
+to construct an interval or display a duration. Require a nonnegative start
+and a later end for both. Plugins that index source-video
 content must apply those bounds before returning a clip search match. A source
 match outside the requested interval is not a clip match. The plugin may keep
 one source-owned payload and reuse it for every referencing clip; the host does
@@ -1470,9 +1770,13 @@ the shared reconciled History universe. A read-only main-DB transaction owns
 the native snapshot, temporary projection, canonical metadata joins and bounded
 chunked reads; it closes before control returns to the plugin. Provider exports
 are collected beforehand, so independent plugin stores are not one distributed
-transaction. Limits and provider errors make `complete` false; cancellation
-raises `InterruptedError`. Consumers must never replace a complete cache with an
-incomplete export.
+transaction. The host checks the request before calling providers. Their combined
+contributions and the reconciled rows each have the requested row limit; an
+excess provider row ends collection without opening the database. Limits and
+provider errors make `complete` false. Cancellation raises `InterruptedError`;
+it is checked between providers, while consuming events, during SQL and between
+result batches. It cannot interrupt a provider blocked inside its own call.
+Consumers must never replace a complete cache with an incomplete export.
 
 Rows include stable occurrence/video identities, provider ID/label, exact UTC
 watch or local date with precision, occurrence-owned progress/observation time,
@@ -1506,18 +1810,37 @@ With `my_activity_watch_pages_v1`, the existing context manager returned by
 `context.my_activity_session()` offers `youtube_watch_pages()`. It yields
 `{events, complete, activityRecords}`; each event has stable `event_id`, `video_id`,
 `watched_at` in UTC, `title`, `url` and `source`. After bootstrap, pages request
-up to 1,000 activity records. Continuation/session secrets remain host-owned;
+up to 1,000 activity records. The account collector uses the source page size.
+Both validate continuations before yielding: reject a repeated token, a page
+with records but no new record IDs or an empty page with another token.
+An empty terminal page and new records without watches are valid. The host
+keeps continuation/session details private and never prefetches another page;
 consumers must bound pages and honor cancellation. Credential errors expose
 `authentication_required = True` so providers can distinguish fallback policy
-from transient failures. Opaque record tokens are scoped by timestamp because
+from transient failures. This signal requires an unusable export (missing,
+invalid or lacking usable Google cookies), an explicit sign-in redirect or
+a sign-in shell instead of the expected data. Both bootstrap and continuation
+responses are checked. An export changing during load, other redirects,
+file or network errors and unrecognized metadata are not evidence of rejection.
+Account sync records those failures as errors without interpreting diagnostic
+text. Opaque record tokens are scoped by timestamp because
 Google reuses them across distinct watch occurrences.
 
 ### Host-owned worker queue
 
 A plugin may declare worker processes through a `worker_processes` iterable or
-zero-argument method. If any processes are declared, `plan_worker` and
+zero-argument method. Use a method for settings-dependent definitions. It
+must work before `start()` for validation and return a fresh iterable on each
+call, including after configuration is loaded. If any processes are declared, `plan_worker` and
 `run_worker` are required. The plugin does not create its own queue tables or
 untracked host threads.
+
+If a method-based declaration fails, status and targeted planning report the
+error. Bulk planning and dispatch skip that provider and retain its pending
+jobs. A selected job uses the validated definition from that selection for
+its entire launch, including the service for capacity and runtime access.
+Later selections read current definitions again. A direct start resolves the
+definition before starting a thread or creating a run record.
 
 ```python
 def worker_processes(self):
@@ -1555,9 +1878,9 @@ def worker_processes(self):
 
 Process and action rules:
 
-- Process, action, input, hook, and worker outcome IDs must start with a
+- Process, action, input, hook, metric, setting and worker outcome IDs must start with a
   lowercase letter, contain only lowercase letters, digits, `_`, or `-`, and be
-  at most 80 characters.
+  at most 80 characters. Invalid identifiers are rejected, not shortened.
 - `service` is `local`, `youtube`, or `archivarix`. It classifies capacity;
   `youtube` and `archivarix` tasks share their respective YTL global in-flight
   limit. Every process also honors its own `max_in_flight`, clamped to 1-100.
@@ -1585,10 +1908,12 @@ POST /api/admin/plugins/{plugin_id}/processes/{worker_id}/enqueue?name=value
 ```
 
 The endpoint invokes planning inside YTL's queue transaction, records a queue
-log, and starts the common dispatcher. Manual actions set the queue row's
-`manual` flag. Plugins must not depend on partial generator rollback for direct
-Admin actions: validate and preflight the entire request before yielding any
-task.
+log, commits, then starts the common dispatcher. Manual actions set the queue
+row's `manual` flag. A rejected plan, including a generator that fails after
+yielding tasks, rolls back inserts, changes to existing jobs, queue events and
+the plan log before the error response. A blocked start leaves the committed
+work queued. Validate inputs before yielding: the host cannot roll back
+side effects in a plugin's own storage.
 
 `plan_worker(worker_id, context, params)` receives a bounded, read-only
 `PluginPlanningContext`:
@@ -1630,7 +1955,9 @@ Planning must return an iterable of task dictionaries. The host accepts at most
 - optional `outcome_scope` as described above, empty by default;
 - optional `video_id`, truncated to 500 characters, and `title`, truncated to
   2,000 characters, for common queue display;
-- optional JSON-object `payload`, limited to 64 KiB encoded UTF-8;
+- optional JSON-object `payload`, defaulting to `{}` when omitted, limited to
+  64 KiB compact UTF-8 JSON. Non-object values (including `null`) and nonfinite
+  numbers are invalid. The host checks at planning and again before execution;
 - optional integer `priority`, clamped to -1000 through 1000. Lower values run
   first; equal priorities prefer the most recently updated row and then the
   higher queue ID.
@@ -1675,13 +2002,23 @@ yt-dlp directly and may not be modified by it. This is an architectural
 ownership boundary rather than a security sandbox; plugins remain trusted
 local Python packages.
 
+Playlist extraction, the diagnostic probe and plugin calls use the same
+per-call session. Determine whether a request supplied cookies from that
+session, not a later check of the configured path. Keep retry budgets,
+progress hooks and diagnostic logging with their respective callers.
+
 Return a result object with an ID-shaped `outcome` and optional nonnegative
 `processed`, `found`, `failed`, `skipped`, and `message` values. Defaults are
 `outcome: complete` and `processed: 1`. A normal completion removes the queue
 row and records the result. A stop request marks the run interrupted and keeps
 the task queued. An exception is contained as `worker_error`, logged, and
 removes the task; implement explicit retry planning if the domain requires it.
-On service startup, stale `running` plugin runs are marked `interrupted`. A stop
+Persist terminal status, the host's terminal error log (if any) and queue
+removal together. If that write rolls back, keep the task and, if storage
+allows, mark the run interrupted. A retained job is neither counted as
+completed nor selected again in the same dispatch. Plugin-owned side effects
+are outside the transaction; keep work safe to retry. Counts must fit SQLite
+signed integers. On startup, stale `running` plugin runs are marked `interrupted`. A stop
 during `youtube_ytdlp_v1` raises the host cancellation signal, records the run
 as interrupted, and retains the queue row for resumption rather than treating
 the cancellation as a worker error.
@@ -1698,7 +2035,15 @@ Additive host features for acquisition plugins:
 - `youtube_next_session_v1` extends the authenticated watch session with the
   read-only `next` endpoint and optional `comment_id` highlight parameter when
   opening the watch session. The host still owns cookies, context, request
-  pacing, proxy and response limits; signed-out responses fail explicitly.
+  pacing, proxy and response limits. An explicit `loggedOut: true` from
+  browse, next or get_panel interrupts the worker, retains the same task
+  and puts its library on the YouTube hold. Challenge evidence takes
+  precedence and is not a cookie verdict. An unexpected response shape
+  alone is not sign-out evidence.
+  Send the exact UTF-8 body checked against 64 KiB. Bound raw watch, API
+  and account responses to 16 MiB before decoding, in addition to checking
+  the size of data exposed to plugins. A full-size read needs one extra
+  byte to detect overflow; never return a truncated document.
 - `my_activity_session_v1` exposes `context.my_activity_session()` as a context
   manager. `request_text(relative_path, fields=None)` supports bounded product
   pages and the Google batch RPC transport at a fixed origin. The plugin owns
@@ -1707,8 +2052,10 @@ Additive host features for acquisition plugins:
   follow-up work belonging to the same plugin through normal planning.
 - `video_discovery_v1` exposes `runtime.discover_videos([{video_id, title}])`.
   It adds observed identities only when missing and queues metadata; existing
-  canonical rows and watch occurrences are unchanged. Requests are limited to
-  1,000 explicitly validated video IDs.
+  canonical rows and watch occurrences are unchanged. Limit each request to
+  1,000 entries including duplicates. Snapshot the first title per validated
+  ID during iteration. Do not run plugin code under the writer reservation.
+  Check for existing videos and insert metadata jobs in the same transaction.
 
 Processes opt into hooks by listing their IDs in `hooks`. The current host
 events are:
@@ -1754,20 +2101,27 @@ action. Video-placement actions appear in the existing Videos panel.
 With `admin_select_settings_v1`, a plugin can declare single-value selects via
 `admin_select_settings()`. Return objects with `id`, `label`, `value`,
 `options` (a list of value/label objects), and an optional `description`.
+Declare up to 12 settings, each with 1–256 options. Each option value must
+be unique within the setting and contain 1–80 characters. Overlong values
+must not become aliases for shorter options.
 Advanced Admin posts JSON `{id, value}` to the plugin's `admin-settings`
 route. The host validates the option, then calls
 `save_admin_select_setting(id, value)`; the plugin persists and applies it
 and returns the saved value. Saving does not dispatch any tasks.
 
-The state endpoint is:
+The standard service coordinates enable/disable through
+[`POST /api/admin/plugin-packages`](#plugin-distribution-and-management).
+It rejects direct toggle requests with HTTP 409. Only a host without a
+package coordinator uses the compatibility endpoint:
 
 ```text
 POST /api/admin/plugins/{plugin_id}/enabled?enabled=0|1
 ```
 
-It operates only on an existing configured plugin, refuses changes while any
-worker is alive, saves the current display name for the disabled state, and
-restarts the service. Disabling does not delete the plugin's data, queue rows,
+It operates only on an existing configured plugin (404 if removed), leaves
+unchanged settings alone, refuses changes while any worker is alive, saves
+the current display name when known and requests a restart after the change.
+Disabling does not delete the plugin's data, queue rows,
 run history, or logs. Because the plugin entry point is not loaded while
 disabled, its routes, assets, processes, filters, and projections are
 unavailable until re-enabled.
@@ -1857,10 +2211,36 @@ Source parsers provide evidence for one best-known current state:
 - Takeout supplies exported watch times, playlist and subscription evidence
   and recovery input. It can seed membership and enrich existing dates; it
   does not replace newer confirmed membership merely because it was imported later.
+  Takeout and My Activity store exact watch instants in UTC. Derive their
+  calendar day with `local_date_for_utc_instant` in the library display
+  timezone, including on timezone changes. Leave unknown times undated and
+  keep date-only plays on their observed dates.
+  Reserve the selected database writer before reading rows for reconciliation
+  or date refresh. Admin resolves the current timezone after that wait. Join
+  an existing transaction without committing it; never lock another library.
 - My Activity supplies exact watch and subscription records. Reconcile matching
   live and exported events instead of counting the same occurrence twice.
+  The reader validates record identity for page progress independently from
+  event identity (kind, subject and exact timestamp). Use `activity_events`
+  across pages: keep the last evidence per event and sort newest first, then
+  by descending event ID. The CLI owns saved-page input and reporting; the
+  account worker schedules metadata only for newly observed watches.
+  Finish acquisition before reserving the library writer. The common source writer uses
+  an exact ID first, then subject and instant for a reissued ID. Reject
+  conflicts, retain the first collection time, and update observed text only
+  when supplied. Keep the History and subscription projections distinct.
+  Calculate overlap, update evidence and reconcile History in the same
+  transaction; a missing canonical row can be new even for a known source.
+  The unique occurrence indexes allow counting prior rows directly. For
+  overlap count a source only on its first lookup in this batch, keyed by
+  kind and resolved event ID. Both callers use the resulting gap flag:
+  previous evidence existed but no incoming occurrence overlapped it.
 - Opt-in YouTube Data API access supplies playlist dates and occurrence IDs.
   A broad subscription and playlist snapshot requires explicit collection.
+  Subscription replacement is destructive: require an explicit list on each
+  page, unique canonical channel IDs, consistent totals when provided and
+  successful pagination. Only a complete empty list can clear all subscriptions.
+  Validate the entire replacement set before the first write.
 - Liked videos supplies positive like evidence during initialization and
   explicit Scan all. A replacing scan resets earlier likes before applying
   the identified set. It is not an ordinary stored playlist.
@@ -1877,6 +2257,12 @@ The database models the best-known current state of YouTube. Imports and scans r
 
 - `videos` owns video identity, metadata, availability, playability, reaction
   and fetch state. `clips` owns clip identity, bounds and source-video links.
+  Clip ownership and owner identity are separate. A direct channel ID (also
+  from a channel URL) supersedes earlier owner evidence. Preserve a known
+  link on sparse refresh; never carry an old owner's name or artwork to a
+  different channel. For a Clip marked mine without an owner ID, the
+  library's playlist owner is a fallback only when the title is compatible.
+  Resolve it once per batch. An inferred link cannot edit the channel.
 - `channels` owns current channel metadata, subscription and status.
 - `playlists` owns playlist metadata and change evidence. `groups` and
   `group_playlists` represent native organization, not plugin projections.
@@ -1885,6 +2271,19 @@ The database models the best-known current state of YouTube. Imports and scans r
 - `history_events` owns watch occurrences, precision, ordering and progress.
   `my_activity_watch_events` and `my_activity_subscription_events` retain
   source evidence for reconciliation, not a second editable library.
+  Match date-only plays in YouTube ordinal order to unmatched exact watches
+  for the same video and library-local date. Use newest exact timestamp
+  first and event ID ascending to break ties. Each match consumes one
+  candidate and transfers only that play's progress and observation time.
+  Compare plays by instant, not by the spelling of the UTC suffix. A
+  whole second ties that second with a zero fraction and precedes every
+  positive fraction. Use the same precision in queue ordering, card
+  summaries, SQL pagination and the combined result sort. Preserve source
+  precision in returned timestamps and keep native feed ordinals authoritative.
+  For Takeout versus My Activity, compare video and normalized UTC second.
+  Preserve distinct source occurrences at their original precision. Never
+  merge ambiguous groups or conflicting ordinal or export identities.
+  Read candidate details in batches within the same write transaction.
 - `video_recovery` owns Archivarix status, channel and capture evidence, media
   availability and the latest search outcome. It never owns YouTube state.
 - Canonical `videos`, `clips`, `playlists`, and `channels` own their user-authored
@@ -1892,6 +2291,17 @@ The database models the best-known current state of YouTube. Imports and scans r
   tables attach tags without duplicating them. `entity_note_fts` indexes note
   text for full-text search; tags remain relational so suggestions and future
   tag operations do not depend on parsing display text.
+- `save_entity_annotation` uses a savepoint for the note, full-text index,
+  tag links and unused-tag cleanup. A standalone call commits the edit.
+  Inside an active transaction, the caller decides when to commit or roll
+  back. If the edit is the first write in a larger operation, explicitly
+  begin the transaction as the annotation PUT handler does: entering
+  `with conn:` alone does not start one.
+- When deleting a playlist, keep a video if it has its own nonblank note
+  **or** at least one tag. Either suffices, independently of a watch, like,
+  dislike, source clip or other playlist membership. Delete the playlist's
+  own note and tag links, and remove its tag names only if no entity still
+  uses them. A missing playlist awaiting verification is not a deletion.
 - `worker_queue` stores prioritized account, Clip, metadata, playlist, History,
   recovery, and plugin tasks. Queue events and worker-specific run/log tables
   provide operational history.
@@ -1912,12 +2322,35 @@ An atomic write prevents a partial update; it cannot make an unrelated or
 inconclusive source authoritative. Test both arrival orders and changes in
 both directions.
 
+Keep source decisions in `yt_library/library/`. Pass observations, current
+values and any required timestamp in; do not open a database, fetch data or
+choose a library there. For example, `merge_video` returns only the columns
+owned by the source merge. The writer in `storage/entities.py` resolves references and
+applies those values on the caller's connection without committing. The
+caller owns the transaction, including related rows and any queue outcome.
+For read-modify-write operations use `storage.begin_write` before reading
+the values to merge. A title-only update must not undo a concurrent change
+to reaction, channel status or other independent evidence. Reserve only the
+target library and keep acquisition outside that transaction.
+
+Both playlist writers share header normalization and persistence. A header
+check can confirm a zero count, but cannot clear a missing-library marker
+or replace memberships. Enumeration only replaces the stored count with a
+positive count. Liked videos and ordinary scans share video ingestion, not
+membership semantics: Liked videos deduplicate IDs for reactions, while
+ordinary playlists retain occurrences and explicit hidden slots.
+Only rows in the unavailable category offset an explicit hidden-video
+notice. Apply that rule to the selected web or panel rows before either
+writer sees them. Never infer extra slots from the header count.
+
 | Observation | Write and read rule |
 | --- | --- |
-| YouTube availability | Use `video_availability_category()` and `video_availability_category_sql()` in `core.py`. Keep them equivalent. Return `availability_category` to consumers. Non-playable does not necessarily mean unavailable: members-only is distinct, as is accessible private content. |
+| YouTube availability | Use `video_availability_category()` and `video_availability_category_sql()` in `library/videos.py` (also available through `core.py`). Keep them equivalent. Return `availability_category` to consumers. Non-playable does not necessarily mean unavailable: members-only is distinct, as is accessible private content. |
+| Watch and Clip source | Read the same primary badges and player evidence. Keep identity separate: neither a title nor a bare failure code establishes playability. Without a source video ID, a Clip page cannot update a previously linked video's availability. |
+| Clip status | Confirm active from Clip attribution and source identity. Only an explicit Clip-specific removal or unavailability reason confirms loss. A timeout, bare shell, wrong Clip ID or generic video failure cannot mark the Clip unavailable. Matching Clip-only fields may refresh its title and offsets. The retained source link can schedule follow-ups, not authorize changes to the video. |
 | Playlist state | Membership removal is not video unavailability. Count distinct unavailable video IDs and explicit unresolved slots using current collection classifications. Retained membership and `playlist_scans.unavailable_count` cannot decide current availability or automatic playlist recovery eligibility. |
 | Recovery | A playlist recovery candidate needs an ID and canonical `unavailable` state. Apply terminal-result suppression separately. Preserve explicit manual, thumbnail and metadata-worker policies. `DELETED_*` and `NOT_FOUND` are Archivarix evidence, not YouTube verdicts. Recovery may fill missing identity under source-priority rules. |
-| Archive media | A full `found` result sets `media_available` to 1 or 0 based on a nonblank URL. No authoritative check means preserve prior evidence or leave it null, including on errors, thumbnail-only work and `not_found`. |
+| Archive media | A full `found` result sets `media_available` to 1 or 0 based on a nonblank URL. No authoritative check means preserve prior evidence or leave it null, including on errors, thumbnail-only work, playlist-title search hits and `not_found`. |
 | Channel status | On a matching active channel observation, clear both status and reason. Explicit termination sets both. Propagate observation authority through fallback merging and write both together; an empty active status is not the same as an inconclusive response. Incidental video/playlist metadata must not clear it. |
 | Video reaction | Store YouTube's `LIKE`, `DISLIKE` or `INDIFFERENT`. The last is explicit; a missing reaction in a metadata fetch preserves the previous value. |
 | Dates | Distinguish source dates, first observation, check time, change time and storage bookkeeping. Use evidence at its actual precision. Do not present a metadata backfill as the first time a channel was seen. |
@@ -1928,17 +2361,44 @@ rebuild strategy and failure behavior. Test a source change **without** another
 import or playlist scan. Compare the result, count, sort key, card, detail and
 eligible action where applicable. Label historical counters as observations.
 
+Recovery requests and retries finish before persistence. The worker saves
+recovered identity, the independent recovery record and the queue outcome
+in one transaction. On a write exception, roll it back before recording
+the failed run; the queued job remains available for retry.
+
 ### Playlist membership and dates
+
+Playlist and Clip discovery and web History share a checked feed reader. A repeated,
+conflicting or unreadable continuation, a failed request or an unrecognized
+page in a paginated response is not an end-of-feed signal. Stop before
+reconciling a cancelled batch. Only a complete discovery can reconcile
+missing playlists; an empty discovery cannot clear an existing library.
+The CLI's custom discovery is additive. History can stop after the requested
+occurrences, but a later batch must still reach its starting offset before
+it can report the end of history. Clips may begin with an embedded page or
+an authenticated browse request. Keep first-seen Clip order and only publish
+ordinals and follow-up scans together after a complete read. Stop preserves
+the pending job, including when requested during the final request.
 
 Membership reconciliation preserves surviving SQLite rows. It matches stable
 YouTube `set_video_id` occurrences first, then unambiguous video IDs or unchanged
-duplicate positions. Position changes temporarily park moving rows within a
+duplicate positions. Never reuse a repeated occurrence ID or let position
+or video matching overwrite a different explicit ID. An entirely new ID
+when all old occurrences of that video are identified is a new membership.
+Build a per-scan plan indexed by occurrence, position and video. Compare
+positions once per video and identify moving rows once per plan, without
+persisting the indexes. Position changes temporarily park moving rows within a
 savepoint to avoid key collisions. An ambiguous duplicate change preserves the
 prior membership and reports a scan error. Complete scans remove departed ordinary
 members; incomplete scans retain unexposed rows without marking them unavailable.
 Existing Takeout/unavailable retention remains separate from confirmed departures.
-Takeout imports share reconciliation; a Takeout import into an already scanned
-playlist enriches dates without replacing current membership.
+Both Takeout formats seed unscanned membership through reconciliation.
+Any scan record makes the export date evidence only for current membership:
+preserve order, repeated occurrences, retained rows and existing dates. Keep
+the historical video identities independent. Skip tombstones. Only the
+explicit extracted-folder command creates filename-derived playlist IDs.
+Commit headers with members; ZIP imports participate in the caller's
+transaction with History and subscriptions.
 
 `playlist_items.first_seen_at` records only newly observed memberships after a
 complete baseline. Existing undated members and initial baseline members remain
@@ -1947,7 +2407,31 @@ null. Reorders preserve it; a confirmed removal/re-add starts a new membership.
 playlist update dates. `added_at_source` is `youtube_api`, `music_web`, `takeout`,
 or `unknown`. Migration preserves existing dates without guessing provenance.
 
-Successful member scans enrich missing dates outside the write transaction.
+Date enrichment is narrower than membership reconciliation. Account snapshots
+insert new memberships undated, with unknown date source. These rows, existing
+members, scans and scanned-playlist Takeout imports use `apply_added_dates` to
+index only the selected playlist for the current batch. A supplied occurrence
+must be unique in the batch. If present in the playlist it must identify one
+row and agree with any supplied video ID. Only a missing or unrecognized
+occurrence permits fallback to a video ID unique on both sides. Never
+replace a different known occurrence. Retained rows count toward ambiguity.
+Never break a tie by position when adding dates.
+
+In [playlist jobs](yt_library/workers/playlists.py), discovery reconciles
+membership and schedules verification and follow-up scans atomically.
+Derive new-versus-existing work from the IDs inserted in that transaction.
+Reserve the writer before reading mutable membership, owner or scan evidence.
+An authenticated missing result is an observation, not a deletion decision:
+choose retention from ownership after acquisition, in the save transaction.
+Failed or unavailable scans retain the prior counts, membership completeness
+and date checks unless the playlist is actually deleted.
+Metadata-only refreshes acknowledge the job with the header observation.
+Full scans commit membership, related jobs and diagnostics together. Enrich
+missing dates after that commit, then acknowledge the queue row and advance
+run counters in one transaction. Interrupted date collection can leave an
+already saved scan queued for retry. Do not hold a SQLite write lock across
+network requests.
+
 The default-off Advanced setting `youtube_data_api_enabled` allows bounded,
 paced playlistItems requests using configured OAuth files. Unresolved members
 fall back to authenticated Music web `voteSortValue` evidence joined through
@@ -1977,6 +2461,10 @@ expiry. No token values, client secrets, raw parser errors, refresh requests or
 YouTube requests are exposed or triggered. Ready means locally unexpired, not
 remote validation; an expired refreshable token is distinguished from missing
 credentials or required sign-in. Disabled API collection does not read the grant.
+On an actual API request, validate the configured proxy before credential
+refresh. Explicit authorization and refresh check for usable credentials
+before replacing the saved file atomically. Report the failed step without
+copying provider responses or token-parser details to the user.
 Changing the checkbox immediately requests a settings save. The persisted
 value controls runtime API use.
 
@@ -2001,6 +2489,19 @@ with undated members last. Playlist-level Last updated sorting is unchanged.
 Global search, History, channel lists, and standalone video details must not
 present an arbitrary selected membership's date as a video-level fact. The UI
 does not present membership observation as a video-level timestamp.
+
+Discovery, header refresh and full scans use the same ownership rule. When
+comparing two YouTube channel IDs, their exact match takes precedence over
+display names. A name-only update keeps the stored ID for that comparison.
+Use the normalized name as fallback when comparable IDs are not available,
+including a handle versus a channel ID. No new owner evidence preserves
+the existing classification. An absent owned playlist can be tombstoned;
+an absent foreign one must first go through verification. A full scan uses
+one ownership decision for that verification and its stored header.
+Upgrading a pre-v20 library uses the same ID comparison after inferring the
+dominant owner from the old rows. Takeout items remain explicit evidence
+of an owned playlist for that migration.
+These are library-local observations, not proof of the signed-in account.
 
 Playlist observation time and playlist change time are distinct.
 `playlist_scans.scanned_at` records when the current playlist surface was last
@@ -2072,6 +2573,31 @@ Long-running tasks use in-process workers with persistent queue rows, run
 records and logs. The dispatcher reads the next eligible `worker_queue` row
 by priority before each launch.
 
+`serve` reserves its address before library migration or startup writes.
+Windows must not reuse an active address. Validate the schema before
+listening; do not dispatch requests until startup completes. A failed bind
+must not clear a hold, interrupt an active job or reconfigure pacing.
+Startup and shutdown failures still release the socket. Address ownership
+does not protect a database opened on a different port: keep the storage
+preflight and service controller checks.
+
+Construct one `LibraryRuntime` per served library, after reconciling
+interrupted runs in that database. Its settings store, account lookup,
+plugin host, scheduler and dispatcher live together. HTTP actions, scheduled updates and retries
+start that dispatcher with the same bound paths. The offline CLI owns only
+its local dispatcher and joins it on exit; interrupting a CLI observer must
+not stop a running service.
+
+The dispatcher owns its exclusive playlist and History workers and its
+parallel metadata, clip, recovery and plugin jobs. Account sync executes
+inline. Admin reports those workers, not separately constructed stand-ins.
+Stop requests cancellation from a snapshot without waiting for job exit.
+The dispatch loop drains outstanding jobs before clearing its pools; a
+stopping queue is still busy for starts, clear, rebuild and plugin changes.
+Do not hold the worker-state lock across cancellation or joins. Service
+shutdown stops scheduling, closes dispatch to new starts, waits for the
+dispatcher to exit, then shuts down plugins.
+
 `yt_library/worker_runs.py` owns the common persistence transitions for every
 host run family. Workers provide only their validated family-specific fields;
 the recorder applies running and terminal statuses, timestamps, progress
@@ -2082,6 +2608,14 @@ logs, retry policy, and error classification remain owned by each worker.
 - Metadata tasks fetch channel pages directly when keyed by channel and watch pages directly when keyed by video. They never use YouTube's search interface as a metadata fallback.
 - An HTTP 429 during queued work stops the current dispatch run and is logged. The interrupted job stays queued, and the next regular queue start can retry it. Cookie validity is tracked separately.
 - A YouTube account cookie rejection, expiry, or explicit bot challenge places the entire worker queue on hold. The host records cookie rejections from its yt-dlp service and keeps the last successful check time. A bot challenge alone leaves the cookie verdict intact. Interrupted work stays queued. The hold survives scheduled updates and service restarts until the operator chooses **Start queue** in Admin (`POST /api/admin/queue/resume`). Automatic starts use `POST /api/admin/queue/start` and respect the hold.
+- A refused queue start returns `blocked: true`, a `blocked_by` cause
+  (`youtube`, `proxy` or `maintenance`) and a display message. An already
+  running dispatcher is not blocked. Scheduled updates report the cause
+  in `settings.updateSchedule.lastErrorKind` alongside `lastError`; planning
+  failures use `update` unless the proxy failed. Keep the committed plan's
+  counts and next run even when dispatch is blocked. A successful proxy
+  retry clears only a proxy error; a YouTube hold requires explicit resume.
+  Schedule results are in memory, distinct from persistent service holds.
 - Playlist tasks normally start with yt-dlp and fall back to the web parser.
   Compare the exposed rows to the page header before replacing a fuller scan.
   For a foreign playlist, preserve the best nonzero visible set and log the
@@ -2089,14 +2623,26 @@ logs, retry policy, and error classification remain owned by each worker.
   Compare authoritative results with the prior baseline to detect changes.
 - Placeholder workers persist attempts and run-linked logs. Completed recovery
   suppresses repeated automatic handoffs after inconclusive YouTube checks.
+  An exact video result can finish immediately. Only a completed Archivarix
+  search without that video establishes `NOT_FOUND`. A missing search stream,
+  error event or premature end is not negative evidence; retain the queued job.
+  Compare archive channel IDs and YouTube channel IDs separately. Merge only
+  nonblank updates for compatible identities. A video’s own channel fields
+  precede a compatible resolution, then a caller-local cache. When a handle
+  resolves on YouTube, use the returned ID for optional channel recovery.
   Errors preserve recovered evidence; explicit manual refresh remains available.
   Distinguish HTTP 429 from an Archivarix-specific daily quota block. Only
   the latter is eligible for the optional automatic retry after UTC rollover.
 - History tasks support recent fetch and full verification modes, fetching YouTube history in batches and reconciling after each batch.
 
-Use one dispatcher and the shared request pacer. In `delay` mode a global
-interval spaces job launches. In `throttle` mode a shared randomized gate
-paces outbound requests, including yt-dlp, instead. YouTube and Archivarix
+Use one dispatcher per library and a process-wide request pacer. In `delay`
+mode an interval spaces that dispatcher's job launches. In `throttle` mode a shared randomized gate
+paces outbound requests, including yt-dlp, instead. Reconfigure the shared
+gate in place. Saving settings while throttled honors the outstanding wait;
+the next request reserves its interval with the new range. Disabling throttle
+releases waiters. The server applies its settings once after bootstrap;
+CLI help, invalid commands and migrations do not reconfigure a running gate.
+YouTube and Archivarix
 retain independent concurrency caps. Priority changes affect future launches;
 active jobs keep their inputs. Account, History and playlist work wait for
 active jobs to finish when next in line; do not starve them by filling slots
@@ -2115,6 +2661,38 @@ Clip, Archivarix recovery, plugin, and future non-plan rows. It then applies the
 due-work plan and does not start the dispatcher automatically. Plugins receive `library_initialize` and
 `library_update` hooks; Rebuild preserves plugin rows because the host contract
 does not define a generic rebuild hook.
+
+Admin pages, snapshots and targeted reads use the same ordered queue rows.
+Keep the full projection in `queue_queries.py`. An empty ID selection means
+no rows; it does not request an unfiltered page. A dispatcher choosing its
+next job needs the shared ordering, not the presentation joins.
+
+Queue and log requests read each page or stream batch in a short SQLite
+transaction. Finish the read before writing to the client or waiting.
+Each connection owns its cursors. Queue clients start with a full reset,
+snapshot chunks and a ready marker. Repeat that sequence if pruning has
+removed events since the previous cursor. Log clients start at each
+source's latest ID and load the current page separately. Both use the same
+heartbeat and disconnect handling. Runtime shutdown signals only that
+library’s streams; it does not change the queue.
+
+Log levels are cumulative: Info, Warning, Error, Debug. In a compound label
+an error wins over warning, warning over debug, and no recognized token
+means info. The queue, clip and legacy placeholder prefixes in metadata logs
+identify sources, not severities. The log reader classifies distinct stored
+levels and binds the accepted set for both total and page eligibility. A
+plugin source also requires the matching plugin ID.
+
+Queue plans that select candidates and report before/after counts use
+`storage.begin_write` before those reads. Join the caller's transaction when one
+already exists. Commit the jobs and queue events before starting dispatch.
+Admin actions use `LibraryHandler._transaction` for one database operation
+and `_enqueue_and_start` for work that starts immediately. Send success and
+start dispatch only after commit. Takeout needs separate run-start,
+import and terminal writes so the error record survives an import rollback.
+Starting metadata reuses pending work of the requested kind, including manual
+jobs. Force changes candidate selection only when that scope is empty; it is
+never an instruction to delete a pending job.
 
 Workers should be visible and interruptible from `/admin`. Queue counts, previews, timing estimates, stop buttons, and incrementally polled logs are part of the design, not just debugging conveniences. A server restart interrupts active in-process workers, so unfinished metadata, playlist, history, and placeholder recovery runs are marked interrupted during startup.
 
@@ -2201,5 +2779,13 @@ See [Insights metric rules](YTI_PLAN.md#metric-rules) for evidence coverage.
 - Treat `schema.sql` as the canonical fresh-install schema and preserve supported
   existing databases through ordered migrations in `database.py`. Every schema
   change must update `SCHEMA_VERSION`, provide a data-preserving migration, and
-  include both fresh-bootstrap and upgrade-path tests.
+  include both fresh-bootstrap and upgrade-path tests. Reserve the SQLite
+  writer and recheck the version before changing an older database. Schema,
+  data and migration records must commit or roll back together, including
+  multi-statement SQL and trigger definitions. Use `_migration_script` inside
+  that transaction; `executescript` can commit pending changes first. Prepare
+  missing columns on older tables before loading the current indexes and
+  triggers. Each upgrade step records its version after its own work; never
+  stamp the target version during bootstrap. Check the final version before
+  committing.
 - Keep personal artifacts out of Git: cookies, Takeout zips, SQLite databases, logs, and cached images.

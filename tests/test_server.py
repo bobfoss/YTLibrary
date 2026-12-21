@@ -8,17 +8,32 @@ import unittest
 import urllib.error
 import urllib.parse
 import urllib.request
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import Mock, call, patch
 
 from yt_library import __version__, core, server, workers
+from yt_library.application.paths import LibraryPaths
 from yt_library.config import ConfigStore, load_config
 
 from tests.support import migrated_connection
 
 
+def worker_paths(db: Path, cookie: Path, thumbs: Path) -> LibraryPaths:
+    config = load_config(db.parent / "missing-test-config.json")
+    return replace(LibraryPaths.from_config(config), database=db, youtube_cookies=cookie, video_thumbnail_dir=thumbs)
+
+
 class AdminServerTests(unittest.TestCase):
+    @staticmethod
+    def handler() -> server.LibraryHandler:
+        handler = object.__new__(server.LibraryHandler)
+        handler.library_id = "test-library"
+        handler.dispatcher = workers.WorkerQueueDispatcher()
+        handler.scheduler = server.UpdateScheduler(handler.dispatcher)
+        return handler
+
     def test_scan_all_bypasses_date_cooldown_without_broadening_member_refreshes(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             db_path = Path(temp_dir) / "library.sqlite3"
@@ -29,7 +44,7 @@ class AdminServerTests(unittest.TestCase):
                 core.enqueue_playlist_scan_item(conn, "PLone", payload={"cookie_file": "special.txt"})
                 core.enqueue_playlist_scan_item(conn, "PLtwo", manual=True, payload={"metadata_only": True})
             conn.close()
-            handler = object.__new__(server.LibraryHandler)
+            handler = self.handler()
             handler.db_path = db_path
             handler._start_worker_queue = Mock(return_value={"started": True})
             handler.send_json = Mock()
@@ -66,7 +81,7 @@ class AdminServerTests(unittest.TestCase):
                     )
             finally:
                 conn.close()
-            handler = object.__new__(server.LibraryHandler)
+            handler = self.handler()
             handler.db_path = db_path
             handler._start_worker_queue = Mock(return_value={"started": True})
             handler.send_json = Mock()
@@ -85,7 +100,7 @@ class AdminServerTests(unittest.TestCase):
             db_path = Path(temp_dir) / "library.sqlite3"
             conn = migrated_connection(db_path)
             conn.close()
-            handler = object.__new__(server.LibraryHandler)
+            handler = self.handler()
             handler.db_path = db_path
             handler.plugin_manager = Mock()
             handler.plugin_manager.enqueue_hook.return_value = [
@@ -122,7 +137,7 @@ class AdminServerTests(unittest.TestCase):
             db_path = Path(temp_dir) / "library.sqlite3"
             conn = migrated_connection(db_path)
             conn.close()
-            handler = object.__new__(server.LibraryHandler)
+            handler = self.handler()
             handler.db_path = db_path
             handler.plugin_manager = Mock()
             handler.send_json = Mock()
@@ -141,7 +156,7 @@ class AdminServerTests(unittest.TestCase):
             db_path = Path(temp_dir) / "library.sqlite3"
             conn = migrated_connection(db_path)
             conn.close()
-            handler = object.__new__(server.LibraryHandler)
+            handler = self.handler()
             handler.db_path = db_path
             handler.plugin_manager = Mock()
             handler.plugin_manager.enqueue_process.return_value = {
@@ -189,7 +204,7 @@ class AdminServerTests(unittest.TestCase):
                     "config": "../YT Subtitles/yt_subtitles.config.json",
                 }
             }
-            handler = object.__new__(server.LibraryHandler)
+            handler = self.handler()
             handler.config_data = config
             handler.plugin_manager = Mock()
             handler.plugin_manager.statuses.return_value = [
@@ -203,6 +218,7 @@ class AdminServerTests(unittest.TestCase):
             handler.request_restart = Mock(return_value=True)
             handler.restart_pending = lambda: handler.request_restart.called
             handler.service_started_at = "2026-08-04T08:00:00Z"
+            handler.library_id = "test-library"
             handler.send_json = Mock()
 
             handler._handle_admin_action_post(
@@ -223,13 +239,13 @@ class AdminServerTests(unittest.TestCase):
     def test_plugin_enabled_endpoint_requires_idle_workers(self) -> None:
         config = load_config(Path("missing-test-config.json"))
         config["plugins"] = {"subtitles": {"enabled": True}}
-        handler = object.__new__(server.LibraryHandler)
+        handler = self.handler()
         handler.config_data = config
         handler.request_restart = Mock()
         handler.send_json = Mock()
 
         with patch.object(
-            server.WORKER_QUEUE_DISPATCHER,
+            handler.dispatcher,
             "is_alive",
             return_value=True,
         ):
@@ -243,7 +259,7 @@ class AdminServerTests(unittest.TestCase):
         self.assertEqual(handler.send_json.call_args.kwargs["status"], 409)
 
     def test_channel_alias_route_resolves_before_loading_videos(self) -> None:
-        handler = object.__new__(server.LibraryHandler)
+        handler = self.handler()
         handler.db_path = Path("library.sqlite3")
         handler.send_json = Mock()
         connection = Mock()
@@ -257,7 +273,7 @@ class AdminServerTests(unittest.TestCase):
                 return_value=channel,
             ) as detail_data,
             patch(
-                "yt_library.server.video_collection_data",
+                "yt_library.server.search_collection",
                 return_value=videos,
             ) as collection_data,
         ):
@@ -270,16 +286,17 @@ class AdminServerTests(unittest.TestCase):
         detail_data.assert_called_once_with(connection, "@alias")
         collection_data.assert_called_once_with(
             connection,
-            channel_id="UCcanonical",
-            sort="title",
-            limit=1,
-            offset=0,
+            server.SearchRequest(
+                scope=server.SearchScope(collection="playlist", channel_id="UCcanonical"),
+                sort="title", page=server.SearchPage(limit=1),
+            ),
+            server.ProviderMatches(),
         )
         connection.close.assert_called_once_with()
         handler.send_json.assert_called_once_with(videos)
 
     def test_channel_alias_route_filters_playlists_by_canonical_owner(self) -> None:
-        handler = object.__new__(server.LibraryHandler)
+        handler = self.handler()
         handler.db_path = Path("library.sqlite3")
         handler.send_json = Mock()
         connection = Mock()
@@ -315,7 +332,7 @@ class AdminServerTests(unittest.TestCase):
         handler.send_json.assert_called_once_with(playlists)
 
     def test_clip_detail_route_uses_generic_clip_plugin_facets(self) -> None:
-        handler = object.__new__(server.LibraryHandler)
+        handler = self.handler()
         handler.db_path = Path("library.sqlite3")
         handler.plugin_manager = Mock()
         handler.plugin_manager.filter_clips.return_value = (
@@ -354,7 +371,7 @@ class AdminServerTests(unittest.TestCase):
             db_path = Path(temp_dir) / "library.sqlite3"
             conn = migrated_connection(db_path)
             conn.close()
-            handler = object.__new__(server.LibraryHandler)
+            handler = self.handler()
             handler.db_path = db_path
             handler.plugin_manager = Mock()
             handler._start_worker_queue = Mock(return_value={"started": True})
@@ -405,7 +422,7 @@ class AdminServerTests(unittest.TestCase):
         handler.plugin_manager.enqueue_hook.assert_not_called()
 
     def test_plugin_browser_assets_are_namespaced_and_delegated(self) -> None:
-        handler = object.__new__(server.LibraryHandler)
+        handler = self.handler()
         handler.plugin_manager = Mock()
         handler.plugin_manager.handle_browser_asset.return_value = (
             200,
@@ -429,7 +446,7 @@ class AdminServerTests(unittest.TestCase):
         )
 
     def test_bootstrap_includes_generic_plugin_statuses(self) -> None:
-        handler = object.__new__(server.LibraryHandler)
+        handler = self.handler()
         handler.db_path = Path("library.sqlite3")
         handler.plugin_manager = Mock()
         handler.plugin_manager.history_occurrences.return_value = {"events": [], "errors": []}
@@ -533,10 +550,10 @@ class AdminServerTests(unittest.TestCase):
         )
 
     def test_plugin_routes_are_namespaced_and_delegated(self) -> None:
-        handler = object.__new__(server.LibraryHandler)
+        handler = self.handler()
         handler.plugin_manager = Mock()
         handler.plugin_manager.handle_api.return_value = (200, {"hits": []})
-        handler.send_json = Mock()
+        handler._send_bytes = Mock()
 
         handler._handle_library_get(
             urllib.parse.urlparse("/api/plugins/subtitles/search?q=history")
@@ -548,10 +565,12 @@ class AdminServerTests(unittest.TestCase):
             "search",
             {"q": ["history"]},
         )
-        handler.send_json.assert_called_once_with({"hits": []}, status=200)
+        handler._send_bytes.assert_called_once_with(
+            b'{"hits": []}', "application/json; charset=utf-8", cache_control="no-store", status=200, headers=(),
+        )
 
     def test_plugin_json_mutations_are_bounded_and_delegated(self) -> None:
-        handler = object.__new__(server.LibraryHandler)
+        handler = self.handler()
         handler.plugin_manager = Mock()
         handler.plugin_manager.handle_api.return_value = (
             201,
@@ -565,7 +584,7 @@ class AdminServerTests(unittest.TestCase):
             "Host": "127.0.0.1:8765",
         }
         handler.rfile = io.BytesIO(body)
-        handler.send_json = Mock()
+        handler._send_bytes = Mock()
 
         handler._handle_plugin_post(
             urllib.parse.urlparse("/api/plugins/llm/videos/abcdefghijk/chats")
@@ -578,13 +597,13 @@ class AdminServerTests(unittest.TestCase):
             {},
             {"message": "Summarize this video"},
         )
-        handler.send_json.assert_called_once_with(
-            {"conversationId": "chat-1"},
-            status=201,
+        handler._send_bytes.assert_called_once_with(
+            b'{"conversationId": "chat-1"}', "application/json; charset=utf-8", cache_control="no-store",
+            status=201, headers=(),
         )
 
     def test_plugin_json_mutations_reject_cross_origin_and_non_objects(self) -> None:
-        handler = object.__new__(server.LibraryHandler)
+        handler = self.handler()
         handler.plugin_manager = Mock()
         handler.send_json = Mock()
         body = b"[]"
@@ -618,7 +637,7 @@ class AdminServerTests(unittest.TestCase):
         )
 
     def test_search_applies_generic_plugin_video_filters(self) -> None:
-        handler = object.__new__(server.LibraryHandler)
+        handler = self.handler()
         handler.db_path = Path("library.sqlite3")
         handler.config_data = {}
         handler.plugin_manager = Mock()
@@ -639,7 +658,7 @@ class AdminServerTests(unittest.TestCase):
 
         with (
             patch("yt_library.server.connect", return_value=connection),
-            patch("yt_library.server.omni_search_data", return_value=payload) as search_data,
+            patch("yt_library.server.search_omni", return_value=payload) as search_data,
         ):
             handler._handle_library_get(
                 urllib.parse.urlparse(
@@ -653,23 +672,23 @@ class AdminServerTests(unittest.TestCase):
             frozenset({"unavailable"}),
         )
         self.assertEqual(
-            search_data.call_args.kwargs["video_id_filters"],
+            search_data.call_args.args[2].videos.included,
             [frozenset({"available", "unavailable"})],
         )
         self.assertEqual(
-            search_data.call_args.kwargs["video_search_match_ids"],
+            search_data.call_args.args[2].videos.match_ids,
             {"unavailable"},
         )
         self.assertEqual(
-            search_data.call_args.kwargs["video_facet_memberships"],
+            search_data.call_args.args[2].videos.facets,
             {"example": frozenset({"available", "unavailable"})},
         )
         self.assertEqual(
-            search_data.call_args.kwargs["video_search_match_memberships"],
+            search_data.call_args.args[2].videos.matches,
             {"example": frozenset({"unavailable"})},
         )
         self.assertEqual(
-            search_data.call_args.kwargs["video_projections"],
+            search_data.call_args.args[2].projections,
             {
                 "example": {
                     "unavailable": {
@@ -682,7 +701,7 @@ class AdminServerTests(unittest.TestCase):
         handler.send_json.assert_called_once_with(payload)
 
     def test_search_applies_generic_plugin_clip_filters(self) -> None:
-        handler = object.__new__(server.LibraryHandler)
+        handler = self.handler()
         handler.db_path = Path("library.sqlite3")
         handler.config_data = {}
         handler.plugin_manager = Mock()
@@ -706,7 +725,7 @@ class AdminServerTests(unittest.TestCase):
         with (
             patch("yt_library.server.connect", return_value=connection),
             patch("yt_library.server.library_clip_descriptors", return_value=clip_rows),
-            patch("yt_library.server.omni_search_data", return_value=payload) as search_data,
+            patch("yt_library.server.search_omni", return_value=payload) as search_data,
         ):
             handler._handle_library_get(
                 urllib.parse.urlparse(
@@ -720,21 +739,21 @@ class AdminServerTests(unittest.TestCase):
             clip_rows,
         )
         self.assertEqual(
-            search_data.call_args.kwargs["clip_id_filters"],
+            search_data.call_args.args[2].clips.included,
             [frozenset({"clip-match"})],
         )
         self.assertEqual(
-            search_data.call_args.kwargs["clip_search_match_ids"],
+            search_data.call_args.args[2].clips.match_ids,
             {"clip-match"},
         )
         self.assertEqual(
-            search_data.call_args.kwargs["clip_facet_memberships"],
+            search_data.call_args.args[2].clips.facets,
             {"example": frozenset({"clip-match"})},
         )
         handler.send_json.assert_called_once_with(payload)
 
     def test_search_resolves_plugin_playlist_group_membership(self) -> None:
-        handler = object.__new__(server.LibraryHandler)
+        handler = self.handler()
         handler.db_path = Path("library.sqlite3")
         handler.config_data = {}
         handler.plugin_manager = Mock()
@@ -750,7 +769,7 @@ class AdminServerTests(unittest.TestCase):
         with (
             patch("yt_library.server.connect", return_value=connection),
             patch(
-                "yt_library.server.omni_search_data",
+                "yt_library.server.search_omni",
                 return_value=payload,
             ) as search_data,
         ):
@@ -766,18 +785,18 @@ class AdminServerTests(unittest.TestCase):
             frozenset({"PLparent", "PLchild"}),
         )
         self.assertEqual(
-            search_data.call_args.kwargs["playlist_id_filter"],
+            search_data.call_args.args[2].playlist_ids,
             frozenset({"PLparent", "PLchild"}),
         )
         self.assertEqual(
-            search_data.call_args.kwargs["playlist_group_key"],
+            search_data.call_args.args[1].scope.playlist_group,
             "plugin:example:parent",
         )
         self.assertEqual(connection.close.call_count, 2)
         handler.send_json.assert_called_once_with(payload)
 
     def test_search_resolves_plugin_channel_group_membership(self) -> None:
-        handler = object.__new__(server.LibraryHandler)
+        handler = self.handler()
         handler.db_path = Path("library.sqlite3")
         handler.config_data = {}
         handler.plugin_manager = Mock()
@@ -793,7 +812,7 @@ class AdminServerTests(unittest.TestCase):
         with (
             patch("yt_library.server.connect", return_value=connection),
             patch(
-                "yt_library.server.omni_search_data",
+                "yt_library.server.search_omni",
                 return_value=payload,
             ) as search_data,
         ):
@@ -809,18 +828,18 @@ class AdminServerTests(unittest.TestCase):
             frozenset({"UCparent", "UCchild"}),
         )
         self.assertEqual(
-            search_data.call_args.kwargs["channel_id_filter"],
+            search_data.call_args.args[2].channel_ids,
             frozenset({"UCparent", "UCchild"}),
         )
         self.assertEqual(
-            search_data.call_args.kwargs["channel_group_key"],
+            search_data.call_args.args[1].scope.channel_group,
             "plugin-channel:example:parent",
         )
         self.assertEqual(connection.close.call_count, 2)
         handler.send_json.assert_called_once_with(payload)
 
     def test_search_passes_uploader_category_filters(self) -> None:
-        handler = object.__new__(server.LibraryHandler)
+        handler = self.handler()
         handler.db_path = Path("library.sqlite3")
         handler.config_data = {}
         handler.plugin_manager = Mock()
@@ -831,7 +850,7 @@ class AdminServerTests(unittest.TestCase):
 
         with (
             patch("yt_library.server.connect", return_value=connection),
-            patch("yt_library.server.omni_search_data", return_value=payload) as search_data,
+            patch("yt_library.server.search_omni", return_value=payload) as search_data,
         ):
             handler._handle_library_get(
                 urllib.parse.urlparse(
@@ -843,26 +862,26 @@ class AdminServerTests(unittest.TestCase):
             )
 
         self.assertEqual(
-            search_data.call_args.kwargs["video_type_filters"],
+            search_data.call_args.args[1].video.video_type,
             {"short", "livestream"},
         )
         self.assertEqual(
-            search_data.call_args.kwargs["video_broadcast_status_filters"],
+            search_data.call_args.args[1].video.broadcast_status,
             {"live", "ended"},
         )
         self.assertEqual(
-            search_data.call_args.kwargs["video_ai_disclosure_filters"],
+            search_data.call_args.args[1].video.ai_disclosure,
             {"made_with_ai", "unknown"},
         )
         self.assertEqual(
-            search_data.call_args.kwargs["video_uploader_category_filters"],
+            search_data.call_args.args[1].video.uploader_category,
             {"Science & Technology", "__no_category__"},
         )
         connection.close.assert_called_once_with()
         handler.send_json.assert_called_once_with(payload)
 
     def test_search_applies_plugin_text_matches_without_filtering_for_presence(self) -> None:
-        handler = object.__new__(server.LibraryHandler)
+        handler = self.handler()
         handler.db_path = Path("library.sqlite3")
         handler.config_data = {}
         handler.plugin_manager = Mock()
@@ -882,7 +901,7 @@ class AdminServerTests(unittest.TestCase):
         with (
             patch("yt_library.server.connect", return_value=Mock()),
             patch(
-                "yt_library.server.omni_search_data",
+                "yt_library.server.search_omni",
                 return_value={"results": [], "total": 0},
             ) as search_data,
         ):
@@ -897,18 +916,18 @@ class AdminServerTests(unittest.TestCase):
             "example",
             frozenset({"matching"}),
         )
-        self.assertEqual(search_data.call_args.kwargs["video_id_filters"], [])
+        self.assertEqual(search_data.call_args.args[2].videos.included, [])
         self.assertEqual(
-            search_data.call_args.kwargs["video_search_match_ids"],
+            search_data.call_args.args[2].videos.match_ids,
             {"matching"},
         )
         self.assertEqual(
-            search_data.call_args.kwargs["video_search_match_memberships"],
+            search_data.call_args.args[2].videos.matches,
             {"example": frozenset({"matching"})},
         )
 
     def test_search_can_filter_plugin_presence_without_searching_plugin_text(self) -> None:
-        handler = object.__new__(server.LibraryHandler)
+        handler = self.handler()
         handler.db_path = Path("library.sqlite3")
         handler.config_data = {}
         handler.plugin_manager = Mock()
@@ -920,7 +939,7 @@ class AdminServerTests(unittest.TestCase):
         with (
             patch("yt_library.server.connect", return_value=Mock()),
             patch(
-                "yt_library.server.omni_search_data",
+                "yt_library.server.search_omni",
                 return_value={"results": [], "total": 0},
             ) as search_data,
         ):
@@ -934,17 +953,17 @@ class AdminServerTests(unittest.TestCase):
         handler.plugin_manager.filter_videos.assert_called_once_with("example", "")
         handler.plugin_manager.project_videos.assert_not_called()
         self.assertEqual(
-            search_data.call_args.kwargs["video_id_filters"],
+            search_data.call_args.args[2].videos.included,
             [video_ids],
         )
-        self.assertEqual(search_data.call_args.kwargs["video_search_match_ids"], set())
+        self.assertEqual(search_data.call_args.args[2].videos.match_ids, set())
         self.assertEqual(
-            search_data.call_args.kwargs["video_search_match_memberships"],
+            search_data.call_args.args[2].videos.matches,
             {},
         )
 
     def test_search_applies_generic_plugin_video_exclusions(self) -> None:
-        handler = object.__new__(server.LibraryHandler)
+        handler = self.handler()
         handler.db_path = Path("library.sqlite3")
         handler.config_data = {}
         handler.plugin_manager = Mock()
@@ -956,7 +975,7 @@ class AdminServerTests(unittest.TestCase):
         with (
             patch("yt_library.server.connect", return_value=Mock()),
             patch(
-                "yt_library.server.omni_search_data",
+                "yt_library.server.search_omni",
                 return_value={"results": [], "total": 0},
             ) as search_data,
         ):
@@ -968,12 +987,12 @@ class AdminServerTests(unittest.TestCase):
 
         handler.plugin_manager.filter_videos.assert_called_once_with("example", "")
         self.assertEqual(
-            search_data.call_args.kwargs["video_id_exclusion_filters"],
+            search_data.call_args.args[2].videos.excluded,
             [video_ids],
         )
 
     def test_playlist_video_route_applies_shared_search_facets(self) -> None:
-        handler = object.__new__(server.LibraryHandler)
+        handler = self.handler()
         handler.db_path = Path("library.sqlite3")
         handler.plugin_manager = Mock()
         handler.plugin_manager.filter_videos.side_effect = [
@@ -987,7 +1006,7 @@ class AdminServerTests(unittest.TestCase):
         with (
             patch("yt_library.server.connect", return_value=connection),
             patch(
-                "yt_library.server.video_collection_data",
+                "yt_library.server.search_collection",
                 return_value=payload,
             ) as collection_data,
         ):
@@ -1006,33 +1025,33 @@ class AdminServerTests(unittest.TestCase):
         handler.plugin_manager.filter_videos.assert_has_calls(
             [call("subtitles", "phrase"), call("blocked", "")]
         )
-        kwargs = collection_data.call_args.kwargs
-        self.assertEqual(kwargs["playlist_id"], "PLshared")
-        self.assertEqual(kwargs["query"], "phrase")
-        self.assertEqual(kwargs["search_fields"], {"titles", "subtitles"})
-        self.assertEqual(kwargs["reaction_filters"], {"liked"})
-        self.assertEqual(kwargs["video_type_filters"], {"video", "short"})
-        self.assertEqual(kwargs["ai_disclosure_filters"], {"made_with_ai"})
-        self.assertEqual(kwargs["uploader_category_filters"], {"Music"})
-        self.assertEqual(kwargs["included_video_ids"], {"alpha", "beta"})
-        self.assertEqual(kwargs["excluded_video_ids"], {"beta"})
+        _, request, matches = collection_data.call_args.args
+        self.assertEqual(request.scope.playlist_id, "PLshared")
+        self.assertEqual(request.query, "phrase")
+        self.assertEqual(request.fields, {"titles", "subtitles"})
+        self.assertEqual(request.video.reaction, {"liked"})
+        self.assertEqual(request.video.video_type, {"video", "short"})
+        self.assertEqual(request.video.ai_disclosure, {"made_with_ai"})
+        self.assertEqual(request.video.uploader_category, {"Music"})
+        self.assertEqual(matches.included, [{"alpha", "beta"}])
+        self.assertEqual(matches.excluded, [{"beta"}])
         self.assertEqual(
-            kwargs["video_facet_memberships"],
+            matches.facets,
             {
                 "subtitles": frozenset({"alpha", "beta"}),
                 "blocked": frozenset({"beta"}),
             },
         )
-        self.assertEqual(kwargs["video_search_match_ids"], {"beta"})
+        self.assertEqual(matches.match_ids, {"beta"})
         self.assertEqual(
-            kwargs["video_search_match_memberships"],
+            matches.matches,
             {"subtitles": frozenset({"beta"})},
         )
         connection.close.assert_called_once_with()
         handler.send_json.assert_called_once_with(payload)
 
     def test_video_route_preserves_channel_search_scope_and_fields(self) -> None:
-        handler = object.__new__(server.LibraryHandler)
+        handler = self.handler()
         handler.db_path = Path("library.sqlite3")
         handler.plugin_manager = Mock()
         handler.plugin_manager.filter_videos.return_value = (
@@ -1046,7 +1065,7 @@ class AdminServerTests(unittest.TestCase):
         with (
             patch("yt_library.server.connect", return_value=connection),
             patch(
-                "yt_library.server.video_collection_data",
+                "yt_library.server.search_collection",
                 return_value=payload,
             ) as collection_data,
         ):
@@ -1059,24 +1078,24 @@ class AdminServerTests(unittest.TestCase):
                 )
             )
 
-        kwargs = collection_data.call_args.kwargs
-        self.assertEqual(kwargs["scope"], "channel")
-        self.assertEqual(kwargs["channel_id"], "UCscoped")
-        self.assertEqual(kwargs["query"], "needle")
-        self.assertEqual(kwargs["search_fields"], {"titles", "notes"})
-        self.assertEqual(kwargs["video_type_filters"], {"video"})
-        self.assertIsNone(kwargs["included_video_ids"])
-        self.assertEqual(kwargs["excluded_video_ids"], set())
+        _, request, matches = collection_data.call_args.args
+        self.assertEqual(request.scope.collection, "channel")
+        self.assertEqual(request.scope.channel_id, "UCscoped")
+        self.assertEqual(request.query, "needle")
+        self.assertEqual(request.fields, {"titles", "notes"})
+        self.assertEqual(request.video.video_type, {"video"})
+        self.assertEqual(matches.included, [])
+        self.assertEqual(matches.excluded, [])
         self.assertEqual(
-            kwargs["video_facet_memberships"],
+            matches.facets,
             {"example": frozenset({"channel-video"})},
         )
         self.assertEqual(
-            kwargs["video_search_match_memberships"],
+            matches.matches,
             {"example": frozenset({"channel-video"})},
         )
-        self.assertEqual(kwargs["limit"], 12)
-        self.assertEqual(kwargs["offset"], 24)
+        self.assertEqual(request.page.limit, 12)
+        self.assertEqual(request.page.offset, 24)
         connection.close.assert_called_once_with()
         handler.send_json.assert_called_once_with(payload)
 
@@ -1086,7 +1105,7 @@ class AdminServerTests(unittest.TestCase):
             {"Host": "library.local:8765", "Referer": "http://library.local:8765/channels/UCscoped?q=gratitude"},
         ):
             with self.subTest(headers=headers):
-                handler = object.__new__(server.LibraryHandler)
+                handler = self.handler()
                 handler.headers = headers
                 handler.plugin_manager = Mock()
                 handler.send_json = Mock()
@@ -1101,7 +1120,7 @@ class AdminServerTests(unittest.TestCase):
                 handler.plugin_manager.filter_videos.assert_not_called()
 
     def test_get_dispatches_page_admin_and_library_routes(self) -> None:
-        handler = object.__new__(server.LibraryHandler)
+        handler = self.handler()
         handler._handle_page_get = Mock(return_value=False)
         handler._handle_admin_get = Mock()
         handler._handle_library_get = Mock()
@@ -1125,7 +1144,7 @@ class AdminServerTests(unittest.TestCase):
         handler._handle_admin_get.assert_not_called()
 
     def test_admin_runtime_status_route_returns_current_process_state(self) -> None:
-        handler = object.__new__(server.LibraryHandler)
+        handler = self.handler()
         handler.db_path = Path("library.sqlite3")
         handler.service_status = Mock(return_value={"status": "running", "pid": 321})
         handler.youtube_oauth_status = Mock(return_value={"enabled": True, "status": "ready"})
@@ -1146,7 +1165,7 @@ class AdminServerTests(unittest.TestCase):
 
         runtime_status.assert_called_once_with(
             Path("library.sqlite3"),
-            server.WORKER_QUEUE_DISPATCHER,
+            handler.dispatcher,
         )
         handler.send_json.assert_called_once_with(
             {
@@ -1157,17 +1176,20 @@ class AdminServerTests(unittest.TestCase):
         )
 
     def test_oauth_status_uses_only_the_configured_token_and_enabled_flag(self) -> None:
-        handler = object.__new__(server.LibraryHandler)
-        handler.config_data = {"youtube_oauth_token": str(Path("configured-token.json").resolve()),
-                               "youtube_data_api_enabled": True}
+        handler = self.handler()
+        handler.config_data = load_config(Path("missing-test-config.json"))
+        handler.config_data.update(youtube_oauth_token=str(Path("configured-token.json").resolve()),
+                                   youtube_data_api_enabled=True)
+        handler.paths = LibraryPaths.from_config(handler.config_data)
         with patch("yt_library.youtube_data_api.youtube_oauth_status", return_value={"status": "ready"}) as status:
             self.assertEqual(handler.youtube_oauth_status(), {"status": "ready"})
             status.assert_called_once_with(Path("configured-token.json").resolve(), enabled=True)
 
     def test_service_status_includes_current_server_time(self) -> None:
-        handler = object.__new__(server.LibraryHandler)
+        handler = self.handler()
         handler.restart_pending = Mock(return_value=False)
         handler.service_started_at = "2026-08-21T12:00:00Z"
+        handler.library_id = "test-library"
 
         with patch(
             "yt_library.server.utc_timestamp",
@@ -1181,7 +1203,7 @@ class AdminServerTests(unittest.TestCase):
         self.assertEqual(status["version"], __version__)
 
     def test_browser_and_admin_use_the_canonical_application_version(self) -> None:
-        handler = object.__new__(server.LibraryHandler)
+        handler = self.handler()
         handler.display_timezone_name = Mock(return_value="UTC")
         handler.layout_settings = Mock(return_value={})
         for template in (server.INDEX_HTML, server.ADMIN_HTML):
@@ -1192,7 +1214,7 @@ class AdminServerTests(unittest.TestCase):
                 self.assertNotIn("{{YTL_VERSION}}", rendered)
 
     def test_video_batch_route_hydrates_requested_library_videos(self) -> None:
-        handler = object.__new__(server.LibraryHandler)
+        handler = self.handler()
         handler.db_path = Path("library.sqlite3")
         handler.send_json = Mock()
         connection = Mock()
@@ -1213,7 +1235,7 @@ class AdminServerTests(unittest.TestCase):
         handler.send_json.assert_called_once_with(payload)
 
     def test_channel_batch_route_hydrates_requested_library_channels(self) -> None:
-        handler = object.__new__(server.LibraryHandler)
+        handler = self.handler()
         handler.db_path = Path("library.sqlite3")
         handler.send_json = Mock()
         connection = Mock()
@@ -1234,7 +1256,7 @@ class AdminServerTests(unittest.TestCase):
         handler.send_json.assert_called_once_with(payload)
 
     def test_video_detail_route_falls_back_to_optional_plugin_projection(self) -> None:
-        handler = object.__new__(server.LibraryHandler)
+        handler = self.handler()
         handler.db_path = Path("library.sqlite3")
         handler.plugin_manager = Mock()
         handler.plugin_manager.history_occurrences.return_value = {"events": [], "errors": []}
@@ -1263,7 +1285,7 @@ class AdminServerTests(unittest.TestCase):
         connection.close.assert_called_once_with()
 
     def test_get_page_route_stops_api_dispatch(self) -> None:
-        handler = object.__new__(server.LibraryHandler)
+        handler = self.handler()
         handler.path = "/theme.js"
         handler._handle_page_get = Mock(return_value=True)
         handler._handle_admin_get = Mock()
@@ -1275,7 +1297,7 @@ class AdminServerTests(unittest.TestCase):
         handler._handle_library_get.assert_not_called()
 
     def test_page_routes_serve_extracted_browser_scripts(self) -> None:
-        handler = object.__new__(server.LibraryHandler)
+        handler = self.handler()
         handler._send_bytes = Mock()
 
         self.assertTrue(handler._handle_page_get("/index.js"))
@@ -1326,7 +1348,7 @@ class AdminServerTests(unittest.TestCase):
         )
 
     def test_browser_page_routes_serve_the_application_shell(self) -> None:
-        handler = object.__new__(server.LibraryHandler)
+        handler = self.handler()
         handler.plugin_manager = Mock()
         handler.plugin_manager.browser_route_label.return_value = None
         handler.render_page = Mock(return_value=b"browser shell")
@@ -1354,7 +1376,7 @@ class AdminServerTests(unittest.TestCase):
         self.assertFalse(handler._handle_page_get("/video/video123"))
 
     def test_direct_navigation_labels_the_shell_before_any_script_runs(self) -> None:
-        handler = object.__new__(server.LibraryHandler)
+        handler = self.handler()
         handler.display_timezone_name = Mock(return_value="UTC")
         handler.layout_settings = Mock(return_value={})
         handler._send_bytes = Mock()
@@ -1374,7 +1396,7 @@ class AdminServerTests(unittest.TestCase):
                 self.assertIn('"browserSections":', shell)
 
     def test_rendered_browser_page_loads_helpers_before_index(self) -> None:
-        handler = object.__new__(server.LibraryHandler)
+        handler = self.handler()
         handler.display_timezone_name = Mock(return_value="UTC")
         handler.layout_settings = Mock(return_value={})
 
@@ -1394,7 +1416,7 @@ class AdminServerTests(unittest.TestCase):
         )
 
     def test_post_dispatches_to_explicit_route_groups(self) -> None:
-        handler = object.__new__(server.LibraryHandler)
+        handler = self.handler()
         handler._handle_cookie_post = Mock()
         handler._handle_preference_post = Mock()
         handler._handle_admin_configuration_post = Mock()
@@ -1433,7 +1455,7 @@ class AdminServerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             config_path = Path(temp_dir) / "yt_library.config.json"
             config = load_config(config_path)
-            handler = object.__new__(server.LibraryHandler)
+            handler = self.handler()
             handler.path = "/api/settings/sort?context=liked&value=most_watched"
             handler.config_data = config
             handler.send_json = Mock()
@@ -1463,7 +1485,7 @@ class AdminServerTests(unittest.TestCase):
             )
             handlers = []
             for path in paths:
-                handler = object.__new__(server.LibraryHandler)
+                handler = self.handler()
                 handler.path = path
                 handler.config_data = config
                 handler.config_store = store
@@ -1498,7 +1520,7 @@ class AdminServerTests(unittest.TestCase):
 
     def test_sort_preference_rejects_mismatched_regime(self) -> None:
         config = load_config(Path("missing-test-config.json"))
-        handler = object.__new__(server.LibraryHandler)
+        handler = self.handler()
         handler.path = "/api/settings/sort?context=playlist&value=newest"
         handler.config_data = config
         handler.send_json = Mock()
@@ -1512,7 +1534,7 @@ class AdminServerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             config_path = Path(temp_dir) / "yt_library.config.json"
             config = load_config(config_path)
-            handler = object.__new__(server.LibraryHandler)
+            handler = self.handler()
             handler.path = "/api/settings/page-size?value=250"
             handler.config_data = config
             handler.send_json = Mock()
@@ -1526,7 +1548,7 @@ class AdminServerTests(unittest.TestCase):
 
     def test_page_size_preference_rejects_unknown_values(self) -> None:
         config = load_config(Path("missing-test-config.json"))
-        handler = object.__new__(server.LibraryHandler)
+        handler = self.handler()
         handler.path = "/api/settings/page-size?value=42"
         handler.config_data = config
         handler.send_json = Mock()
@@ -1540,7 +1562,7 @@ class AdminServerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             config_path = Path(temp_dir) / "yt_library.config.json"
             config = load_config(config_path)
-            handler = object.__new__(server.LibraryHandler)
+            handler = self.handler()
             handler.path = "/api/settings/partial-completion-minimum?value=65"
             handler.config_data = config
             handler.send_json = Mock()
@@ -1556,7 +1578,7 @@ class AdminServerTests(unittest.TestCase):
 
     def test_partial_completion_minimum_rejects_out_of_range_value(self) -> None:
         config = load_config(Path("missing-test-config.json"))
-        handler = object.__new__(server.LibraryHandler)
+        handler = self.handler()
         handler.path = "/api/settings/partial-completion-minimum?value=100"
         handler.config_data = config
         handler.send_json = Mock()
@@ -1571,7 +1593,7 @@ class AdminServerTests(unittest.TestCase):
             config_path = Path(temp_dir) / "yt_library.config.json"
             config = load_config(config_path)
             request_restart = Mock()
-            handler = object.__new__(server.LibraryHandler)
+            handler = self.handler()
             handler.path = "/api/settings/hide-empty-filters?enabled=0"
             handler.config_data = config
             handler.request_restart = request_restart
@@ -1589,7 +1611,7 @@ class AdminServerTests(unittest.TestCase):
 
     def test_hide_empty_filters_preference_rejects_unknown_values(self) -> None:
         config = load_config(Path("missing-test-config.json"))
-        handler = object.__new__(server.LibraryHandler)
+        handler = self.handler()
         handler.path = "/api/settings/hide-empty-filters?enabled=maybe"
         handler.config_data = config
         handler.send_json = Mock()
@@ -1603,7 +1625,7 @@ class AdminServerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             config_path = Path(temp_dir) / "yt_library.config.json"
             config = load_config(config_path)
-            handler = object.__new__(server.LibraryHandler)
+            handler = self.handler()
             handler.config_data = config
             handler.send_json = Mock()
 
@@ -1640,7 +1662,7 @@ class AdminServerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             config_path = Path(temp_dir) / "yt_library.config.json"
             config = load_config(config_path)
-            handler = object.__new__(server.LibraryHandler)
+            handler = self.handler()
             handler.config_data = config
             handler.send_json = Mock()
             handler.path = (
@@ -1663,7 +1685,7 @@ class AdminServerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             config_path = Path(temp_dir) / "yt_library.config.json"
             config = load_config(config_path)
-            handler = object.__new__(server.LibraryHandler)
+            handler = self.handler()
             handler.config_data = config
             handler.send_json = Mock()
             handler.path = (
@@ -1686,7 +1708,7 @@ class AdminServerTests(unittest.TestCase):
 
     def test_search_filter_tree_state_rejects_invalid_nodes(self) -> None:
         config = load_config(Path("missing-test-config.json"))
-        handler = object.__new__(server.LibraryHandler)
+        handler = self.handler()
         handler.path = (
             "/api/settings/search-filter-tree?expanded=kind:videos,bad%20node"
         )
@@ -1705,7 +1727,7 @@ class AdminServerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             config_path = Path(temp_dir) / "yt_library.config.json"
             config = load_config(config_path)
-            handler = object.__new__(server.LibraryHandler)
+            handler = self.handler()
             handler.config_data = config
             handler.send_json = Mock()
             handler.path = (
@@ -1746,7 +1768,7 @@ class AdminServerTests(unittest.TestCase):
 
     def test_navigation_group_tree_state_rejects_invalid_nodes(self) -> None:
         config = load_config(Path("missing-test-config.json"))
-        handler = object.__new__(server.LibraryHandler)
+        handler = self.handler()
         handler.path = (
             "/api/settings/navigation-group-tree?collapsed=channel-group%3A"
         )
@@ -1760,7 +1782,7 @@ class AdminServerTests(unittest.TestCase):
 
     def test_filter_preference_rejects_unknown_key(self) -> None:
         config = load_config(Path("missing-test-config.json"))
-        handler = object.__new__(server.LibraryHandler)
+        handler = self.handler()
         handler.path = "/api/settings/filter-preference?key=videos.public&enabled=1"
         handler.config_data = config
         handler.send_json = Mock()
@@ -1774,7 +1796,7 @@ class AdminServerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             config_path = Path(temp_dir) / "yt_library.config.json"
             config = load_config(config_path)
-            handler = object.__new__(server.LibraryHandler)
+            handler = self.handler()
             handler.path = "/api/settings/layout?context=history&value=detailed"
             handler.config_data = config
             handler.send_json = Mock()
@@ -1855,7 +1877,7 @@ class AdminServerTests(unittest.TestCase):
 
     def test_layout_preference_rejects_unknown_values(self) -> None:
         config = load_config(Path("missing-test-config.json"))
-        handler = object.__new__(server.LibraryHandler)
+        handler = self.handler()
         handler.path = "/api/settings/layout?context=search&value=wide"
         handler.config_data = config
         handler.send_json = Mock()
@@ -1869,7 +1891,7 @@ class AdminServerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             config_path = Path(temp_dir) / "yt_library.config.json"
             config = load_config(config_path)
-            handler = object.__new__(server.LibraryHandler)
+            handler = self.handler()
             handler.path = "/api/admin/dispatch-settings?" + urllib.parse.urlencode(
                 {
                     "dispatch_mode": "throttle",
@@ -1885,7 +1907,7 @@ class AdminServerTests(unittest.TestCase):
 
             with (
                 patch.object(
-                    server.WORKER_QUEUE_DISPATCHER,
+                    handler.dispatcher,
                     "update_dispatch_settings",
                 ) as update_settings,
                 patch("yt_library.server.configure_request_pacing") as configure_pacing,
@@ -1913,7 +1935,7 @@ class AdminServerTests(unittest.TestCase):
 
     def test_dispatch_settings_reject_throttle_maximum_below_minimum(self) -> None:
         config = load_config(Path("missing-test-config.json"))
-        handler = object.__new__(server.LibraryHandler)
+        handler = self.handler()
         handler.path = "/api/admin/dispatch-settings?" + urllib.parse.urlencode(
             {
                 "dispatch_mode": "throttle",
@@ -1939,14 +1961,14 @@ class AdminServerTests(unittest.TestCase):
             db_path = Path(temp_dir) / "library.sqlite3"
             config = load_config(config_path)
             core.migrate_database(db_path)
-            handler = object.__new__(server.LibraryHandler)
+            handler = self.handler()
             handler.config_data = config
             handler.db_path = db_path
             handler.send_json = Mock()
 
             with (
                 patch.object(
-                    server.UPDATE_SCHEDULER,
+                    handler.scheduler,
                     "schedule_changed",
                 ) as schedule_changed,
                 patch.object(
@@ -1997,7 +2019,7 @@ class AdminServerTests(unittest.TestCase):
             finally:
                 conn.close()
             request_restart = Mock(return_value=True)
-            handler = object.__new__(server.LibraryHandler)
+            handler = self.handler()
             handler.path = "/api/admin/settings?" + urllib.parse.urlencode(
                 {
                     "display_timezone": "America/Los_Angeles",
@@ -2010,6 +2032,7 @@ class AdminServerTests(unittest.TestCase):
             handler.db_path = db_path
             handler.config_data = config
             handler.service_started_at = "2026-07-28T12:00:00Z"
+            handler.library_id = "test-library"
             handler.restart_pending = lambda: request_restart.called
             handler.request_restart = request_restart
             handler.send_json = Mock()
@@ -2041,7 +2064,7 @@ class AdminServerTests(unittest.TestCase):
             config_path = Path(temp_dir) / "yt_library.config.json"
             config = load_config(config_path)
             config.update(display_timezone="UTC", use_proxy=True, proxy="socks5h://localhost:1080")
-            handler = object.__new__(server.LibraryHandler)
+            handler = self.handler()
             handler.config_data = config
             handler.request_restart = Mock()
             handler.service_status = Mock(return_value={})
@@ -2061,7 +2084,7 @@ class AdminServerTests(unittest.TestCase):
 
     def test_admin_settings_reject_invalid_week_start(self) -> None:
         config = load_config(Path("missing-test-config.json"))
-        handler = object.__new__(server.LibraryHandler)
+        handler = self.handler()
         handler.path = (
             "/api/admin/settings?"
             + urllib.parse.urlencode(
@@ -2085,7 +2108,7 @@ class AdminServerTests(unittest.TestCase):
 
     def test_admin_settings_reject_enabled_proxy_without_an_address(self) -> None:
         config = load_config(Path("missing-test-config.json"))
-        handler = object.__new__(server.LibraryHandler)
+        handler = self.handler()
         handler.path = (
             "/api/admin/settings?"
             + urllib.parse.urlencode(
@@ -2109,7 +2132,7 @@ class AdminServerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             config_path = Path(temp_dir) / "yt_library.config.json"
             config = load_config(config_path)
-            handler = object.__new__(server.LibraryHandler)
+            handler = self.handler()
             handler.path = "/api/admin/advanced?enabled=1"
             handler.config_data = config
             handler.send_json = Mock()
@@ -2127,13 +2150,13 @@ class AdminServerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             config_path = Path(temp_dir) / "yt_library.config.json"
             config = load_config(config_path)
-            handler = object.__new__(server.LibraryHandler)
+            handler = self.handler()
             handler.path = "/api/admin/archivarix-auto-retry?enabled=0"
             handler.config_data = config
             handler.send_json = Mock()
 
             with patch.object(
-                server.UPDATE_SCHEDULER,
+                handler.scheduler,
                 "schedule_changed",
             ) as schedule_changed:
                 handler.do_POST()
@@ -2169,6 +2192,7 @@ class AdminServerTests(unittest.TestCase):
         )
 
     def test_archivarix_automatic_retry_clears_hold_logs_and_starts_queue(self) -> None:
+        dispatcher = workers.WorkerQueueDispatcher()
         with tempfile.TemporaryDirectory() as temp_dir:
             db_path = Path(temp_dir) / "library.sqlite3"
             conn = migrated_connection(db_path)
@@ -2192,22 +2216,17 @@ class AdminServerTests(unittest.TestCase):
 
             with (
                 patch.object(
-                    server.WORKER_QUEUE_DISPATCHER,
+                    dispatcher,
                     "allow_archivarix_retry",
                 ) as allow_retry,
                 patch.object(
-                    server.WORKER_QUEUE_DISPATCHER,
+                    dispatcher,
                     "start",
                     return_value={"started": True},
                 ) as start,
             ):
-                result = server.retry_archivarix_queue(
-                    db_path,
-                    cookie_file,
-                    video_thumbs,
-                    config,
-                    automatic=True,
-                )
+                paths = worker_paths(db_path, cookie_file, video_thumbs)
+                result = server.retry_archivarix_queue(paths, config, queue_dispatcher=dispatcher, automatic=True)
 
             conn = core.connect(db_path)
             try:
@@ -2224,13 +2243,13 @@ class AdminServerTests(unittest.TestCase):
         self.assertEqual(log["level"], "queue info")
         self.assertIn("new UTC day", log["message"])
         allow_retry.assert_called_once_with()
-        start.assert_called_once_with(db_path, cookie_file, video_thumbs, config)
+        start.assert_called_once_with(*paths.worker_args(config))
 
     def test_update_schedule_endpoint_saves_and_updates_live_scheduler(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             config_path = Path(temp_dir) / "yt_library.config.json"
             config = load_config(config_path)
-            handler = object.__new__(server.LibraryHandler)
+            handler = self.handler()
             handler.path = (
                 "/api/admin/update-schedule?frequency=hourly&at=04%3A30&minute=17"
             )
@@ -2238,7 +2257,7 @@ class AdminServerTests(unittest.TestCase):
             handler.send_json = Mock()
 
             with patch.object(
-                server.UPDATE_SCHEDULER,
+                handler.scheduler,
                 "schedule_changed",
             ) as schedule_changed:
                 handler.do_POST()
@@ -2255,12 +2274,11 @@ class AdminServerTests(unittest.TestCase):
         schedule_changed.assert_called_once_with(config)
 
     def test_manual_update_records_latest_result_for_status_polling(self) -> None:
-        scheduler = server.UpdateScheduler()
-        handler = object.__new__(server.LibraryHandler)
+        handler = self.handler()
+        scheduler = handler.scheduler
         handler.path = "/api/admin/update/start"
         handler.db_path = Path("library.sqlite3")
-        handler.cookie_file = Path("youtube-cookies.txt")
-        handler.video_thumbs = Path("video-thumbs")
+        handler.paths = worker_paths(handler.db_path, Path("youtube-cookies.txt"), Path("video-thumbs"))
         handler.config_data = {}
         handler.send_json = Mock()
         update_result = {
@@ -2273,7 +2291,7 @@ class AdminServerTests(unittest.TestCase):
             server,
             "enqueue_library_update",
             return_value=update_result,
-        ), patch.object(server, "UPDATE_SCHEDULER", scheduler):
+        ):
             handler.do_POST()
 
         status = scheduler.status(handler.config_data)
@@ -2290,8 +2308,8 @@ class AdminServerTests(unittest.TestCase):
         handler.send_json.assert_called_once_with({"ok": True, **update_result})
 
     def test_recent_broadcast_poll_runs_with_regular_updates_off(self) -> None:
-        scheduler = server.UpdateScheduler()
-        scheduler._db_path = Path("unused.sqlite3")
+        scheduler = server.UpdateScheduler(workers.WorkerQueueDispatcher())
+        scheduler._paths = LibraryPaths.from_config(load_config(Path("missing-test-config.json")))
         scheduler._config_data = {"update_frequency": "off", "archivarix_auto_retry": False}
         scheduler._plugin_manager = Mock()
         waits = iter((False, False, True))
@@ -2307,11 +2325,11 @@ class AdminServerTests(unittest.TestCase):
             patch.object(server, "enqueue_library_update") as update,
         ):
             scheduler._run()
-        self.assertEqual(retry.call_args_list, [call(scheduler._db_path, scheduler._plugin_manager)] * 2)
+        self.assertEqual(retry.call_args_list, [call(scheduler._paths.database, scheduler._plugin_manager)] * 2)
         update.assert_not_called()
 
     def test_update_scheduler_records_scheduled_result(self) -> None:
-        scheduler = server.UpdateScheduler()
+        scheduler = server.UpdateScheduler(workers.WorkerQueueDispatcher())
 
         scheduler.record_update_result(
             {"inserted": 4, "already_queued": 12},
@@ -2332,7 +2350,7 @@ class AdminServerTests(unittest.TestCase):
         self.assertEqual(status["lastQueuedAt"], "2026-08-19T18:00:00Z")
 
     def test_update_schedule_endpoint_rejects_invalid_time(self) -> None:
-        handler = object.__new__(server.LibraryHandler)
+        handler = self.handler()
         handler.path = "/api/admin/update-schedule?frequency=daily&at=25%3A00"
         handler.config_data = load_config(Path("missing-test-config.json"))
         handler.send_json = Mock()
@@ -2344,7 +2362,7 @@ class AdminServerTests(unittest.TestCase):
         self.assertEqual(handler.send_json.call_args.kwargs["status"], 400)
 
     def test_update_schedule_endpoint_rejects_invalid_frequency(self) -> None:
-        handler = object.__new__(server.LibraryHandler)
+        handler = self.handler()
         handler.path = "/api/admin/update-schedule?frequency=weekly&at=04%3A30"
         handler.config_data = load_config(Path("missing-test-config.json"))
         handler.send_json = Mock()
@@ -2356,7 +2374,7 @@ class AdminServerTests(unittest.TestCase):
         self.assertEqual(handler.send_json.call_args.kwargs["status"], 400)
 
     def test_update_schedule_endpoint_rejects_invalid_hour_minute(self) -> None:
-        handler = object.__new__(server.LibraryHandler)
+        handler = self.handler()
         handler.path = "/api/admin/update-schedule?frequency=hourly&minute=60"
         handler.config_data = load_config(Path("missing-test-config.json"))
         handler.send_json = Mock()
@@ -2368,6 +2386,7 @@ class AdminServerTests(unittest.TestCase):
         self.assertEqual(handler.send_json.call_args.kwargs["status"], 400)
 
     def test_scheduled_update_queues_incremental_work_and_starts_dispatcher(self) -> None:
+        dispatcher = workers.WorkerQueueDispatcher()
         with tempfile.TemporaryDirectory() as temp_dir:
             db_path = Path(temp_dir) / "library.sqlite3"
             conn = migrated_connection(db_path)
@@ -2377,17 +2396,12 @@ class AdminServerTests(unittest.TestCase):
             config = load_config(Path(temp_dir) / "config.json")
 
             with patch.object(
-                server.WORKER_QUEUE_DISPATCHER,
+                dispatcher,
                 "start",
                 return_value={"started": True},
             ) as start_dispatcher:
-                result = server.enqueue_library_update(
-                    db_path,
-                    cookie_file,
-                    video_thumbs,
-                    config,
-                    scheduled=True,
-                )
+                paths = worker_paths(db_path, cookie_file, video_thumbs)
+                result = server.enqueue_library_update(paths, config, queue_dispatcher=dispatcher, scheduled=True)
 
             conn = core.connect(db_path)
             try:
@@ -2422,12 +2436,7 @@ class AdminServerTests(unittest.TestCase):
         )
         self.assertEqual(tuple(log)[0], "queue info")
         self.assertIn("Scheduled update queued", tuple(log)[1])
-        start_dispatcher.assert_called_once_with(
-            db_path,
-            cookie_file,
-            video_thumbs,
-            config,
-        )
+        start_dispatcher.assert_called_once_with(*paths.worker_args(config))
 
     def test_proxy_retry_clears_hold_and_starts_dispatcher(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -2444,15 +2453,14 @@ class AdminServerTests(unittest.TestCase):
             finally:
                 conn.close()
 
-            handler = object.__new__(server.LibraryHandler)
+            handler = self.handler()
             handler.path = "/api/admin/proxy/retry"
             handler.db_path = db_path
-            handler.cookie_file = Path(temp_dir) / "youtube-cookies.txt"
-            handler.video_thumbs = Path(temp_dir) / "video-thumbs"
+            handler.paths = worker_paths(handler.db_path, Path(temp_dir) / "youtube-cookies.txt", Path(temp_dir) / "video-thumbs")
             handler.config_data = load_config(Path(temp_dir) / "config.json")
             handler.send_json = Mock()
 
-            scheduler = server.UpdateScheduler()
+            scheduler = handler.scheduler
             scheduler._last_error = "SOCKS5 proxy is unavailable"
             scheduler._last_error_kind = "proxy"
 
@@ -2471,19 +2479,14 @@ class AdminServerTests(unittest.TestCase):
                 return {"started": True}
 
             with patch.object(
-                workers.WORKER_QUEUE_DISPATCHER,
+                handler.dispatcher,
                 "start",
                 side_effect=recover_proxy,
-            ) as start, patch.object(server, "UPDATE_SCHEDULER", scheduler):
+            ) as start:
                 handler.do_POST()
 
             self.assertEqual(blocked_when_started, [True])
-            start.assert_called_once_with(
-                db_path,
-                handler.cookie_file,
-                handler.video_thumbs,
-                handler.config_data,
-            )
+            start.assert_called_once_with(*handler.paths.worker_args(handler.config_data))
             conn = core.connect(db_path)
             try:
                 self.assertFalse(core.external_service_block(conn, "proxy")["blocked"])
@@ -2516,7 +2519,7 @@ class AdminServerTests(unittest.TestCase):
         blocked = {"started": False, "blocked": True, "message": "YouTube returned HTTP 429."}
         for url, browser, resume, status in cases:
             with self.subTest(url=url, browser=browser):
-                handler = object.__new__(server.LibraryHandler)
+                handler = self.handler()
                 handler.path = url
                 handler.headers = {"Sec-Fetch-Site": "same-origin"} if browser else {}
                 handler._start_worker_queue = Mock(return_value=blocked)
@@ -2530,20 +2533,19 @@ class AdminServerTests(unittest.TestCase):
                     self.assertIn("Reload Admin", args[0]["error"])
 
     def test_successful_queue_start_preserves_non_proxy_scheduler_error(self) -> None:
-        scheduler = server.UpdateScheduler()
+        handler = self.handler()
+        scheduler = handler.scheduler
         scheduler._last_error = "YouTube authentication failed"
         scheduler._last_error_kind = "update"
-        handler = object.__new__(server.LibraryHandler)
         handler.db_path = Path("library.sqlite3")
-        handler.cookie_file = Path("youtube-cookies.txt")
-        handler.video_thumbs = Path("video-thumbs")
+        handler.paths = worker_paths(handler.db_path, Path("youtube-cookies.txt"), Path("video-thumbs"))
         handler.config_data = {}
 
         with patch.object(
-            server.WORKER_QUEUE_DISPATCHER,
+            handler.dispatcher,
             "start",
             return_value={"started": True},
-        ), patch.object(server, "UPDATE_SCHEDULER", scheduler):
+        ):
             handler._start_worker_queue()
 
         self.assertEqual(
@@ -2566,19 +2568,18 @@ class AdminServerTests(unittest.TestCase):
             finally:
                 conn.close()
 
-            handler = object.__new__(server.LibraryHandler)
+            handler = self.handler()
             handler.path = (
                 "/api/admin/feature-backfill/start"
                 "?kind=video_visibility&limit=1"
             )
             handler.db_path = db_path
-            handler.cookie_file = Path(temp_dir) / "cookies.txt"
-            handler.video_thumbs = Path(temp_dir) / "video_thumbs"
+            handler.paths = worker_paths(handler.db_path, Path(temp_dir) / "cookies.txt", Path(temp_dir) / "video_thumbs")
             handler.config_data = {}
             handler.send_json = Mock()
 
             with patch.object(
-                server.WORKER_QUEUE_DISPATCHER,
+                handler.dispatcher,
                 "start",
                 return_value={"started": True},
             ) as start_dispatcher:
@@ -2608,16 +2609,15 @@ class AdminServerTests(unittest.TestCase):
             conn = migrated_connection(db_path)
             conn.close()
 
-            handler = object.__new__(server.LibraryHandler)
+            handler = self.handler()
             handler.path = "/api/admin/initialize"
             handler.db_path = db_path
-            handler.cookie_file = Path(temp_dir) / "cookies.txt"
-            handler.video_thumbs = Path(temp_dir) / "video_thumbs"
+            handler.paths = worker_paths(handler.db_path, Path(temp_dir) / "cookies.txt", Path(temp_dir) / "video_thumbs")
             handler.config_data = {}
             handler.send_json = Mock()
 
             with patch.object(
-                server.WORKER_QUEUE_DISPATCHER,
+                handler.dispatcher,
                 "start",
                 return_value={"started": True},
             ) as start_dispatcher:
@@ -2640,12 +2640,7 @@ class AdminServerTests(unittest.TestCase):
             subjects,
             {"account:sync", "clip:discover", "history:verify", "playlist:scan:LL"},
         )
-        start_dispatcher.assert_called_once_with(
-            db_path,
-            handler.cookie_file,
-            handler.video_thumbs,
-            handler.config_data,
-        )
+        start_dispatcher.assert_called_once_with(*handler.paths.worker_args(handler.config_data))
 
     def test_rebuild_endpoint_preserves_plugin_work_and_does_not_start_queue(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -2668,23 +2663,17 @@ class AdminServerTests(unittest.TestCase):
             finally:
                 conn.close()
 
-            handler = object.__new__(server.LibraryHandler)
+            handler = self.handler()
             handler.db_path = db_path
             handler.plugin_manager = Mock()
             handler._start_worker_queue = Mock()
             handler.send_json = Mock()
             handler.config_data = {}
 
-            with (
-                patch.object(server.WORKER_QUEUE_DISPATCHER, "is_running", return_value=False),
-                patch.object(server.METADATA_WORKER, "is_running", return_value=False),
-                patch.object(server.PLAYLIST_SCAN_WORKER, "is_running", return_value=False),
-                patch.object(server.LIVE_HISTORY_WORKER, "is_running", return_value=False),
-            ):
-                handler._handle_admin_action_post(
-                    urllib.parse.urlparse("/api/admin/queue/rebuild"),
-                    {},
-                )
+            handler._handle_admin_action_post(
+                urllib.parse.urlparse("/api/admin/queue/rebuild"),
+                {},
+            )
 
             response = handler.send_json.call_args.args[0]
             conn = core.connect(db_path)
@@ -2714,16 +2703,15 @@ class AdminServerTests(unittest.TestCase):
             conn = migrated_connection(db_path)
             conn.close()
 
-            handler = object.__new__(server.LibraryHandler)
+            handler = self.handler()
             handler.path = "/api/admin/live-history/start"
             handler.db_path = db_path
-            handler.cookie_file = Path(temp_dir) / "cookies.txt"
-            handler.video_thumbs = Path(temp_dir) / "video_thumbs"
+            handler.paths = worker_paths(handler.db_path, Path(temp_dir) / "cookies.txt", Path(temp_dir) / "video_thumbs")
             handler.config_data = {}
             handler.send_json = Mock()
 
             with patch.object(
-                server.WORKER_QUEUE_DISPATCHER,
+                handler.dispatcher,
                 "start",
                 return_value={"started": True},
             ) as start_dispatcher:
@@ -2748,19 +2736,14 @@ class AdminServerTests(unittest.TestCase):
                 ("history:recent", "Fetch history"),
             },
         )
-        start_dispatcher.assert_called_once_with(
-            db_path,
-            handler.cookie_file,
-            handler.video_thumbs,
-            handler.config_data,
-        )
+        start_dispatcher.assert_called_once_with(*handler.paths.worker_args(handler.config_data))
 
     def test_playlist_reconcile_endpoint_records_the_completed_run(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             db_path = Path(temp_dir) / "library.sqlite3"
             conn = migrated_connection(db_path)
             conn.close()
-            handler = object.__new__(server.LibraryHandler)
+            handler = self.handler()
             handler.path = "/api/admin/playlists/reconcile"
             handler.db_path = db_path
             handler.send_json = Mock()
@@ -2795,7 +2778,7 @@ class AdminServerTests(unittest.TestCase):
             db_path = Path(temp_dir) / "library.sqlite3"
             conn = migrated_connection(db_path)
             conn.close()
-            handler = object.__new__(server.LibraryHandler)
+            handler = self.handler()
             handler.path = "/api/admin/history/import-takeout"
             handler.db_path = db_path
             handler.takeout_dir = Path(temp_dir) / "takeout"
@@ -2804,7 +2787,7 @@ class AdminServerTests(unittest.TestCase):
 
             with patch.object(server, "import_history", return_value=success_stats):
                 handler.do_POST()
-            with patch.object(server, "import_history", side_effect=SystemExit("No Takeout data")):
+            with patch.object(server, "import_history", side_effect=server.TakeoutSourceError("No Takeout data")):
                 handler.do_POST()
 
             conn = core.connect(db_path)

@@ -3,6 +3,7 @@ const CollectionCard = window.YTLibraryCollectionCard;
 const EntityCardExtensions = window.YTLibraryEntityCardExtensions;
 const SearchResultPresentations = window.YTLibrarySearchResultPresentations;
 const HistoryWorkflow = window.YTLibraryHistoryWorkflow;
+const browserState = window.YTLibraryBrowserState.createBrowser();
 const badgeRowsHtml = VideoCard.badgeRowsHtml;
 const creatorHtml = VideoCard.creatorHtml;
 const linkTargetAttributes = VideoCard.linkTargetAttributes;
@@ -100,7 +101,6 @@ const pluginSearchVisibility = new Map();
 const pluginVideoFacetVisibility = new Map();
 const pluginClipFacetVisibility = new Map();
 const pluginSearchFilters = new Map();
-const collectionFilterCounts = new Map();
 
 function browserPluginSearchFilters(plugin) {
   return pluginSearchFilters.get(plugin.id) || {};
@@ -193,7 +193,7 @@ function refreshBrowserFilterCounts(collection, query, generation, searchParams)
   for (const provider of providers) {
     if (typeof provider.search?.fetchFilterCounts !== 'function' || !provider.search.filters?.length) continue;
     void fetchBrowserFilterCounts(provider, query, searchParams).then(counts => {
-      if (generation !== renderGeneration || query !== search.value.trim().toLowerCase()) return;
+      if (generation !== browserState.generation || query !== search.value.trim().toLowerCase()) return;
       if (collection) {
         renderCollectionSearchFilters(collection, counts);
       } else {
@@ -226,8 +226,8 @@ function setPluginOptionGroup(groupName) {
 }
 
 function renderCollectionSearchFilters(collection, counts = null) {
-  if (collection && counts) collectionFilterCounts.set(collection.id, counts);
-  const options = collection ? browserSearchFilterOptionsHtml(collection, collectionFilterCounts.get(collection.id)) : '';
+  if (collection && counts) browserState.reads.optionCounts.set(collection.id, counts);
+  const options = collection ? browserSearchFilterOptionsHtml(collection, browserState.reads.optionCounts.get(collection.id)) : '';
   collectionSearchFilters.hidden = !options;
   const html = options;
   if (collectionSearchFilters.innerHTML !== html) collectionSearchFilters.innerHTML = html;
@@ -471,14 +471,14 @@ async function renderBrowserCollectionItem(pluginId, itemId, generation) {
     if (!detail) throw new Error('Item details are unavailable.');
     const host = browserPluginHost(pluginId);
     const item = await detail.fetch(itemId, host);
-    if (generation !== renderGeneration) return;
+    if (generation !== browserState.generation) return;
     const card = detail.render(item, host);
     if (!(card instanceof HTMLElement)) throw new TypeError('Item details are unavailable.');
     updateDocumentTitle({ itemTitle: item.title || '' });
     grid.className = 'grid';
     grid.replaceChildren(card);
   } catch (error) {
-    if (generation !== renderGeneration) return;
+    if (generation !== browserState.generation) return;
     grid.replaceChildren();
     empty.hidden = false;
     empty.textContent = error.message;
@@ -527,7 +527,7 @@ async function renderBrowserPage(plugin, generation) {
         const previous = pluginPreferenceSaves.get(plugin.id) || Promise.resolve();
         const pending = previous.catch(() => {}).then(async () => {
           const params = new URLSearchParams({ plugin_id: plugin.id, preferences: JSON.stringify(values) });
-          const response = await fetch(`/api/settings/plugin-page-preferences?${params}`, { method: 'POST' });
+          const response = await YTLibraryClient.request(`/api/settings/plugin-page-preferences?${params}`, { method: 'POST' });
           const payload = await response.json();
           if (!response.ok) throw new Error(payload.error || 'Preferences could not be saved');
           pageConfig.pluginPagePreferences ||= {};
@@ -550,10 +550,10 @@ async function renderBrowserPage(plugin, generation) {
   const state = mountedBrowserPage;
   try {
     await state.promise;
-    if (generation !== renderGeneration || mountedBrowserPage !== state) return;
+    if (generation !== browserState.generation || mountedBrowserPage !== state) return;
     await state.instance.update({ params: new URLSearchParams(window.location.search) });
   } catch (error) {
-    if (generation !== renderGeneration || mountedBrowserPage !== state) return;
+    if (generation !== browserState.generation || mountedBrowserPage !== state) return;
     unmountBrowserPage();
     empty.hidden = false;
     empty.textContent = `Page unavailable: ${error.message}`;
@@ -748,7 +748,7 @@ async function loadBrowserPluginAsset(pluginId, asset, version = '') {
   const path = String(asset?.path || '');
   const type = String(asset?.type || '');
   if (!path || !['script', 'style'].includes(type)) return;
-  const url = browserPluginAssetUrl(pluginId, path, version);
+  const url = YTLibraryClient.resource(browserPluginAssetUrl(pluginId, path, version));
   if (loadedBrowserPluginAssets.has(url)) return;
   const element = type === 'style'
     ? document.createElement('link')
@@ -1013,51 +1013,18 @@ let pageBoundaryTouchDistance = 0;
 let pageBoundaryTouchDirection = 0;
 let pageBoundaryTouchTargetAllowed = false;
 let pageSize = String(pageConfig.pageSize || 100);
-const adjacentPageCacheLimit = 6;
-const historyActivityCacheLimit = 4;
-const viewDataCacheLimit = 24;
-const channelTabCountCacheLimit = 128;
-let historyPageCache = new Map();
-let historyActivityCache = new Map();
 let historyActivityYearOffset = 0;
 let historyActivitySyncEnabled = true;
-let omniSearchCache = new Map();
-let viewDataCache = new Map();
-let adjacentPagePrefetchCancel = null;
-let adjacentPagePrefetchGeneration = 0;
-let videoMetaCountsCache = new Map();
-let videoTypeCountsCache = new Map();
-let videoBroadcastStatusCountsCache = new Map();
-let videoAiDisclosureCountsCache = new Map();
-let videoCompletionCountsCache = new Map();
-let videoReactionCountsCache = new Map();
-let videoUploaderCategoryCountsCache = new Map();
-let videoNoteCountsCache = new Map();
-let videoPluginFacetCountsCache = new Map();
-let omniMetaCountsCache = new Map();
-let omniVideoTypeCountsCache = new Map();
-let omniBroadcastStatusCountsCache = new Map();
-let omniAiDisclosureCountsCache = new Map();
-let omniVideoPluginFacetCountsCache = new Map();
-let omniClipPluginFacetCountsCache = new Map();
-let omniReactionCountsCache = new Map();
-let omniCompletionCountsCache = new Map();
-let omniPlaylistMembershipCountsCache = new Map();
-let omniUploaderCategoryCountsCache = new Map();
 let pendingHistoryDate = '';
 let historyNavigationDate = '';
-let channelHistoryCounts = new Map();
-let channelTabCountCache = new Map();
 const defaultChannelDetailTab = 'history';
 let channelDetailTab = defaultChannelDetailTab;
 let channelDetailSearchActive = false;
 let historyHeatmapDayFrame = null;
 let historyHeatmapScrollSyncToken = 0;
 let historyHeatmapScrollSyncRequest = null;
-let renderGeneration = 0;
 let renderedOmniSearchQuery = '';
 let searchResultsRendered = false;
-let retainedSearchUrl = loadRetainedSearchUrl();
 let searchMetaProgressTimer = null;
 let pendingSearchMetaGroups = new Set();
 let searchMetaProgressDots = '';
@@ -1083,24 +1050,6 @@ collectionSearchFilters.hidden = true;
 const searchFilterRegion = groupsEl.parentElement;
 const searchFields = [...document.querySelectorAll('.search-field')];
 
-function loadRetainedSearchUrl() {
-  try {
-    const value = window.sessionStorage.getItem('yt-library-retained-search-url') || '';
-    return value.startsWith('/search') ? value : '/search';
-  } catch (_error) {
-    return '/search';
-  }
-}
-
-function rememberSearchUrl(href) {
-  if (!href.startsWith('/search')) return;
-  retainedSearchUrl = href;
-  try {
-    window.sessionStorage.setItem('yt-library-retained-search-url', href);
-  } catch (_error) {
-    // The current page still retains the search when session storage is unavailable.
-  }
-}
 const grid = document.getElementById('grid');
 const empty = document.getElementById('empty');
 const title = document.getElementById('view-title');
@@ -1113,113 +1062,61 @@ const loadingStatus = document.getElementById('loading-status');
 
 async function loadData({ preserveSearchContent = false } = {}) {
   const loadingToken = beginLoadingStatus();
+  browserState.invalidateView();
+  refresh.disabled = true;
+  refresh.textContent = 'Refreshing';
   try {
-    cancelAdjacentPagePrefetch();
-    refresh.disabled = true;
-    refresh.textContent = 'Refreshing';
-    const response = await fetch('/api/bootstrap', { cache: 'no-store' });
-    if (!response.ok) throw new Error(`Data refresh failed: ${response.status}`);
-    data = await response.json();
-    await loadBrowserPlugins(data.plugins || []);
-    historyPageCache = new Map();
-    historyActivityCache = new Map();
-    omniSearchCache = new Map();
-    if (!preserveSearchContent) {
-      renderedOmniSearchQuery = '';
-      searchResultsRendered = false;
-    }
-    viewDataCache = new Map();
-    videoMetaCountsCache = new Map();
-    videoTypeCountsCache = new Map();
-    videoBroadcastStatusCountsCache = new Map();
-    videoAiDisclosureCountsCache = new Map();
-    videoCompletionCountsCache = new Map();
-    videoReactionCountsCache = new Map();
-    videoUploaderCategoryCountsCache = new Map();
-    videoNoteCountsCache = new Map();
-    videoPluginFacetCountsCache = new Map();
-    omniMetaCountsCache = new Map();
-    omniVideoTypeCountsCache = new Map();
-    omniBroadcastStatusCountsCache = new Map();
-    omniAiDisclosureCountsCache = new Map();
-    omniVideoPluginFacetCountsCache = new Map();
-    omniClipPluginFacetCountsCache = new Map();
-    omniReactionCountsCache = new Map();
-    omniCompletionCountsCache = new Map();
-    omniPlaylistMembershipCountsCache = new Map();
-    omniUploaderCategoryCountsCache = new Map();
-    channelHistoryCounts = new Map();
-    channelTabCountCache = new Map();
-    playlistMemberships = new Map();
-    for (const item of data.memberships || []) {
-      if (!playlistMemberships.has(item.group_key)) playlistMemberships.set(item.group_key, []);
-      playlistMemberships.get(item.group_key).push(item.playlist_id);
-    }
-    playlistChildren = new Map();
-    for (const group of data.groups || []) {
-      const parent = group.parent_key || '';
-      if (!playlistChildren.has(parent)) playlistChildren.set(parent, []);
-      playlistChildren.get(parent).push(group);
-    }
-    channelMemberships = new Map();
-    for (const item of data.channelMemberships || []) {
-      if (!channelMemberships.has(item.group_key)) channelMemberships.set(item.group_key, []);
-      channelMemberships.get(item.group_key).push(item.channel_id);
-    }
-    channelChildren = new Map();
-    for (const group of data.channelGroups || []) {
-      const parent = group.parent_key || '';
-      if (!channelChildren.has(parent)) channelChildren.set(parent, []);
-      channelChildren.get(parent).push(group);
-    }
-    selected = selectionFromLocation();
-    renderGroups();
-    await render();
-    refresh.disabled = false;
-    refresh.textContent = 'Refresh';
+    await browserState.bootstrap.run(async controller => {
+      const response = await YTLibraryClient.request('/api/bootstrap', { cache: 'no-store', signal: controller.signal });
+      if (!response.ok) throw new Error(`Data refresh failed: ${response.status}`);
+      const payload = await response.json();
+      if (!controller.signal.aborted) await loadBrowserPlugins(payload.plugins || []);
+      return payload;
+    }, async payload => {
+      data = payload;
+      browserState.refresh();
+      if (!preserveSearchContent) {
+        renderedOmniSearchQuery = '';
+        searchResultsRendered = false;
+      }
+      playlistMemberships = new Map();
+      for (const item of data.memberships || []) {
+        if (!playlistMemberships.has(item.group_key)) playlistMemberships.set(item.group_key, []);
+        playlistMemberships.get(item.group_key).push(item.playlist_id);
+      }
+      playlistChildren = new Map();
+      for (const group of data.groups || []) {
+        const parent = group.parent_key || '';
+        if (!playlistChildren.has(parent)) playlistChildren.set(parent, []);
+        playlistChildren.get(parent).push(group);
+      }
+      channelMemberships = new Map();
+      for (const item of data.channelMemberships || []) {
+        if (!channelMemberships.has(item.group_key)) channelMemberships.set(item.group_key, []);
+        channelMemberships.get(item.group_key).push(item.channel_id);
+      }
+      channelChildren = new Map();
+      for (const group of data.channelGroups || []) {
+        const parent = group.parent_key || '';
+        if (!channelChildren.has(parent)) channelChildren.set(parent, []);
+        channelChildren.get(parent).push(group);
+      }
+      selected = selectionFromLocation();
+      renderGroups();
+      await render();
+    }, { force: true });
   } finally {
+    if (!browserState.bootstrap.pending) {
+      refresh.disabled = false;
+      refresh.textContent = 'Refresh';
+    }
     finishLoadingStatus(loadingToken);
   }
 }
 
-function trimRequestCache(cache, maxEntries) {
-  if (cache.size <= maxEntries) return;
-  for (const [key, entry] of cache) {
-    if (cache.size <= maxEntries) break;
-    if (!entry?.promise) cache.delete(key);
-  }
-}
-
-function cachedRequest(cache, key, load, maxEntries) {
-  const cached = cache.get(key);
-  if (cached?.data) {
-    cache.delete(key);
-    cache.set(key, cached);
-    return Promise.resolve(cached.data);
-  }
-  if (cached?.promise) return cached.promise;
-  const promise = Promise.resolve().then(load).then(payload => {
-    const current = cache.get(key);
-    if (!current || current.promise === promise) {
-      cache.delete(key);
-      if (!payload.resultsIncomplete && !payload.pluginErrors?.length) {
-        cache.set(key, { data: payload, promise: null });
-        trimRequestCache(cache, maxEntries);
-      }
-    }
-    return payload;
-  }).catch(error => {
-    if (cache.get(key)?.promise === promise) cache.delete(key);
-    throw error;
-  });
-  cache.set(key, { data: null, promise });
-  trimRequestCache(cache, maxEntries);
-  return promise;
-}
-
 async function fetchViewData(path) {
-  return cachedRequest(viewDataCache, path, async () => {
-    const response = await fetch(path, { cache: 'no-store' });
+  return browserState.reads.views.read(path, async () => {
+    const response = await YTLibraryClient.request(path, { cache: 'no-store' });
     if (!response.ok) {
       const payload = await response.json().catch(() => ({}));
       const error = new Error(payload.message || payload.error || `View fetch failed: ${response.status}`);
@@ -1227,7 +1124,7 @@ async function fetchViewData(path) {
       throw error;
     }
     return response.json();
-  }, viewDataCacheLimit);
+  });
 }
 
 function remoteListPath(path, params = {}, page = currentPage, limitOverride = null) {
@@ -1374,14 +1271,14 @@ async function syncHistoryHeatmapToVisibleDate(heatmap, date, targetOffset) {
     && historyHeatmapScrollSyncRequest.targetOffset === targetOffset
   ) return;
   const token = ++historyHeatmapScrollSyncToken;
-  const generation = renderGeneration;
+  const generation = browserState.generation;
   historyHeatmapScrollSyncRequest = { heatmap, targetOffset, token };
   try {
     const channelId = heatmap.dataset.historyChannelId || '';
     const activity = await withLoadingStatus(() => fetchHistoryActivity(channelId, targetOffset));
     if (
       token !== historyHeatmapScrollSyncToken
-      || generation !== renderGeneration
+      || generation !== browserState.generation
       || !heatmap.isConnected
       || !historyHeatmapIsCurrent(heatmap)
     ) return;
@@ -2188,13 +2085,13 @@ function applySearchLocation(pathname, params, fieldScope = '') {
     : preferredSearchResultsSort(search.value.trim());
   const page = Number(params.get('page') || 1);
   currentPage = Number.isFinite(page) && page > 0 ? page : 1;
-  if (pathname === '/search') rememberSearchUrl(currentBrowserUrl());
+  if (pathname === '/search') browserState.search.remember(currentBrowserUrl());
   if (pathname === '/' || invalidPreset) updateSearchUrl(true);
 }
 
 function updateSearchUrl(replace = false) {
   const href = searchUrl();
-  rememberSearchUrl(href);
+  browserState.search.remember(href);
   return setBrowserUrl(href, replace);
 }
 
@@ -2367,7 +2264,7 @@ function activateSearchNavigation() {
     activateUnscopedSearch();
     return;
   }
-  setBrowserUrl(retainedSearchUrl || '/search');
+  setBrowserUrl(browserState.search.url);
 }
 
 function setSelected(value) {
@@ -3403,139 +3300,62 @@ function remotePayloadPageInfo(payload, rowsLength) {
   };
 }
 
-function cancelAdjacentPagePrefetch() {
-  adjacentPagePrefetchGeneration += 1;
-  if (adjacentPagePrefetchCancel) adjacentPagePrefetchCancel();
-  adjacentPagePrefetchCancel = null;
-}
-
 function scheduleAdjacentPagePrefetch(pageInfo, fetchPage, additionalRequests = []) {
-  cancelAdjacentPagePrefetch();
-  const page = Number(pageInfo.page || 1);
-  const pageCount = Number(pageInfo.pageCount || 1);
-  const pages = [page + 1, page - 1].filter(candidate => (
-    candidate >= 1 && candidate <= pageCount
-  ));
-  const pageRequests = pages.map(candidate => () => fetchPage(candidate));
-  if (!pageRequests.length && !additionalRequests.length) return;
-  const generation = adjacentPagePrefetchGeneration;
-  const runRequests = async requests => {
-    for (const request of requests) {
-      if (generation !== adjacentPagePrefetchGeneration) return;
-      try {
-        await request();
-      } catch (_error) {
-        // A speculative request must not affect normal page loading.
-      }
-    }
-  };
-  const run = async () => {
-    adjacentPagePrefetchCancel = null;
-    await withLoadingStatus(() => Promise.all([
-      runRequests(additionalRequests),
-      runRequests(pageRequests),
-    ]));
-  };
-  const handle = window.setTimeout(() => void run(), 150);
-  adjacentPagePrefetchCancel = () => window.clearTimeout(handle);
+  browserState.prefetch(pageInfo, fetchPage, additionalRequests, withLoadingStatus);
 }
 
-async function fetchHistoryPage(channelId = '', page = currentPage) {
-  const size = pageSizeNumber();
+async function fetchHistoryPage(channelId, page = currentPage, size = pageSizeNumber()) {
   const limit = Number.isFinite(size) ? size : 1000;
   const requestedPage = Math.max(1, Number(page) || 1);
   const offset = (requestedPage - 1) * limit;
   const query = channelId ? '' : search.value.trim();
   const searchFieldsValue = channelId ? '' : (historySearchFieldParamValue() || '__none__');
   const key = `${channelId}:${query.toLowerCase()}:${searchFieldsValue}:${limit}:${offset}`;
-  return cachedRequest(historyPageCache, key, async () => {
+  return browserState.reads.historyPages.read(key, async () => {
     const params = new URLSearchParams({ limit: String(limit), offset: String(offset) });
     if (channelId) params.set('channel_id', channelId);
     if (query) params.set('q', query);
     if (!channelId) params.set('search_fields', searchFieldsValue);
-    const response = await fetch(`/api/history/search?${params}`, { cache: 'no-store' });
+    const response = await YTLibraryClient.request(`/api/history/search?${params}`, { cache: 'no-store' });
     if (!response.ok) throw new Error(`History fetch failed: ${response.status}`);
-    const payload = await response.json();
-    if (channelId) {
-      channelHistoryCounts.set(
-        channelId,
-        Number(payload.totals?.filtered_watch_rows ?? payload.totals?.watch_rows ?? 0),
-      );
-    }
-    return payload;
-  }, adjacentPageCacheLimit);
-}
-
-function cachedChannelHistoryCount(channelId) {
-  const value = channelHistoryCounts.get(channelId);
-  return typeof value === 'number' ? value : null;
-}
-
-async function fetchChannelHistoryCount(channelId) {
-  const cached = channelHistoryCounts.get(channelId);
-  if (typeof cached === 'number') return cached;
-  if (cached) return cached;
-  const request = fetch(`/api/history/search?${new URLSearchParams({ channel_id: channelId, limit: '1' })}`, { cache: 'no-store' })
-    .then(response => {
-      if (!response.ok) throw new Error(`Channel history fetch failed: ${response.status}`);
-      return response.json();
-    })
-    .then(payload => {
-      const total = Number(payload.totals?.filtered_watch_rows ?? payload.totals?.watch_rows ?? 0);
-      channelHistoryCounts.set(channelId, total);
-      return total;
-    })
-    .catch(error => {
-      channelHistoryCounts.delete(channelId);
-      throw error;
-    });
-  channelHistoryCounts.set(channelId, request);
-  return request;
+    return response.json();
+  });
 }
 
 function channelTabCountKey(channelId, tabKey) {
-  return `${channelId}:${tabKey}`;
+  const visibility = tabKey === 'playlisted-videos' ? metaFilterParamValue(defaultPlaylistVideoVisibility()) : '';
+  return `${channelId}:${tabKey}:${visibility}`;
 }
 
 function cachedChannelTabCount(channelId, tabKey) {
-  const entry = channelTabCountCache.get(channelTabCountKey(channelId, tabKey));
-  return entry && entry.promise === null ? Number(entry.data || 0) : null;
+  return browserState.reads.channelCounts.peek(channelTabCountKey(channelId, tabKey));
 }
 
 function storeChannelTabCount(channelId, tabKey, count) {
   const normalized = Math.max(0, Number(count || 0));
   const key = channelTabCountKey(channelId, tabKey);
-  channelTabCountCache.delete(key);
-  channelTabCountCache.set(key, { data: normalized, promise: null });
-  trimRequestCache(channelTabCountCache, channelTabCountCacheLimit);
-  return normalized;
+  return browserState.reads.channelCounts.store(key, normalized);
 }
 
-async function fetchChannelTabCount(channel, channelReference, tabKey, pluginTabs) {
-  const channelId = channel.channel_id || channelReference;
+async function fetchChannelTabCount(channel, channelReference, channelId, tab) {
+  const tabKey = tab.key;
   const key = channelTabCountKey(channelId, tabKey);
-  return cachedRequest(channelTabCountCache, key, async () => {
-    if (tabKey === 'playlisted-videos') {
-      const payload = await fetchViewData(
-        `/api/channels/${encodeChannelReference(channelReference)}/videos?limit=1&offset=0&sort=title`,
-      );
+  return browserState.reads.channelCounts.read(key, async () => {
+    if (tabKey === 'playlisted-videos' || tabKey === 'playlists') {
+      const payload = tabKey === 'playlisted-videos'
+        ? await fetchChannelPlaylistedVideos(channelId, 1, 1)
+        : await fetchChannelPlaylists(channelReference, 1, 1);
       return Math.max(0, Number(payload.total || 0));
     }
-    if (tabKey === 'playlists') {
-      const payload = await fetchViewData(
-        `/api/channels/${encodeChannelReference(channelReference)}/playlists?limit=1&offset=0&sort=title`,
-      );
-      return Math.max(0, Number(payload.total || 0));
+    if (tabKey === 'history') {
+      return HistoryWorkflow.watchTotal(await fetchHistoryPage(channelId, 1, 1));
     }
-    if (tabKey === 'history') return fetchChannelHistoryCount(channelId);
-    const pluginTab = pluginTabs.find(tab => tab.key === tabKey);
-    if (!pluginTab) return 0;
-    const count = Number(await pluginTab.definition.count(
+    const count = Number(await tab.definition.count(
       channel,
-      browserPluginHost(pluginTab.plugin.id),
+      browserPluginHost(tab.plugin.id),
     ));
     return Number.isFinite(count) ? Math.max(0, count) : 0;
-  }, channelTabCountCacheLimit);
+  });
 }
 
 function updateVisibleChannelTabCount(channelReference, tabKey, count) {
@@ -3555,22 +3375,23 @@ function hydrateChannelTabCounts({
   generation,
 }) {
   const channelId = channel.channel_id || channelReference;
-  const tabKeys = [
-    'playlisted-videos',
-    'playlists',
-    'history',
-    ...pluginTabs.map(tab => tab.key),
+  const tabs = [
+    { key: 'playlisted-videos' },
+    { key: 'playlists' },
+    { key: 'history' },
+    ...pluginTabs,
   ];
-  for (const tabKey of tabKeys) {
+  for (const tab of tabs) {
+    const tabKey = tab.key;
     const cached = cachedChannelTabCount(channelId, tabKey);
     if (cached !== null) {
       updateVisibleChannelTabCount(channelReference, tabKey, cached);
       continue;
     }
     void withLoadingStatus(() => (
-      fetchChannelTabCount(channel, channelReference, tabKey, pluginTabs)
+      fetchChannelTabCount(channel, channelReference, channelId, tab)
     )).then(count => {
-      if (generation !== renderGeneration) return;
+      if (generation !== browserState.generation) return;
       updateVisibleChannelTabCount(channelReference, tabKey, count);
     }).catch(() => {
       // An unavailable inactive tab count must not block the active channel tab.
@@ -3668,15 +3489,15 @@ async function fetchHistoryActivity(channelId = '', yearOffset = historyActivity
   const query = channelId ? '' : search.value.trim();
   const searchFieldsValue = channelId ? '' : (historySearchFieldParamValue() || '__none__');
   const key = `${channelId}:${query.toLowerCase()}:${searchFieldsValue}:${range.startKey}:${range.endKey}`;
-  return cachedRequest(historyActivityCache, key, async () => {
+  return browserState.reads.activity.read(key, async () => {
     const params = new URLSearchParams({ start: range.startKey, end: range.endKey });
     if (channelId) params.set('channel_id', channelId);
     if (query) params.set('q', query);
     if (!channelId) params.set('search_fields', searchFieldsValue);
-    const response = await fetch(`/api/history/activity?${params}`, { cache: 'no-store' });
+    const response = await YTLibraryClient.request(`/api/history/activity?${params}`, { cache: 'no-store' });
     if (!response.ok) throw new Error(`History activity fetch failed: ${response.status}`);
     return response.json();
-  }, historyActivityCacheLimit);
+  });
 }
 
 function historyPageNumberForOffset(offset) {
@@ -3691,9 +3512,9 @@ function historyYearPagePrefetches(channelId, rows) {
   const shifts = historyActivityYearOffset > 0 ? [1, -1] : [1];
   return shifts.map(delta => {
     const yearOffset = historyActivityYearOffset + delta;
-    return async () => {
+    return async current => {
       const activity = await fetchHistoryActivity(channelId, yearOffset);
-      if (!historyActivitySyncEnabled) return;
+      if (!current() || !historyActivitySyncEnabled) return;
       const targetDate = shiftedHistoryDateKey(anchorDate, delta)
         || localDateKey(historyActivityRange(yearOffset).displayEnd);
       const targetDay = historyActivityDayNear(activity, targetDate);
@@ -3875,13 +3696,17 @@ function historyHeatmapIsCurrent(heatmap) {
 }
 
 function runHistoryHeatmapTransition(heatmap, options) {
+  const generation = browserState.generation;
   return withLoadingStatus(() => HistoryWorkflow.runTransition({
     ...options,
     captureState: historyTransitionState,
     heatmap,
-    isCurrent: options.isCurrent || (() => historyHeatmapIsCurrent(heatmap)),
+    isCurrent: () => generation === browserState.generation
+      && (options.isCurrent ? options.isCurrent() : historyHeatmapIsCurrent(heatmap)),
     restoreControls: restoreHistoryTransitionControls,
-    restoreState: restoreHistoryTransitionState,
+    restoreState: snapshot => {
+      if (generation === browserState.generation) restoreHistoryTransitionState(snapshot);
+    },
   }));
 }
 
@@ -4011,11 +3836,13 @@ async function jumpToHistoryDate(date, offset) {
 }
 
 async function fetchHistoryLocation(channelId = '') {
+  const generation = browserState.generation;
   const activityRequest = fetchHistoryActivity(channelId);
   if (!historyNavigationDate) {
     return Promise.all([fetchHistoryPage(channelId), activityRequest]);
   }
   const activity = await activityRequest;
+  if (generation !== browserState.generation) return [];
   const targetDay = (activity.activity || []).find(
     day => day.watch_date === historyNavigationDate
   );
@@ -4038,7 +3865,7 @@ async function renderHistoryResults(options) {
     channelId,
     fetchActivity: fetchHistoryActivity,
     fetchLocation: fetchHistoryLocation,
-    isCurrent: () => generation === renderGeneration,
+    isCurrent: () => generation === browserState.generation,
     pendingDate: pendingHistoryDate,
     syncActivityYear: syncHistoryActivityYearWithRows,
     syncEnabled: historyActivitySyncEnabled,
@@ -4066,7 +3893,7 @@ async function renderHistoryResults(options) {
   grid.replaceChildren(...historyBatch.elements);
   scheduleHistoryHeatmapCurrentDay();
   await decoration;
-  if (generation !== renderGeneration) return false;
+  if (generation !== browserState.generation) return false;
   empty.hidden = rows.length !== 0;
   empty.textContent = emptyMessage;
   scrollToPendingHistoryDate();
@@ -5210,7 +5037,7 @@ async function libraryVideos(videoIds) {
   for (let start = 0; start < ids.length; start += 100) {
     const query = new URLSearchParams();
     for (const videoId of ids.slice(start, start + 100)) query.append('id', videoId);
-    const response = await fetch(`/api/videos/batch?${query}`, { cache: 'no-store' });
+    const response = await YTLibraryClient.request(`/api/videos/batch?${query}`, { cache: 'no-store' });
     const payload = await response.json().catch(() => ({}));
     if (!response.ok) {
       throw new Error(payload.error || `Library video request failed (${response.status})`);
@@ -5228,7 +5055,7 @@ async function libraryChannels(channelIds) {
   for (let start = 0; start < ids.length; start += 100) {
     const query = new URLSearchParams();
     for (const channelId of ids.slice(start, start + 100)) query.append('id', channelId);
-    const response = await fetch(`/api/channels/batch?${query}`, { cache: 'no-store' });
+    const response = await YTLibraryClient.request(`/api/channels/batch?${query}`, { cache: 'no-store' });
     const payload = await response.json().catch(() => ({}));
     if (!response.ok) {
       throw new Error(payload.error || `Library channel request failed (${response.status})`);
@@ -5278,18 +5105,18 @@ function browserPluginHost(pluginId) {
     enqueueWorker: async processId => {
       const processes = browserPluginStatus(pluginId)?.workerProcesses || [];
       if (!processes.some(process => process.id === processId)) throw new Error('Unknown plugin process');
-      const response = await fetch(`/api/admin/plugins/${encodeURIComponent(pluginId)}/processes/${encodeURIComponent(processId)}/enqueue`, { method: 'POST' });
+      const response = await YTLibraryClient.request(`/api/admin/plugins/${encodeURIComponent(pluginId)}/processes/${encodeURIComponent(processId)}/enqueue`, { method: 'POST' });
       const payload = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(payload.error || `Could not queue work (${response.status})`);
       return payload;
     },
     refreshSearch: async () => {
-      omniSearchCache.clear();
+      browserState.invalidateSearch();
       currentPage = 1;
       return render();
     },
     requestJson: async (path, params = {}) => {
-      const response = await fetch(
+      const response = await YTLibraryClient.request(
         browserPluginRequestUrl(pluginId, path, params),
         { cache: 'no-store' },
       );
@@ -5303,7 +5130,7 @@ function browserPluginHost(pluginId) {
       if (!body || typeof body !== 'object' || Array.isArray(body)) {
         throw new TypeError('Plugin JSON body must be an object');
       }
-      const response = await fetch(
+      const response = await YTLibraryClient.request(
         browserPluginRequestUrl(pluginId, path, params),
         {
           method: 'POST',
@@ -5350,7 +5177,7 @@ function decorateEntityCardBatch(entries, view, layout, generation) {
     context: Object.freeze({ view, layout }),
     supports: browserPluginSupports,
     hostFor: browserPluginHost,
-    isCurrent: () => generation === renderGeneration,
+    isCurrent: () => generation === browserState.generation,
   });
 }
 
@@ -5436,7 +5263,7 @@ async function prepareBrowserSearchResultPresentations(results, errors, query, g
       errors.push({id: plugin.id, label: plugin.search.label || plugin.id, message: error.message});
       for (const row of rows) row.error = error.message;
     }
-    if (generation !== renderGeneration) return new Map();
+    if (generation !== browserState.generation) return new Map();
   }
   const prepared = await SearchResultPresentations.prepareBatch({
     results,
@@ -5447,7 +5274,7 @@ async function prepareBrowserSearchResultPresentations(results, errors, query, g
       searchKindEnabled(plugin.id)
       || (result.kind === 'clip' && result.pluginFacets?.[plugin.id])
     ),
-    isCurrent: () => generation === renderGeneration,
+    isCurrent: () => generation === browserState.generation,
   });
   const seenFailures = new Set();
   for (const failure of prepared.failures) {
@@ -5554,16 +5381,7 @@ async function fetchOmniSearch(query, page = currentPage) {
       .map(browserPluginStateKey)
       .filter(Boolean),
   ]);
-  const metaCountsCache = omniMetaCountsCache;
-  const videoTypeCountsCache = omniVideoTypeCountsCache;
-  const broadcastStatusCountsCache = omniBroadcastStatusCountsCache;
-  const aiDisclosureCountsCache = omniAiDisclosureCountsCache;
-  const videoPluginFacetCountsCache = omniVideoPluginFacetCountsCache;
-  const clipPluginFacetCountsCache = omniClipPluginFacetCountsCache;
-  const reactionCountsCache = omniReactionCountsCache;
-  const completionCountsCache = omniCompletionCountsCache;
-  const playlistMembershipCountsCache = omniPlaylistMembershipCountsCache;
-  const uploaderCategoryCountsCache = omniUploaderCategoryCountsCache;
+  const { pages, facets } = browserState.reads.search;
   const coreParams = new URLSearchParams({
     q: query,
     group_video_matches: '1',
@@ -5628,39 +5446,39 @@ async function fetchOmniSearch(query, page = currentPage) {
     metaFilterParamValue(searchMetaVisibility.clipNotes),
     query ? browserClipFilterPlugins().map(browserClipFacetSearchActive) : [],
   ]);
-  const key = `${coreParams.toString()}&plugins=${encodeURIComponent(pluginKey)}&limit=${limit}&offset=${offset}`;
-  return cachedRequest(omniSearchCache, key, async () => {
+  const requestParams = new URLSearchParams(coreParams);
+  appendVideoSearchFacetParams(requestParams);
+  for (const plugin of browserClipFilterPlugins()) {
+    const state = browserClipFacetState(plugin);
+    requestParams.append('clip_facet_plugin', plugin.id);
+    if (state.present && !state.absent) {
+      requestParams.append('clip_filter_plugin', plugin.id);
+    } else if (state.absent && !state.present) {
+      requestParams.append('clip_exclude_filter_plugin', plugin.id);
+    }
+  }
+  const videoSearchFieldPlugins = browserVideoSearchFieldPlugins();
+  if (videoSearchFieldPlugins.length) {
+    for (const plugin of videoSearchFieldPlugins) {
+      requestParams.append('video_search_plugin', plugin.id);
+    }
+  } else {
+    requestParams.append('video_search_plugin', '__none__');
+  }
+  const clipSearchFieldPlugins = browserClipSearchFieldPlugins();
+  if (clipSearchFieldPlugins.length) {
+    for (const plugin of clipSearchFieldPlugins) {
+      requestParams.append('clip_search_plugin', plugin.id);
+    }
+  } else {
+    requestParams.append('clip_search_plugin', '__none__');
+  }
+  const key = `${requestParams.toString()}&plugins=${encodeURIComponent(pluginKey)}&limit=${limit}&offset=${offset}`;
+  return pages.read(key, async () => {
     const pluginPayload = await fetchBrowserPluginSearches(query, limit, offset);
-    const requestParams = new URLSearchParams(coreParams);
-    appendVideoSearchFacetParams(requestParams);
-    for (const plugin of browserClipFilterPlugins()) {
-      const state = browserClipFacetState(plugin);
-      requestParams.append('clip_facet_plugin', plugin.id);
-      if (state.present && !state.absent) {
-        requestParams.append('clip_filter_plugin', plugin.id);
-      } else if (state.absent && !state.present) {
-        requestParams.append('clip_exclude_filter_plugin', plugin.id);
-      }
-    }
-    const videoSearchFieldPlugins = browserVideoSearchFieldPlugins();
-    if (videoSearchFieldPlugins.length) {
-      for (const plugin of videoSearchFieldPlugins) {
-        requestParams.append('video_search_plugin', plugin.id);
-      }
-    } else {
-      requestParams.append('video_search_plugin', '__none__');
-    }
-    const clipSearchFieldPlugins = browserClipSearchFieldPlugins();
-    if (clipSearchFieldPlugins.length) {
-      for (const plugin of clipSearchFieldPlugins) {
-        requestParams.append('clip_search_plugin', plugin.id);
-      }
-    } else {
-      requestParams.append('clip_search_plugin', '__none__');
-    }
     requestParams.set('limit', String(Math.max(1, pluginPayload.remaining)));
     requestParams.set('offset', String(pluginPayload.coreOffset));
-    const response = await fetch(`/api/search?${requestParams}`, { cache: 'no-store' });
+    const response = await YTLibraryClient.request(`/api/search?${requestParams}`, { cache: 'no-store' });
     if (!response.ok) {
       const detail = await response.json().catch(() => ({}));
       throw new Error(detail.message || detail.error || `Search failed: ${response.status}`);
@@ -5688,83 +5506,8 @@ async function fetchOmniSearch(query, page = currentPage) {
     if (payload.pluginErrors.length) {
       return { ...payload, resultsIncomplete: true, totalIsExact: false, countsAreExact: false };
     }
-    if (!metaCountsCache.has(metaCountsKey)) {
-      const stableMetaCounts = Object.fromEntries(
-        Object.entries(payload.metaCounts || {}).map(([group, counts]) => [group, { ...counts }])
-      );
-      metaCountsCache.set(metaCountsKey, stableMetaCounts);
-    }
-    if (!videoPluginFacetCountsCache.has(videoPluginFacetCountsKey)) {
-      videoPluginFacetCountsCache.set(
-        videoPluginFacetCountsKey,
-        Object.fromEntries(
-          Object.entries(payload.metaCounts?.videoPlugins || {}).map(
-            ([pluginId, counts]) => [pluginId, { ...counts }]
-          )
-        ),
-      );
-    }
-    if (!clipPluginFacetCountsCache.has(clipPluginFacetCountsKey)) {
-      clipPluginFacetCountsCache.set(
-        clipPluginFacetCountsKey,
-        Object.fromEntries(
-          Object.entries(payload.metaCounts?.clipPlugins || {}).map(
-            ([pluginId, counts]) => [pluginId, { ...counts }]
-          )
-        ),
-      );
-    }
-    if (!reactionCountsCache.has(metaCountsKey)) {
-      reactionCountsCache.set(metaCountsKey, { ...(payload.reactionCounts || {}) });
-    }
-    if (!videoTypeCountsCache.has(metaCountsKey)) {
-      videoTypeCountsCache.set(metaCountsKey, { ...(payload.videoTypeCounts || {}) });
-    }
-    if (!broadcastStatusCountsCache.has(metaCountsKey)) {
-      broadcastStatusCountsCache.set(
-        metaCountsKey,
-        { ...(payload.broadcastStatusCounts || {}) },
-      );
-    }
-    if (!aiDisclosureCountsCache.has(metaCountsKey)) {
-      aiDisclosureCountsCache.set(
-        metaCountsKey,
-        { ...(payload.aiDisclosureCounts || {}) },
-      );
-    }
-    if (!completionCountsCache.has(metaCountsKey)) {
-      completionCountsCache.set(metaCountsKey, { ...(payload.completionCounts || {}) });
-    }
-    if (!playlistMembershipCountsCache.has(metaCountsKey)) {
-      playlistMembershipCountsCache.set(
-        metaCountsKey,
-        { ...(payload.playlistMembershipCounts || {}) },
-      );
-    }
-    if (!uploaderCategoryCountsCache.has(metaCountsKey)) {
-      uploaderCategoryCountsCache.set(
-        metaCountsKey,
-        { ...(payload.uploaderCategoryCounts || {}) },
-      );
-    }
-    const stableMetaCounts = {
-      ...metaCountsCache.get(metaCountsKey),
-      videoPlugins: videoPluginFacetCountsCache.get(videoPluginFacetCountsKey),
-      clipPlugins: clipPluginFacetCountsCache.get(clipPluginFacetCountsKey),
-    };
-    const stablePayload = {
-      ...payload,
-      metaCounts: stableMetaCounts,
-      videoTypeCounts: videoTypeCountsCache.get(metaCountsKey),
-      broadcastStatusCounts: broadcastStatusCountsCache.get(metaCountsKey),
-      aiDisclosureCounts: aiDisclosureCountsCache.get(metaCountsKey),
-      reactionCounts: reactionCountsCache.get(metaCountsKey),
-      completionCounts: completionCountsCache.get(metaCountsKey),
-      playlistMembershipCounts: playlistMembershipCountsCache.get(metaCountsKey),
-      uploaderCategoryCounts: uploaderCategoryCountsCache.get(metaCountsKey),
-    };
-    return stablePayload;
-  }, adjacentPageCacheLimit);
+    return facets.search(payload, metaCountsKey, videoPluginFacetCountsKey, clipPluginFacetCountsKey);
+  });
 }
 
 async function fetchVideoCollection({
@@ -5822,7 +5565,7 @@ async function fetchVideoCollection({
     partialMinimumPercent,
     duplicatesOnly,
   ]);
-  const metaCountsCache = videoMetaCountsCache;
+  const { collection: facets } = browserState.reads;
   const params = new URLSearchParams({
     scope,
     channel_id: channelId,
@@ -5872,72 +5615,21 @@ async function fetchVideoCollection({
   }
   const path = remoteListPath(base, params, page, pageSize);
   const payload = await fetchViewData(path);
-  if (payload.resultsIncomplete || payload.pluginErrors?.length) return payload;
-  if (!metaCountsCache.has(metaCountsKey)) {
-    metaCountsCache.set(metaCountsKey, { ...(payload.counts || {}) });
-  }
-  if (!videoTypeCountsCache.has(metaCountsKey)) {
-    videoTypeCountsCache.set(metaCountsKey, { ...(payload.videoTypeCounts || {}) });
-  }
-  if (!videoBroadcastStatusCountsCache.has(metaCountsKey)) {
-    videoBroadcastStatusCountsCache.set(
-      metaCountsKey,
-      { ...(payload.broadcastStatusCounts || {}) },
-    );
-  }
-  if (!videoAiDisclosureCountsCache.has(metaCountsKey)) {
-    videoAiDisclosureCountsCache.set(
-      metaCountsKey,
-      { ...(payload.aiDisclosureCounts || {}) },
-    );
-  }
-  if (!videoCompletionCountsCache.has(metaCountsKey)) {
-    videoCompletionCountsCache.set(metaCountsKey, { ...(payload.completionCounts || {}) });
-  }
-  if (!videoReactionCountsCache.has(metaCountsKey)) {
-    videoReactionCountsCache.set(metaCountsKey, { ...(payload.reactionCounts || {}) });
-  }
-  if (!videoUploaderCategoryCountsCache.has(metaCountsKey)) {
-    videoUploaderCategoryCountsCache.set(
-      metaCountsKey,
-      { ...(payload.uploaderCategoryCounts || {}) },
-    );
-  }
-  if (!videoNoteCountsCache.has(metaCountsKey)) {
-    videoNoteCountsCache.set(metaCountsKey, { ...(payload.noteCounts || {}) });
-  }
-  if (!videoPluginFacetCountsCache.has(pluginFacetCountsKey)) {
-    videoPluginFacetCountsCache.set(
-      pluginFacetCountsKey,
-      Object.fromEntries(
-        Object.entries(payload.metaCounts?.videoPlugins || {}).map(
-          ([pluginId, counts]) => [pluginId, { ...counts }],
-        ),
-      ),
-    );
-  }
-  return {
-    ...payload,
-    counts: metaCountsCache.get(metaCountsKey),
-    videoTypeCounts: videoTypeCountsCache.get(metaCountsKey),
-    broadcastStatusCounts: videoBroadcastStatusCountsCache.get(metaCountsKey),
-    aiDisclosureCounts: videoAiDisclosureCountsCache.get(metaCountsKey),
-    completionCounts: videoCompletionCountsCache.get(metaCountsKey),
-    reactionCounts: videoReactionCountsCache.get(metaCountsKey),
-    uploaderCategoryCounts: videoUploaderCategoryCountsCache.get(metaCountsKey),
-    noteCounts: videoNoteCountsCache.get(metaCountsKey),
-    metaCounts: {
-      ...(payload.metaCounts || {}),
-      videoPlugins: videoPluginFacetCountsCache.get(pluginFacetCountsKey),
-    },
-  };
+  return facets.collection(payload, metaCountsKey, pluginFacetCountsKey);
 }
 
-async function fetchChannelPlaylists(channelReference, page = currentPage) {
+function fetchChannelPlaylistedVideos(channelId, page = currentPage, pageSize = null) {
+  return fetchVideoCollection({
+    channelId, sort: 'title', visibility: defaultPlaylistVideoVisibility(), page, pageSize,
+  });
+}
+
+async function fetchChannelPlaylists(channelReference, page = currentPage, pageSize = null) {
   const path = remoteListPath(
     `/api/channels/${encodeChannelReference(channelReference)}/playlists`,
     { sort: 'title' },
     page,
+    pageSize,
   );
   return fetchViewData(path);
 }
@@ -5974,7 +5666,7 @@ function renderChannelVideoSearchFacets(payload) {
 
 function hydrateChannelVideoSearchFilters(channelId, channelLabel, generation) {
   void withLoadingStatus(() => fetchChannelSearch(channelId, '', 1, 1)).then(payload => {
-    if (!payload || generation !== renderGeneration) return;
+    if (!payload || generation !== browserState.generation) return;
     if (!selected.startsWith('__channel__:') || channelDetailSearchActive) return;
     renderChannelVideoSearchFacets(payload);
     setPresetLinkLabel('videos', channelLabel || channelId);
@@ -6294,7 +5986,7 @@ function appendPluginSearchFilters(sectionForPlugin) {
 }
 
 function searchNavigationHref() {
-  if (selected !== '__search__' || activeSearchScope) return retainedSearchUrl || '/search';
+  if (selected !== '__search__' || activeSearchScope) return browserState.search.url;
   const params = new URLSearchParams();
   const query = search.value.trim();
   if (query) params.set('q', query);
@@ -6510,7 +6202,7 @@ function channelDetailCardFor(channel) {
   const media = document.createElement(channel.thumbnail_path ? 'img' : 'div');
   media.className = 'channel-avatar-large';
   if (channel.thumbnail_path) {
-    media.src = `/${channel.thumbnail_path}`;
+    media.src = YTLibraryClient.image(channel.thumbnail_path);
     media.alt = '';
   }
   return CollectionCard.create({
@@ -6688,14 +6380,6 @@ function confirmDiscardUnsavedNotes() {
     || window.confirm('You have unsaved notes. Leave without saving them?');
 }
 
-function clearAnnotationReadCaches() {
-  viewDataCache = new Map();
-  omniSearchCache = new Map();
-  videoMetaCountsCache = new Map();
-  videoNoteCountsCache = new Map();
-  omniMetaCountsCache = new Map();
-}
-
 let annotationTagSuggestionTimer = null;
 
 async function copyTextToClipboard(text) {
@@ -6738,7 +6422,7 @@ document.addEventListener('input', event => {
     annotationTagSuggestionTimer = null;
     const query = input.value.split(',').at(-1)?.trim() || '';
     try {
-      const response = await fetch(`/api/tags?q=${encodeURIComponent(query)}&limit=20`, {
+      const response = await YTLibraryClient.request(`/api/tags?q=${encodeURIComponent(query)}&limit=20`, {
         cache: 'no-store',
       });
       if (!response.ok || !input.isConnected) return;
@@ -6773,7 +6457,7 @@ document.addEventListener('submit', async event => {
   status.classList.remove('error');
   status.textContent = 'Saving';
   try {
-    const response = await fetch(
+    const response = await YTLibraryClient.request(
       `/api/annotations/${encodeURIComponent(editor.dataset.annotationEditor || '')}/${encodeURIComponent(editor.dataset.annotationEntityId || '')}`,
       {
         method: 'PUT',
@@ -6790,7 +6474,7 @@ document.addEventListener('submit', async event => {
     note.value = savedNote;
     editor.dataset.annotationSavedNote = savedNote;
     status.textContent = 'Saved';
-    clearAnnotationReadCaches();
+    browserState.invalidateAnnotations();
     await render();
   } catch (error) {
     status.classList.add('error');
@@ -6801,13 +6485,12 @@ document.addEventListener('submit', async event => {
 });
 
 async function renderCurrentView() {
-  const generation = ++renderGeneration;
+  const generation = browserState.invalidateView();
   if (data) beginViewTitle();
-  cancelAdjacentPagePrefetch();
   if (pendingPageBoundaryLanding && !document.hidden) {
     // Let the status paint before a prefetched page can replace the results.
     await new Promise(resolve => window.requestAnimationFrame(() => window.requestAnimationFrame(resolve)));
-    if (generation !== renderGeneration) return;
+    if (generation !== browserState.generation) return;
   }
   const collection = activeBrowserCollection();
   if (selected !== '__search__' && !collection && !selected.startsWith('__playlist__:')) {
@@ -6858,8 +6541,8 @@ async function renderCurrentView() {
   );
   const preserveRemotePager = !bottomPager.hidden && (
     collection
-    || (selected === '__search__' && omniSearchCache.size > 0)
-    || (selected !== '__search__' && viewDataCache.size > 0)
+    || (selected === '__search__' && browserState.reads.search.pages.size > 0)
+    || (selected !== '__search__' && browserState.reads.views.size > 0)
   );
   if (!preserveHistoryChrome && !preserveRemotePager) {
     hidePager();
@@ -6889,7 +6572,7 @@ async function renderCurrentView() {
       );
       pluginPanels = await renderBrowserPluginClipPanels(clip);
     } catch (error) {
-      if (generation !== renderGeneration) return;
+      if (generation !== browserState.generation) return;
       title.textContent = 'Clip not found';
       meta.textContent = clipId;
       grid.replaceChildren();
@@ -6897,7 +6580,7 @@ async function renderCurrentView() {
       empty.textContent = error.message;
       return;
     }
-    if (generation !== renderGeneration) return;
+    if (generation !== browserState.generation) return;
     const result = {
       kind: 'clip',
       item: clip,
@@ -6919,7 +6602,7 @@ async function renderCurrentView() {
       ...pluginPanels,
     );
     await decoration;
-    if (generation !== renderGeneration) return;
+    if (generation !== browserState.generation) return;
     empty.hidden = true;
     return;
   }
@@ -6939,7 +6622,7 @@ async function renderCurrentView() {
         renderBrowserPluginVideoPanels(videoId),
       ]);
     } catch (error) {
-      if (generation !== renderGeneration) return;
+      if (generation !== browserState.generation) return;
       title.textContent = 'Video not found';
       meta.textContent = videoId;
       grid.replaceChildren();
@@ -6947,7 +6630,7 @@ async function renderCurrentView() {
       empty.textContent = error.message;
       return;
     }
-    if (generation !== renderGeneration) return;
+    if (generation !== browserState.generation) return;
     updateDocumentTitle({ itemTitle: displayVideoTitle(video) || videoId });
     hidePager();
     grid.className = 'grid';
@@ -6964,7 +6647,7 @@ async function renderCurrentView() {
       ...pluginPanels,
     );
     await decoration;
-    if (generation !== renderGeneration) return;
+    if (generation !== browserState.generation) return;
     if (focus.query && focus.panel) {
       const panel = pluginPanels.find(node => node.dataset.detailPlugin === focus.panel);
       const extension = browserPlugins.get(focus.panel)?.videoDetail;
@@ -6976,11 +6659,11 @@ async function renderCurrentView() {
           const filters = new URLSearchParams(window.location.search).get(filterKey);
           if (filters) args.set(filterKey, filters);
           const {lines} = await fetchViewData(`/api/videos/${encodeURIComponent(videoId)}/match-lines?${args}`);
-          if (generation !== renderGeneration) return;
+          if (generation !== browserState.generation) return;
           const row = await extension.revealMatch(panel, {...focus, lines}, browserPluginHost(focus.panel));
-          if (generation === renderGeneration) (row || panel).scrollIntoView({block: 'center'});
+          if (generation === browserState.generation) (row || panel).scrollIntoView({block: 'center'});
         } catch (error) {
-          if (generation !== renderGeneration) return;
+          if (generation !== browserState.generation) return;
           const message = document.createElement('p');
           message.textContent = `Could not open the search match: ${error.message}`;
           panel.prepend(message);
@@ -6999,7 +6682,7 @@ async function renderCurrentView() {
         `/api/channels/${encodeChannelReference(channelReference)}`,
       );
     } catch (error) {
-      if (generation !== renderGeneration) return;
+      if (generation !== browserState.generation) return;
       title.textContent = 'Channel not found';
       meta.textContent = channelReference;
       grid.replaceChildren();
@@ -7007,7 +6690,7 @@ async function renderCurrentView() {
       empty.textContent = error.message;
       return;
     }
-    if (generation !== renderGeneration) return;
+    if (generation !== browserState.generation) return;
     const channelId = channel.channel_id || channelReference;
     const pluginVideoTabs = browserChannelVideoTabs();
     const pluginVideoTabCounts = new Map(
@@ -7032,7 +6715,6 @@ async function renderCurrentView() {
     let playlistedVideoCount = cachedChannelTabCount(channelId, 'playlisted-videos');
     let playlistCount = cachedChannelTabCount(channelId, 'playlists');
     let historyCount = cachedChannelTabCount(channelId, 'history');
-    if (historyCount === null) historyCount = cachedChannelHistoryCount(channelId);
     const showChannelTabs = !channelDetailSearchActive || !query;
     const currentHeatmap = !channelDetailSearchActive && channelDetailTab === 'history'
       ? viewContext.querySelector(`.history-heatmap[data-history-channel-id="${CSS.escape(channelId)}"]`)
@@ -7062,14 +6744,14 @@ async function renderCurrentView() {
       try {
         payload = await fetchChannelSearch(channelId, query);
       } catch (error) {
-        if (generation !== renderGeneration) return;
+        if (generation !== browserState.generation) return;
         stopSearchFilterProgress();
         hidePager();
         empty.hidden = false;
         empty.textContent = error instanceof Error ? error.message : String(error);
         return;
       }
-      if (generation !== renderGeneration) return;
+      if (generation !== browserState.generation) return;
       stopSearchFilterProgress();
       const searchResults = payload.results || [];
       const pluginErrors = [...(payload.pluginErrors || [])];
@@ -7094,7 +6776,7 @@ async function renderCurrentView() {
       );
       grid.replaceChildren(...cards);
       await decoration;
-      if (generation !== renderGeneration) return;
+      if (generation !== browserState.generation) return;
       empty.hidden = searchResults.length !== 0;
       empty.textContent = payload.resultsIncomplete
         ? 'No available matches. Some search sources are unavailable.' : 'No matches in this channel.';
@@ -7149,7 +6831,7 @@ async function renderCurrentView() {
           { limit, offset },
         );
       } catch (error) {
-        if (generation !== renderGeneration) return;
+        if (generation !== browserState.generation) return;
         hidePager();
         meta.textContent = '';
         empty.hidden = false;
@@ -7158,12 +6840,12 @@ async function renderCurrentView() {
         }`;
         return;
       }
-      if (generation !== renderGeneration) return;
+      if (generation !== browserState.generation) return;
       const videoIds = [...new Set(
         (payload?.videoIds || []).map(String).filter(Boolean),
       )];
       const hydratedVideos = await libraryVideos(videoIds);
-      if (generation !== renderGeneration) return;
+      if (generation !== browserState.generation) return;
       const rows = videoIds.map(videoId => hydratedVideos.get(videoId)).filter(Boolean);
       const payloadTotal = Number(payload?.total || 0);
       const payloadLimit = Number(payload?.limit || limit);
@@ -7204,14 +6886,14 @@ async function renderCurrentView() {
       );
       grid.replaceChildren(...cards);
       await decoration;
-      if (generation !== renderGeneration) return;
+      if (generation !== browserState.generation) return;
       empty.hidden = rows.length !== 0;
       empty.textContent = activePluginVideoTab.definition.emptyMessage
         || `No videos match ${activePluginVideoTab.definition.label.toLowerCase()}.`;
     } else if (channelDetailTab === 'playlists') {
       const layoutContext = 'channel-playlists';
       const payload = await fetchChannelPlaylists(channelReference);
-      if (generation !== renderGeneration) return;
+      if (generation !== browserState.generation) return;
       const rows = payload.results || [];
       playlistCount = storeChannelTabCount(channelId, 'playlists', payload.total);
       const pageInfo = remotePayloadPageInfo(payload, rows.length);
@@ -7244,7 +6926,7 @@ async function renderCurrentView() {
       );
       grid.replaceChildren(...cards);
       await decoration;
-      if (generation !== renderGeneration) return;
+      if (generation !== browserState.generation) return;
       empty.hidden = rows.length !== 0;
       empty.textContent = 'No playlists match this channel.';
       scheduleAdjacentPagePrefetch(
@@ -7253,8 +6935,8 @@ async function renderCurrentView() {
       );
     } else {
       const layoutContext = 'channel-playlisted-videos';
-      const payload = await fetchVideoCollection({ channelId, sort: 'title' });
-      if (generation !== renderGeneration) return;
+      const payload = await fetchChannelPlaylistedVideos(channelId);
+      if (generation !== browserState.generation) return;
       const rows = payload.results || [];
       playlistedVideoCount = storeChannelTabCount(
         channelId,
@@ -7289,11 +6971,11 @@ async function renderCurrentView() {
       );
       grid.replaceChildren(...cards);
       await decoration;
-      if (generation !== renderGeneration) return;
+      if (generation !== browserState.generation) return;
       empty.hidden = rows.length !== 0;
       empty.textContent = 'No playlist videos match this channel.';
       scheduleAdjacentPagePrefetch(pageInfo, page => (
-        fetchVideoCollection({ channelId, sort: 'title', page })
+        fetchChannelPlaylistedVideos(channelId, page)
       ));
     }
     if (showChannelTabs) {
@@ -7318,13 +7000,13 @@ async function renderCurrentView() {
       if (!collection) renderSearchMetaFilters();
       showSearchProgress();
       await new Promise(resolve => requestAnimationFrame(resolve));
-      if (generation !== renderGeneration) return;
+      if (generation !== browserState.generation) return;
     }
     let payload;
     try {
       payload = await fetchOmniSearch(query);
     } catch (error) {
-      if (generation !== renderGeneration) return;
+      if (generation !== browserState.generation) return;
       stopSearchFilterProgress();
       stopSearchProgress();
       searchResultsRendered = false;
@@ -7340,7 +7022,7 @@ async function renderCurrentView() {
       empty.textContent = error.message;
       return;
     }
-    if (generation !== renderGeneration) return;
+    if (generation !== browserState.generation) return;
     if (!payload.resultsIncomplete && searchResultsSort === 'most_liked'
       && !pluginSearchSortOptions(payload.counts?.plugins).some(option => option.value === searchResultsSort)) {
       searchResultsSort = collection ? 'newest' : defaultSearchResultsSort(query);
@@ -7356,7 +7038,7 @@ async function renderCurrentView() {
       query,
       generation,
     );
-    if (generation !== renderGeneration) return;
+    if (generation !== browserState.generation) return;
     stopSearchFilterProgress();
     stopSearchProgress();
     const total = Number(payload.total || 0);
@@ -7425,7 +7107,7 @@ async function renderCurrentView() {
     grid.replaceChildren(...cards);
     if (!collection && cardLayoutFor('search') === 'detailed') VideoCard.layoutWatchTimelines(grid);
     await decoration;
-    if (generation !== renderGeneration) return;
+    if (generation !== browserState.generation) return;
     empty.hidden = rows.length !== 0;
     empty.textContent = payload.resultsIncomplete
       ? 'No available results. Some search sources are unavailable.' : 'No results match.';
@@ -7459,7 +7141,7 @@ async function renderCurrentView() {
           duplicatesOnly: playlistDuplicatesOnly,
         }),
       ]);
-      if (generation !== renderGeneration) return;
+      if (generation !== browserState.generation) return;
       if (playlistDuplicatesOnly && Number(payload.duplicateCount || 0) === 0) {
         playlistDuplicatesOnly = false;
         updateCurrentUrl(true);
@@ -7481,7 +7163,7 @@ async function renderCurrentView() {
         });
       }
     } catch (error) {
-      if (generation !== renderGeneration) return;
+      if (generation !== browserState.generation) return;
       stopSearchFilterProgress();
       title.textContent = 'Playlist search unavailable';
       meta.textContent = playlistId;
@@ -7491,7 +7173,7 @@ async function renderCurrentView() {
       empty.textContent = error.message;
       return;
     }
-    if (generation !== renderGeneration) return;
+    if (generation !== browserState.generation) return;
     stopSearchFilterProgress();
     updateDocumentTitle({ itemTitle: playlist.title || playlistId });
     viewContext.hidden = false;
@@ -7505,7 +7187,7 @@ async function renderCurrentView() {
       query,
       generation,
     );
-    if (generation !== renderGeneration) return;
+    if (generation !== browserState.generation) return;
     renderScopedVideoSearchFacets(payload);
     const playlistCount = playlistVideoCountLabel(playlist);
     const playlistHeadingMeta = [
@@ -7554,7 +7236,7 @@ async function renderCurrentView() {
     );
     grid.replaceChildren(...cards);
     await decoration;
-    if (generation !== renderGeneration) return;
+    if (generation !== browserState.generation) return;
     empty.hidden = rows.length !== 0;
     empty.textContent = payload.resultsIncomplete
       ? 'No available matches. Some search sources are unavailable.'
@@ -7692,7 +7374,7 @@ function playlistPersonAvatarHtml(person) {
   const href = playlistPersonHref(person);
   const name = cleanPlaylistOwnerName(person.title || '');
   const image = person.thumbnail_path
-    ? `<img class="channel-avatar" src="/${escapeHtml(person.thumbnail_path)}" alt="${escapeHtml(name)}">`
+    ? `<img class="channel-avatar" src="${escapeHtml(YTLibraryClient.image(person.thumbnail_path))}" alt="${escapeHtml(name)}">`
     : '<span class="channel-avatar playlist-creator-avatar-placeholder"></span>';
   return href
     ? `<a class="playlist-creator-avatar" href="${escapeHtml(href)}"${playlistPersonLinkAttributes(href)}>${image}</a>`
@@ -7859,8 +7541,9 @@ function historyRowsWithDayDividers(rows, options = {}) {
 }
 
 function clipDurationLabel(clip) {
-  const milliseconds = Number(clip.end_ms || 0) - Number(clip.start_ms || 0);
-  if (!Number.isFinite(milliseconds) || milliseconds <= 0) return '';
+  const { start_ms: start, end_ms: end } = clip;
+  if (!Number.isSafeInteger(start) || start < 0 || !Number.isSafeInteger(end) || end <= start) return '';
+  const milliseconds = end - start;
   const totalSeconds = Math.max(1, Math.round(milliseconds / 1000));
   const hours = Math.floor(totalSeconds / 3600);
   const minutes = Math.floor((totalSeconds % 3600) / 60);
@@ -7873,6 +7556,7 @@ function clipDurationLabel(clip) {
 function clipViewsLabel(clip) {
   const raw = String(clip.view_count_text || '').trim();
   if (raw) return raw;
+  if (!String(clip.view_count ?? '').trim()) return '';
   const count = Number(clip.view_count);
   if (!Number.isFinite(count)) return '';
   return `${count.toLocaleString()} ${count === 1 ? 'view' : 'views'}`;
@@ -7885,8 +7569,9 @@ function clipCardFor(clip, options = {}) {
   const sourceTitle = clip.source_video_title || clip.source_video_id || '';
   const titleText = clip.title || clip.clip_id || '';
   const people = clipPeopleHtml(clip);
+  const views = clipViewsLabel(clip);
   const clippedAt = clip.clipped_at
-    ? window.YTLibraryTime.format(clip.clipped_at)
+    ? `Clipped ${window.YTLibraryTime.format(clip.clipped_at)}`
     : String(clip.clipped_at_text || '');
   const availability = String(clip.availability || 'unknown').toLowerCase();
   const availabilityHtml = availability === 'active'
@@ -7907,7 +7592,7 @@ function clipCardFor(clip, options = {}) {
     decoratorHtml: availabilityHtml,
     playable: {
       durationDetails: [
-        clippedAt ? `<span class="video-published">Clipped ${escapeHtml(clippedAt)}</span>` : '',
+        clippedAt ? `<span class="video-published">${escapeHtml(clippedAt)}</span>` : '',
         videoDurationHtml(clipDurationLabel(clip)),
       ],
       watchedHtml: watchedLineHtml(
@@ -7919,7 +7604,7 @@ function clipCardFor(clip, options = {}) {
     bodyHtml: `
       ${badgeRowsHtml(Array.isArray(clip.plugin_badges) ? clip.plugin_badges : [])}
       <div class="details">
-        ${clipViewsLabel(clip) ? `<span>${escapeHtml(clipViewsLabel(clip))}</span>` : ''}
+        ${views ? `<span>${escapeHtml(views)}</span>` : ''}
       </div>
       ${reactionIconsHtml(clip)}
       ${uploaderCategoryHtml(clip.uploader_category)}
@@ -8533,7 +8218,7 @@ function applyCardLayoutPreference(context, layout) {
 function persistCardLayoutPreference(context, layout) {
   const save = async () => {
     const params = new URLSearchParams({ context, value: layout });
-    const response = await fetch(`/api/settings/layout?${params.toString()}`, { method: 'POST' });
+    const response = await YTLibraryClient.request(`/api/settings/layout?${params.toString()}`, { method: 'POST' });
     const result = await response.json().catch(() => ({}));
     if (!response.ok || !result.ok) {
       throw new Error(result.error || `Layout save failed (${response.status})`);
@@ -8547,7 +8232,7 @@ function persistCardLayoutPreference(context, layout) {
 function persistSortPreference(context, value) {
   const save = async () => {
     const params = new URLSearchParams({ context, value });
-    const response = await fetch(`/api/settings/sort?${params.toString()}`, { method: 'POST' });
+    const response = await YTLibraryClient.request(`/api/settings/sort?${params.toString()}`, { method: 'POST' });
     const result = await response.json().catch(() => ({}));
     if (!response.ok || !result.ok) {
       throw new Error(result.error || `Sort preference save failed (${response.status})`);
@@ -8577,7 +8262,7 @@ function saveSortPreference(context, value, previousPreference, onFailure) {
 function persistPageSizePreference(value) {
   const save = async () => {
     const params = new URLSearchParams({ value });
-    const response = await fetch(`/api/settings/page-size?${params.toString()}`, { method: 'POST' });
+    const response = await YTLibraryClient.request(`/api/settings/page-size?${params.toString()}`, { method: 'POST' });
     const result = await response.json().catch(() => ({}));
     if (!response.ok || !result.ok) {
       throw new Error(result.error || `Page size save failed (${response.status})`);
@@ -8591,7 +8276,7 @@ function persistPageSizePreference(value) {
 function persistPartialCompletionMinimum(value) {
   const save = async () => {
     const params = new URLSearchParams({ value });
-    const response = await fetch(
+    const response = await YTLibraryClient.request(
       `/api/settings/partial-completion-minimum?${params.toString()}`,
       { method: 'POST' },
     );
@@ -8613,7 +8298,7 @@ function persistFilterPreference(preferenceKey, enabled) {
       key: preferenceKey,
       enabled: enabled ? '1' : '0',
     });
-    const response = await fetch(
+    const response = await YTLibraryClient.request(
       `/api/settings/filter-preference?${params.toString()}`,
       { method: 'POST' },
     );
@@ -8630,7 +8315,7 @@ function persistFilterPreference(preferenceKey, enabled) {
 function persistSearchFilterTreePreference(expandedNodes) {
   const save = async () => {
     const params = new URLSearchParams({ expanded: expandedNodes.join(',') });
-    const response = await fetch(
+    const response = await YTLibraryClient.request(
       `/api/settings/search-filter-tree?${params.toString()}`,
       { method: 'POST' },
     );
@@ -8660,7 +8345,7 @@ function persistNavigationGroupTreePreference(collapsedNodes) {
   const save = async () => {
     const params = new URLSearchParams();
     for (const nodeId of collapsedNodes) params.append('collapsed', nodeId);
-    const response = await fetch(
+    const response = await YTLibraryClient.request(
       `/api/settings/navigation-group-tree?${params.toString()}`,
       { method: 'POST' },
     );
@@ -8888,6 +8573,18 @@ function handleBrowserPopState() {
   acceptedBrowserUrl = currentBrowserUrl();
   handleBrowserLocationChange();
 }
+window.addEventListener('pagehide', () => {
+  browserState.bootstrap.cancel();
+  browserState.refresh();
+  clearTimeout(searchInputTimer);
+  cancelHistoryHeatmapScrollSync();
+  resetLoadingStatus();
+});
+window.addEventListener('pageshow', event => {
+  if (event.persisted && !hasUnsavedNoteChanges()) {
+    loadData().catch(error => { meta.textContent = error.message; });
+  }
+});
 window.addEventListener('popstate', handleBrowserPopState);
 window.addEventListener('beforeunload', event => {
   if (!hasUnsavedNoteChanges()) return;
@@ -8900,16 +8597,10 @@ refresh.addEventListener('click', () => {
     && searchResultsRendered
     && renderedOmniSearchQuery === search.value.trim().toLowerCase()
   );
-  loadData({ preserveSearchContent }).catch(error => {
-    meta.textContent = error.message;
-    refresh.disabled = false;
-    refresh.textContent = 'Refresh';
-  });
+  loadData({ preserveSearchContent }).catch(error => { meta.textContent = error.message; });
 });
 renderSearchMetaFilters();
 loadData().catch(error => {
   title.textContent = 'Unable to load data';
   meta.textContent = error.message;
-  refresh.disabled = false;
-  refresh.textContent = 'Refresh';
 });

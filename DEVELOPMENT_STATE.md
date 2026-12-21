@@ -6,6 +6,14 @@ handoff to find the relevant paths, then verify them in the current checkout.
 [README](README.md) covers setup and operation; [TODO](TODO.md) owns the backlog.
 Do not infer live configuration, enabled plugins or queue state from this file.
 
+For architectural work, start with the [review and proposed sequence](CODE_REVIEW.md)
+and [isolated checks](tests/README.md). The two synthetic libraries exercise
+existing boundaries; they are not a multi-profile feature. A proposed module
+layout is not the current implementation map. The cleanup pass reached the
+independent Python statement and branch targets. Keep the [coverage
+gate](tests/README.md#coverage-contract) and the [migration regressions](tests/README.md#database-upgrades)
+green. The next architecture review precedes any multi-profile work.
+
 ## Current model
 
 - Application, schema and plugin API versions are independent. Check
@@ -14,7 +22,9 @@ Do not infer live configuration, enabled plugins or queue state from this file.
   40 adds outcome scope to queued work and plugin runs. Preserve both fresh
   bootstrap and in-place upgrades. See [release history](CHANGELOG.md).
 - [Field ownership](design.md#source-authority-and-derived-state) matters more
-  than write order. YouTube owns current video availability. Playlist retention
+  than write order. Look in `yt_library/library/` for observation and merge
+  rules, `storage/entities.py` for video and channel writes, and the calling workflow for commit
+  or rollback. YouTube owns current video availability. Playlist retention
   and Archivarix recovery are independent evidence. A missing reaction or
   inconclusive channel page preserves the prior observation; an explicit
   `INDIFFERENT` or confirmed active channel can clear obsolete state.
@@ -46,7 +56,9 @@ Do not infer live configuration, enabled plugins or queue state from this file.
   `/videos`, `/clips`, `/playlists` and `/channels` are scoped routes, not saved
   searches. Broad and scoped views share the recursive facet tree. Playable
   details hide sidebar filters but retain navigation and prior list state.
-- Omni-search and nonblank channel searches group related matches before
+- `search_request.py` owns search inputs; `queries.search_omni` and
+  `queries.search_collection` share video predicates and hydrate visible pages.
+  Omni-search and nonblank channel searches group related matches before
   sorting and paging. Blank channel browsing and playlist detail keep their
   scoped video population. Missing optional matches can leave visible native
   results with a warning; an unevaluable explicit restriction must not silently
@@ -59,12 +71,21 @@ Do not infer live configuration, enabled plugins or queue state from this file.
   Global and channel History use the same occurrence workflow, with repeat
   watches, heatmap, date jumps and independent layout preferences.
 - Notes and tags belong to the entity. Note text uses FTS5; reusable tags use
-  normalized names and entity links. Keep the editor plain, protect unsaved
-  changes, and link timestamps only when rendering playable notes on cards.
+  normalized names and entity links. Deleting a playlist drops its own
+  annotations but keeps videos with a note or tag. Keep the editor plain,
+  protect unsaved changes, and link timestamps only when rendering playable
+  notes on cards.
 - Initial headings and browser titles use native section or plugin labels.
   The shared pager adds page numbers to the title, not the heading. Keep the
   prior page visible while loading and reject old responses, including after
   browser sleep and wake.
+- `templates/library-client.js` binds API calls, Admin streams, plugin assets
+  and cached artwork to the library that served the document. A mismatch
+  requires a deliberate reload, not a retry against a new library.
+- `templates/browser-state.js` owns document reads, prefetch, render generations,
+  tab Search retention and reusable request slots. Admin keeps separate status,
+  log and stream lifetimes. Run the [full-document tests](tests/README.md#browser-documents)
+  for these changes; the dependency-free Node suite alone is not that check.
 
 ## Optional integrations
 
@@ -73,6 +94,9 @@ Use the [extension guide](design.md#choosing-a-plugin-extension) and
 These are examples of domain choices in separate packages, not branches for
 core to implement. Availability depends on the installed package and settings.
 
+- **Before rollout:** [pin any old implicit plugin paths](README.md#pin-existing-plugin-data-before-upgrading).
+  Manual and managed setups now share the library's `plugin-data/<id>/config.json`
+  default. Existing overrides win; YTL does not search for or migrate old data.
 - The [catalog](plugins/catalog.json) covers Comments, Live Chat, PocketTube,
   Subtitles, YTLLM, Music and Insights. Windows Advanced Admin protects editable installs and
   retains data on code removal. Package rollback does not undo database
@@ -106,6 +130,20 @@ core to implement. Availability depends on the installed package and settings.
   Use the project virtual environment and `scripts\service.ps1`, including
   under the optional Windows service host. Recheck the listener, queue intent,
   backlog and holds rather than assuming a restart should start all work.
+- [Library paths and CLI dispatch](design.md#library-paths-and-cli-dispatch)
+  bind the scheduler and queue to the selected library. A reachable service
+  with an unknown or different identity is not an offline service.
+- [Package maintenance](design.md#plugin-distribution-and-management) belongs
+  to the checkout. CLI service entry checks the effective launch before plugin
+  imports. The pause covers HTTP edits, scheduling and queue starts, not reads,
+  queue stop, restart or authorized recovery. Custom launches cannot manage
+  the standard installation.
+- The [library runtime](design.md#worker-model) owns its scheduler and
+  [dispatcher](yt_library/workers/dispatcher.py), diagnostics and lazy
+  [YouTube account lookup](yt_library/youtube_identity.py). A successful
+  lookup identifies a cookie's channel; it does not select a library.
+  Stop requests cancellation; wait for draining to finish before
+  clearing or rebuilding a queue. Request pacing remains process-wide.
 - [Initialize, Update and Rebuild](design.md#worker-model) share one planner.
   Update promotes its batch ahead of older backlog. It does not poll Liked
   videos or rescan ordinary playlists just because time passed. New history

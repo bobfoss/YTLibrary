@@ -64,6 +64,46 @@ from yt_library.config import (
 
 
 class ConfigTests(unittest.TestCase):
+    def test_invalid_preferences_and_legacy_intervals_do_not_pollute_defaults(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "config.json"
+            path.write_text("[]", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "JSON object"):
+                load_config(path)
+            raw = {
+                "plugins": {"test": True}, "update_daily": "yes", "update_hour_minute": "bad",
+                "use_proxy": "on", "proxy": "socks5h://example.invalid:80", "page_size": "bad",
+                "plugin_page_preferences": [], "search_filter_tree_expanded": "bad",
+                "navigation_group_tree_collapsed": "bad",
+            }
+            for prefix in ("youtube", "archivarix"):
+                for key in ("interval", "delay_min", "delay_max"):
+                    raw[f"{prefix}_request_{key}_seconds"] = "bad" if prefix == "youtube" else "NaN"
+            path.write_text(json.dumps(raw), encoding="utf-8")
+            settings = load_config(path)
+            self.assertTrue(settings["use_proxy"])
+            self.assertFalse(valid_update_hour_minute("bad"))
+            self.assertEqual(settings["update_frequency"], "daily")
+            self.assertEqual(settings["plugins"], {"test": {"enabled": True}})
+            for key in (
+                "page_size", "plugin_page_preferences", "search_filter_tree_expanded",
+                "navigation_group_tree_collapsed", "update_hour_minute", "job_dispatch_delay_seconds",
+                "request_delay_min_seconds", "request_delay_max_seconds",
+            ):
+                self.assertEqual(settings[key], DEFAULT_CONFIG[key], key)
+            ensure_config_file(settings)
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8")), raw)
+
+    def test_removing_a_local_override_restores_the_default_on_reload(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "config.json"
+            config = load_config(path)
+            config["page_size"] = 500
+            ensure_config_file(config)
+            self.assertEqual(ConfigStore(config).update(lambda current: current.pop("page_size")), 500)
+            self.assertNotIn("page_size", config)
+            self.assertEqual(load_config(path)["page_size"], DEFAULT_CONFIG["page_size"])
+
     def test_config_store_serializes_and_merges_nested_mutations(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             config_path = Path(temp_dir) / "yt_library.config.json"

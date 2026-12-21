@@ -12,6 +12,8 @@ from datetime import timezone
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
+from .links import is_canonical_youtube_channel_id
+from .network import parse_socks5_proxy_url
 from .request_pacing import check_http_rate_limit
 
 
@@ -137,10 +139,19 @@ def authorize_youtube_data_api(client_secrets_path: Path, token_path: Path) -> P
         credentials = flow.run_local_server(port=0, open_browser=True)
     except Exception as exc:
         raise YouTubeDataApiAuthenticationError(
-            f"YouTube OAuth authorization failed: {exc}"
+            "YouTube OAuth authorization failed. Check the desktop client configuration and retry."
         ) from exc
+    _require_valid_grant(credentials, client_secrets_path)
     _write_private_text_atomic(token_path, credentials.to_json())
     return token_path
+
+
+def _require_valid_grant(credentials: Any, client_secrets_path: Path) -> None:
+    if not credentials.valid:
+        raise YouTubeDataApiAuthenticationError(
+            "The YouTube OAuth token is no longer valid; run authorize-youtube-data-api again. "
+            f"Client secrets are expected at {client_secrets_path}."
+        )
 
 
 def _load_credentials(client_secrets_path: Path, token_path: Path, proxy_url: str = "") -> Any:
@@ -156,9 +167,10 @@ def _load_credentials(client_secrets_path: Path, token_path: Path, proxy_url: st
         )
     except Exception as exc:
         raise YouTubeDataApiAuthenticationError(
-            f"Could not load the YouTube OAuth token: {exc}"
+            "Could not load the YouTube OAuth token. Check the saved file or authorize again."
         ) from exc
-    if credentials.expired and credentials.refresh_token:
+    refresh = credentials.expired and bool(credentials.refresh_token)
+    if refresh:
         class RefreshRequest(Request):
             def __call__(self, *args: Any, **kwargs: Any) -> Any:
                 response = super().__call__(*args, **kwargs)
@@ -176,18 +188,11 @@ def _load_credentials(client_secrets_path: Path, token_path: Path, proxy_url: st
                 credentials.refresh(RefreshRequest())
         except Exception as exc:
             raise YouTubeDataApiAuthenticationError(
-                f"Could not refresh the YouTube OAuth token: {exc}"
+                "Could not refresh the YouTube OAuth token. Check connectivity or authorize again."
             ) from exc
+    _require_valid_grant(credentials, client_secrets_path)
+    if refresh:
         _write_private_text_atomic(token_path, credentials.to_json())
-    if not credentials.valid:
-        suffix = (
-            f" Client secrets are expected at {client_secrets_path}."
-            if client_secrets_path
-            else ""
-        )
-        raise YouTubeDataApiAuthenticationError(
-            "The YouTube OAuth token is no longer valid; authorize it again." + suffix
-        )
     return credentials
 
 
@@ -234,42 +239,31 @@ def build_youtube_data_service(
 ) -> Any:
     """Build an authenticated YouTube v3 service from local OAuth material."""
 
+    try:
+        proxy = parse_socks5_proxy_url(proxy_url)
+        if proxy_url and proxy is None:
+            raise ValueError("Empty proxy address")
+    except ValueError as exc:
+        raise YouTubeDataApiError("Check the configured YouTube Data API proxy address.") from exc
+
     _Request, _Credentials, _InstalledAppFlow, build = _google_dependencies()
     credentials = _load_credentials(client_secrets_path, token_path, proxy_url)
     try:
-        if proxy_url:
-            import httplib2
-            import socks
-            from google_auth_httplib2 import AuthorizedHttp
-
-            from .network import parse_socks5_proxy_url
-
-            proxy = parse_socks5_proxy_url(proxy_url)
-            if proxy is None:
-                raise ValueError("Proxy configuration was empty")
-            proxy_info = httplib2.ProxyInfo(
-                socks.PROXY_TYPE_SOCKS5,
-                proxy.host,
-                proxy.port,
-                proxy_rdns=proxy.remote_dns,
-                proxy_user=proxy.username or None,
-                proxy_pass=proxy.password or None,
-            )
-            authorized_http = AuthorizedHttp(
-                credentials,
-                http=httplib2.Http(proxy_info=proxy_info, timeout=30),
-            )
-            return build(
-                "youtube",
-                "v3",
-                http=authorized_http,
-                cache_discovery=False,
-            )
         import httplib2
         from google_auth_httplib2 import AuthorizedHttp
-        return build("youtube", "v3", http=AuthorizedHttp(credentials, http=httplib2.Http(timeout=30)), cache_discovery=False)
+
+        options = {}
+        if proxy:
+            import socks
+
+            options["proxy_info"] = httplib2.ProxyInfo(
+                socks.PROXY_TYPE_SOCKS5, proxy.host, proxy.port, proxy_rdns=proxy.remote_dns,
+                proxy_user=proxy.username or None, proxy_pass=proxy.password or None,
+            )
+        transport = AuthorizedHttp(credentials, http=httplib2.Http(timeout=30, **options))
+        return build("youtube", "v3", http=transport, cache_discovery=False)
     except Exception as exc:
-        raise YouTubeDataApiError(f"Could not initialize the YouTube Data API: {exc}") from exc
+        raise YouTubeDataApiError("Could not initialize the YouTube Data API. Check connectivity and setup.") from exc
 
 
 def _response_pages(
@@ -285,7 +279,7 @@ def _response_pages(
             response = request_factory(page_token).execute()
         except Exception as exc:
             check_http_rate_limit(getattr(getattr(exc, "resp", None), "status", None), "YouTube Data API")
-            raise YouTubeDataApiError(f"YouTube Data API request failed: {exc}") from exc
+            raise YouTubeDataApiError("YouTube Data API request failed; retry collection.") from exc
         if not isinstance(response, dict):
             raise YouTubeDataApiError("YouTube Data API returned an unexpected response")
         yield response
@@ -298,6 +292,58 @@ def _response_pages(
         page_token = next_token
 
 
+def subscriptions_by_channel(subscriptions: tuple[YouTubeSubscription, ...]) -> dict[str, YouTubeSubscription]:
+    """Check the entire replacement set before any missing channels can be unsubscribed."""
+    result: dict[str, YouTubeSubscription] = {}
+    for subscription in subscriptions:
+        channel_id = subscription.channel_id
+        if not isinstance(channel_id, str) or not is_canonical_youtube_channel_id(channel_id):
+            raise YouTubeDataApiError("Invalid subscription channel; retry collection.")
+        channel_id = channel_id.strip()
+        if channel_id in result:
+            raise YouTubeDataApiError("Duplicate subscription channel; retry collection.")
+        result[channel_id] = subscription
+    return result
+
+
+def _subscriptions(service: Any, before_request: Callable[[], None] | None) -> tuple[YouTubeSubscription, ...]:
+    """An incomplete snapshot would revoke every subscription omitted from it."""
+    subscriptions: list[YouTubeSubscription] = []
+    total: int | None = None
+    for page in _response_pages(
+        lambda token: service.subscriptions().list(
+            part="snippet", mine=True, maxResults=50, pageToken=token or None,
+        ),
+        before_request,
+    ):
+        items = page.get("items")
+        token = page.get("nextPageToken", "")
+        info = page.get("pageInfo", {})
+        if (not isinstance(items, list) or not isinstance(info, dict) or not isinstance(token, str)
+                or "error" in page or (not items and (token or subscriptions))):
+            raise YouTubeDataApiError("Incomplete subscription page; retry collection.")
+        if "totalResults" in info:
+            reported = info["totalResults"]
+            if type(reported) is not int or reported < 0 or (total is not None and reported != total):
+                raise YouTubeDataApiError("Inconsistent subscription total; retry collection.")
+            total = reported
+        for item in items:
+            snippet = item.get("snippet") if isinstance(item, dict) else None
+            resource = snippet.get("resourceId") if isinstance(snippet, dict) else None
+            channel_id = resource.get("channelId") if isinstance(resource, dict) else None
+            if not isinstance(channel_id, str):
+                raise YouTubeDataApiError("Missing subscription channel; retry collection.")
+            subscriptions.append(YouTubeSubscription(
+                channel_id=channel_id, title=str(snippet.get("title") or ""),
+                published_at=str(snippet.get("publishedAt") or ""),
+            ))
+    if total is not None and len(subscriptions) != total:
+        raise YouTubeDataApiError("Incomplete subscription snapshot; retry collection.")
+    rows = tuple(subscriptions)
+    subscriptions_by_channel(rows)
+    return rows
+
+
 def fetch_youtube_account_snapshot(
     service: Any,
     *,
@@ -305,29 +351,7 @@ def fetch_youtube_account_snapshot(
 ) -> YouTubeAccountSnapshot:
     """Fetch a complete current snapshot of subscriptions and owned playlists."""
 
-    subscriptions: list[YouTubeSubscription] = []
-    for response in _response_pages(
-        lambda token: service.subscriptions().list(
-            part="snippet",
-            mine=True,
-            maxResults=50,
-            pageToken=token or None,
-        ),
-        before_request,
-    ):
-        for item in response.get("items") or []:
-            snippet = item.get("snippet") if isinstance(item, dict) else {}
-            resource = snippet.get("resourceId") if isinstance(snippet, dict) else {}
-            channel_id = str(resource.get("channelId") or "") if isinstance(resource, dict) else ""
-            if not channel_id:
-                continue
-            subscriptions.append(
-                YouTubeSubscription(
-                    channel_id=channel_id,
-                    title=str(snippet.get("title") or ""),
-                    published_at=str(snippet.get("publishedAt") or ""),
-                )
-            )
+    subscriptions = _subscriptions(service, before_request)
 
     playlist_rows: list[dict[str, Any]] = []
     for response in _response_pages(
@@ -390,6 +414,6 @@ def fetch_youtube_account_snapshot(
             )
         )
     return YouTubeAccountSnapshot(
-        subscriptions=tuple(subscriptions),
+        subscriptions=subscriptions,
         playlists=tuple(playlists),
     )

@@ -1,12 +1,21 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import closing
 import json
 import shutil
+import sqlite3
+import sys
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from yt_library.application.paths import BOUND_QUEUE_START, LIBRARY_ID_HEADER
+from yt_library.application.service_target import ServiceTarget
 
 
 CURRENT_RUN_FILES = (
@@ -185,13 +194,22 @@ def queue_intent(log_directory: Path) -> dict[str, Any]:
     return _read_json(log_directory / "service-queue-intent.json")
 
 
+def queue_requested(log_directory: Path, library_id: str) -> bool:
+    state = queue_intent(log_directory)
+    return bool(library_id) and state.get("libraryId") == library_id and state.get("queueShouldRun") is True
+
+
 def write_queue_intent(
     log_directory: Path,
     should_run: bool,
     *,
+    library_id: str,
     source: str,
 ) -> dict[str, Any]:
+    if not library_id.strip():
+        raise ValueError("Queue intent requires a library identity")
     state = {
+        "libraryId": library_id,
         "queueShouldRun": bool(should_run),
         "updatedAt": utc_now(),
         "source": str(source or "unknown"),
@@ -204,6 +222,12 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Manage YT Library service run state")
     parser.add_argument("--log-directory", type=Path, required=True)
     subparsers = parser.add_subparsers(dest="action", required=True)
+
+    target = subparsers.add_parser("target")
+    target.add_argument("--config", type=Path, required=True)
+
+    count = subparsers.add_parser("queue-count")
+    count.add_argument("--database", type=Path, required=True)
 
     prepare = subparsers.add_parser("prepare")
     prepare.add_argument("--mode", default="direct")
@@ -220,6 +244,7 @@ def _parser() -> argparse.ArgumentParser:
 
     intent = subparsers.add_parser("queue-intent")
     intent.add_argument("value", choices=("running", "stopped"))
+    intent.add_argument("--library-id", required=True)
     intent.add_argument("--source", default="controller")
     return parser
 
@@ -227,7 +252,21 @@ def _parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     log_directory = args.log_directory.resolve()
-    if args.action == "prepare":
+    if args.action == "target":
+        target = ServiceTarget.load(args.config)
+        result = {
+            "BaseUrl": target.base_url, "Port": target.port,
+            "DatabasePath": str(target.database), "LibraryId": target.library_id,
+            "LibraryHeader": LIBRARY_ID_HEADER, "BoundQueueStart": BOUND_QUEUE_START,
+        }
+    elif args.action == "queue-count":
+        try:
+            uri = args.database.resolve().as_uri() + "?mode=ro"
+            with closing(sqlite3.connect(uri, uri=True, timeout=5)) as conn:
+                result = {"count": conn.execute("SELECT COUNT(*) FROM worker_queue").fetchone()[0]}
+        except sqlite3.Error:
+            result = {"count": 0}
+    elif args.action == "prepare":
         result = prepare_run(
             log_directory,
             mode=args.mode,
@@ -253,9 +292,10 @@ def main(argv: list[str] | None = None) -> int:
         result = write_queue_intent(
             log_directory,
             args.value == "running",
+            library_id=args.library_id,
             source=args.source,
         )
-    print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
+    print(json.dumps(result, separators=(",", ":")))
     return 0
 
 

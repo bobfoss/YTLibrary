@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import ExitStack, closing, contextmanager
 from datetime import datetime, timezone
 import html
 import http.server
@@ -10,7 +11,6 @@ import json
 import logging
 import math
 import os
-import posixpath
 import re
 import secrets
 import sqlite3
@@ -21,9 +21,12 @@ import time
 import urllib.parse
 import uuid
 from pathlib import Path
-from typing import Any, Callable, Iterable, Mapping
+from typing import Any, Callable, Iterable, Iterator, Mapping
 
 from . import __version__
+from .admin_events import LogEvents, QueueEvents
+from .application.paths import BOUND_QUEUE_START, LIBRARY_ID_HEADER, LibraryPaths
+from .thumbnails import resolve_thumbnail
 from .annotations import attach_search_hits, attach_video_note_matches, save_entity_annotation, tag_suggestions
 from .plugin_installation import Installer, maintenance_pending
 from .plugin_packages import PackageError
@@ -63,7 +66,6 @@ from .config import (
     configured_use_proxy,
     configured_week_start,
     configured_youtube_max_in_flight,
-    config_path,
     effective_display_timezone,
     ensure_config_file,
     ensure_directory,
@@ -97,6 +99,7 @@ from .core import (
     enqueue_feature_backfill,
     enqueue_history_task,
     enqueue_initialization_tasks,
+    enqueue_metadata_if_empty,
     enqueue_update_tasks,
     enqueue_worker_queue_target,
     external_service_block,
@@ -104,31 +107,28 @@ from .core import (
     log_live_history_event,
     log_playlist_scan_event,
     log_worker_queue_event,
-    metadata_queue_count,
     migrate_database,
-    rebuild_history_reconciliation,
     rebuild_library_queue,
-    rebuild_metadata_queue,
     rebuild_playlist_reconciliation,
     reconcile_worker_runs,
-    refresh_exact_history_dates,
     remove_worker_queue_entry,
     takeout_import_message,
     utc_now,
-    valid_timezone_name,
-    worker_log_cursors,
-    worker_log_page,
-    worker_logs_after,
-    worker_queue_count,
-    worker_queue_event_cursor,
-    worker_queue_events_after,
-    worker_queue_rows,
-    worker_queue_rows_by_id,
 )
+from .log_queries import worker_log_page
+from .queue_queries import worker_queue_count, worker_queue_rows
 from .network import ProxyUnavailableError, validated_socks5_proxy_url
 from .request_pacing import configure_request_pacing
 from .history_projection import prepare_history, prepare_video_playback
-from .plugins import PLUGIN_JSON_REQUEST_BYTES, DisabledSearchPluginError, PartialVideoSearchError, PluginManager
+from .history_reconciliation import rebuild_history_reconciliation, refresh_exact_history_dates
+from .plugins import (
+    PLUGIN_JSON_REQUEST_BYTES, DisabledSearchPluginError, PartialVideoSearchError, PluginManager,
+    plugin_json_bytes, plugin_message,
+)
+from .search_request import (
+    ProviderMatches, ProviderSelection, SearchEvidence, SearchPage, SearchRequest, SearchScope,
+    parse_search_request, query_bool_param, query_set_param,
+)
 from .queries import (
     channel_detail_data,
     channel_list_data,
@@ -137,23 +137,21 @@ from .queries import (
     history_activity_data,
     history_search_data,
     library_bootstrap_data,
-    omni_search_data,
+    search_omni,
     playlist_detail_data,
     playlist_list_data,
     projected_video_data,
-    video_collection_data,
+    search_collection,
     video_detail_data,
     video_summaries_data,
 )
+from .sources.takeout import TakeoutSourceError
+from .storage import begin_write
 from .templates import load_template
+from .time_utils import valid_timezone_name
 from .worker_runs import WorkerRunRecorder
-from .workers import (
-    LIVE_HISTORY_WORKER,
-    METADATA_WORKER,
-    PLACEHOLDER_RECOVERY_WORKER,
-    PLAYLIST_SCAN_WORKER,
-    WORKER_QUEUE_DISPATCHER,
-)
+from .workers import WorkerQueueDispatcher
+from .youtube_identity import YoutubeAccountIdentity
 
 
 INDEX_HTML = load_template("index.html")
@@ -172,6 +170,8 @@ COLLECTION_CARD_JS = load_template("collection-card.js")
 ENTITY_CARD_EXTENSIONS_JS = load_template("entity-card-extensions.js")
 SEARCH_RESULT_PRESENTATIONS_JS = load_template("search-result-presentations.js")
 HISTORY_WORKFLOW_JS = load_template("history-workflow.js")
+BROWSER_STATE_JS = load_template("browser-state.js")
+LIBRARY_CLIENT_JS = load_template("library-client.js")
 INDEX_JS = load_template("index.js")
 ADMIN_TRANSPORT_JS = load_template("admin-transport.js")
 ADMIN_JS = load_template("admin.js")
@@ -204,60 +204,39 @@ ADMIN_CONFIGURATION_POST_PATHS = frozenset(
 )
 
 
-def query_set_param(
-    params: dict[str, list[str]],
-    name: str,
-) -> set[str] | None:
-    value = (params.get(name) or [""])[0]
-    if value == "__none__":
-        return set()
-    return {item for item in value.split(",") if item} if value else None
-
-
-def query_bool_param(
-    params: dict[str, list[str]],
-    name: str,
-    *,
-    default: bool = True,
-) -> bool:
-    values = params.get(name)
-    if values is None:
-        return default
-    return values[0].strip().lower() not in {"0", "false", "no"}
-
-
-def query_partial_min_percent(
-    params: dict[str, list[str]],
-    name: str,
-) -> int:
+def _decode_json(data: bytes | str) -> Any:
     try:
-        return max(1, min(99, int((params.get(name) or ["1"])[0] or 1)))
+        value = json.loads(data.decode("utf-8") if isinstance(data, bytes) else data)
+        plugin_json_bytes(value)  # Only accept finite values and text that round-trips through UTF-8.
+    except (ValueError, RecursionError) as exc:
+        raise ValueError("Invalid JSON") from exc
+    return value
+
+
+def _admin_flag(value: str) -> bool | None:
+    match value.strip().lower():
+        case "1" | "true" | "yes" | "on":
+            return True
+        case "0" | "false" | "no" | "off":
+            return False
+    return None
+
+
+def _queue_integer(
+    params: dict[str, list[str]], name: str, *, default: int = 0, maximum: int = 2**63 - 1,
+) -> int | None:
+    """Honor blank defaults but reject values outside SQLite or the action's range."""
+    try:
+        value = int((params.get(name) or [""])[0] or default)
     except ValueError:
-        return 1
+        return None
+    if not -(2**63) <= value <= maximum:
+        return None
+    return value
 
 
-def video_collection_filter_args(params: dict[str, list[str]]) -> dict[str, Any]:
-    return {
-        "include_public": query_bool_param(params, "public"),
-        "include_unlisted": query_bool_param(params, "unlisted"),
-        "include_private": query_bool_param(params, "private"),
-        "include_members_only": query_bool_param(params, "members_only"),
-        "include_unavailable": query_bool_param(params, "unavailable"),
-        "include_unknown": query_bool_param(params, "unknown"),
-        "include_removed": query_bool_param(params, "removed"),
-        "duplicates_only": query_bool_param(params, "duplicates", default=False),
-        "completion_filters": query_set_param(params, "completion"),
-        "reaction_filters": query_set_param(params, "reaction"),
-        "video_type_filters": query_set_param(params, "video_type"),
-        "broadcast_status_filters": query_set_param(params, "broadcast_status"),
-        "ai_disclosure_filters": query_set_param(params, "ai_disclosure"),
-        "uploader_category_filters": query_set_param(params, "uploader_category"),
-        "note_filters": query_set_param(params, "notes"),
-        "partial_min_percent": query_partial_min_percent(
-            params,
-            "completion_min_percent",
-        ),
-    }
+def _search_error(plugin_id: str, exc: Exception) -> dict[str, str]:
+    return {"id": plugin_id, "label": plugin_id, "message": plugin_message(exc)}
 
 
 def plugin_search_filter_kwargs(params: dict[str, list[str]], plugin_id: str) -> dict[str, Any]:
@@ -293,7 +272,7 @@ def plugin_search_card_query_data(
         except DisabledSearchPluginError:
             continue
         except Exception as exc:
-            errors.append({"id": plugin_id, "label": plugin_id, "message": str(exc)})
+            errors.append(_search_error(plugin_id, exc))
     if query.strip():
         for plugin_id in dict.fromkeys(params.get("result_plugin", [])):
             if plugin_id in unavailable_plugins or plugin_id in standalone_plugins:
@@ -307,7 +286,7 @@ def plugin_search_card_query_data(
             except DisabledSearchPluginError:
                 continue
             except Exception as exc:
-                errors.append({"id": plugin_id, "label": plugin_id, "message": str(exc)})
+                errors.append(_search_error(plugin_id, exc))
     return {"descriptors": descriptors, "errors": errors, "filter_counts": filter_counts}
 
 
@@ -334,7 +313,7 @@ def hydrate_plugin_search_cards(
             for video_id, rows in lines.items():
                 videos[video_id][plugin_id] = rows
         except Exception as exc:
-            errors.append({"id": plugin_id, "label": plugin_id, "message": str(exc)})
+            errors.append(_search_error(plugin_id, exc))
     for plugin_id in grouped.keys() | track_results.keys():
         results = grouped.get(plugin_id, [])
         tracks = track_results.get(plugin_id, [])
@@ -363,9 +342,10 @@ def hydrate_plugin_search_cards(
                 if play_count is not None:
                     result["item"]["play_count"] = play_count
         except Exception as exc:
-            errors.append({"id": plugin_id, "label": plugin_id, "message": str(exc)})
+            error = _search_error(plugin_id, exc)
+            errors.append(error)
             for result in results:
-                result["error"] = str(exc)
+                result["error"] = error["message"]
     mark_incomplete_search(data, errors)
 
 
@@ -385,26 +365,7 @@ def video_plugin_query_data(
     include_projections: bool = False,
     isolate_errors: bool = False,
 ) -> dict[str, Any]:
-    included_plugin_ids = set(params.get("video_filter_plugin") or [])
-    excluded_plugin_ids = set(params.get("video_exclude_filter_plugin") or [])
-    requested_search_plugin_ids = params.get("video_search_plugin")
-    search_plugin_ids = (
-        set(included_plugin_ids)
-        if requested_search_plugin_ids is None
-        else {
-            plugin_id
-            for plugin_id in requested_search_plugin_ids
-            if plugin_id and plugin_id != "__none__"
-        }
-    )
-    facet_plugin_ids = dict.fromkeys(
-        [
-            *(params.get("video_facet_plugin") or []),
-            *included_plugin_ids,
-            *excluded_plugin_ids,
-            *search_plugin_ids,
-        ]
-    )
+    selected = ProviderSelection.parse(params, "video")
     video_id_filters: list[frozenset[str]] = []
     video_id_exclusion_filters: list[frozenset[str]] = []
     video_facet_memberships: dict[str, frozenset[str]] = {}
@@ -412,49 +373,49 @@ def video_plugin_query_data(
     video_search_match_memberships: dict[str, frozenset[str]] = {}
     video_projections: dict[str, dict[str, dict[str, str]]] = {}
     errors: list[dict[str, str]] = []
-    for plugin_id in facet_plugin_ids:
+    for plugin_id in selected.facets:
         try:
             options = plugin_search_filter_kwargs(params, plugin_id)
             try:
                 video_ids, search_match_ids = plugin_manager.filter_videos(
-                    plugin_id, query if plugin_id in search_plugin_ids else "", **options,
+                    plugin_id, query if plugin_id in selected.search else "", **options,
                 )
             except PartialVideoSearchError as exc:
                 if not isolate_errors:
                     raise
                 video_ids, search_match_ids = exc.video_ids, frozenset()
-                errors.append({"id": plugin_id, "label": plugin_id, "message": str(exc)})
+                errors.append(_search_error(plugin_id, exc))
             selected_video_ids = video_ids
-            if plugin_id in included_plugin_ids and options:
+            if plugin_id in selected.included and options:
                 selected_video_ids = plugin_manager.restrict_video_filter(plugin_id, video_ids, **options)
         except DisabledSearchPluginError:
-            if plugin_id in included_plugin_ids or plugin_id in excluded_plugin_ids:
+            if plugin_id in selected.included or plugin_id in selected.excluded:
                 raise
             continue
         except Exception as exc:
             if not isolate_errors:
                 raise
-            if plugin_id in included_plugin_ids or plugin_id in excluded_plugin_ids:
+            if plugin_id in selected.included or plugin_id in selected.excluded:
                 raise RuntimeError(
                     f"The selected {plugin_id} video filter cannot be applied. "
                     f"No results are shown. Retry or change that filter. {exc}"
                 ) from exc
-            errors.append({"id": plugin_id, "label": plugin_id, "message": str(exc)})
+            errors.append(_search_error(plugin_id, exc))
             continue
         video_facet_memberships[plugin_id] = video_ids
-        if plugin_id in included_plugin_ids:
+        if plugin_id in selected.included:
             video_id_filters.append(selected_video_ids)
-        if plugin_id in search_plugin_ids:
+        if plugin_id in selected.search:
             video_search_match_ids.update(search_match_ids)
             video_search_match_memberships[plugin_id] = search_match_ids
-        if plugin_id in excluded_plugin_ids:
+        if plugin_id in selected.excluded:
             video_id_exclusion_filters.append(video_ids)
         if not include_projections:
             continue
         projection_ids: frozenset[str] = frozenset()
-        if plugin_id in included_plugin_ids:
+        if plugin_id in selected.included:
             projection_ids = search_match_ids & selected_video_ids if query.strip() else selected_video_ids
-        if plugin_id in search_plugin_ids and query.strip():
+        if plugin_id in selected.search and query.strip():
             projection_ids = projection_ids.union(search_match_ids)
         if projection_ids:
             try:
@@ -462,7 +423,7 @@ def video_plugin_query_data(
             except Exception as exc:
                 if not isolate_errors:
                     raise
-                errors.append({"id": plugin_id, "label": plugin_id, "message": str(exc)})
+                errors.append(_search_error(plugin_id, exc))
     return {
         "video_id_filters": video_id_filters,
         "video_id_exclusion_filters": video_id_exclusion_filters,
@@ -474,23 +435,12 @@ def video_plugin_query_data(
     }
 
 
-def video_plugin_collection_filters(plugin_data: Mapping[str, Any]) -> dict[str, Any]:
-    included_sets = plugin_data["video_id_filters"]
-    return {
-        "included_video_ids": (
-            set.intersection(*(set(values) for values in included_sets))
-            if included_sets
-            else None
-        ),
-        "excluded_video_ids": set().union(
-            *plugin_data["video_id_exclusion_filters"]
-        ),
-        "video_facet_memberships": plugin_data["video_facet_memberships"],
-        "video_search_match_ids": plugin_data["video_search_match_ids"],
-        "video_search_match_memberships": plugin_data[
-            "video_search_match_memberships"
-        ],
-    }
+def _provider_matches(data: Mapping[str, Any], kind: str) -> ProviderMatches:
+    return ProviderMatches(
+        included=data[f"{kind}_id_filters"], excluded=data[f"{kind}_id_exclusion_filters"],
+        facets=data[f"{kind}_facet_memberships"], match_ids=data[f"{kind}_search_match_ids"],
+        matches=data[f"{kind}_search_match_memberships"],
+    )
 
 
 def clip_plugin_query_data(
@@ -499,49 +449,30 @@ def clip_plugin_query_data(
     query: str,
     clips: Iterable[Mapping[str, Any]],
 ) -> dict[str, Any]:
-    included_plugin_ids = set(params.get("clip_filter_plugin") or [])
-    excluded_plugin_ids = set(params.get("clip_exclude_filter_plugin") or [])
-    requested_search_plugin_ids = params.get("clip_search_plugin")
-    search_plugin_ids = (
-        set(included_plugin_ids)
-        if requested_search_plugin_ids is None
-        else {
-            plugin_id
-            for plugin_id in requested_search_plugin_ids
-            if plugin_id and plugin_id != "__none__"
-        }
-    )
-    facet_plugin_ids = dict.fromkeys(
-        [
-            *(params.get("clip_facet_plugin") or []),
-            *included_plugin_ids,
-            *excluded_plugin_ids,
-            *search_plugin_ids,
-        ]
-    )
+    selected = ProviderSelection.parse(params, "clip")
     clip_id_filters: list[frozenset[str]] = []
     clip_id_exclusion_filters: list[frozenset[str]] = []
     clip_facet_memberships: dict[str, frozenset[str]] = {}
     clip_search_match_ids: set[str] = set()
     clip_search_match_memberships: dict[str, frozenset[str]] = {}
-    clip_rows = tuple(clips) if facet_plugin_ids else ()
-    for plugin_id in facet_plugin_ids:
+    clip_rows = tuple(clips) if selected.facets else ()
+    for plugin_id in selected.facets:
         try:
             clip_ids, search_match_ids = plugin_manager.filter_clips(
                 plugin_id,
-                query if plugin_id in search_plugin_ids else "",
+                query if plugin_id in selected.search else "",
                 clip_rows,
             )
         except DisabledSearchPluginError:
-            if plugin_id in included_plugin_ids or plugin_id in excluded_plugin_ids:
+            if plugin_id in selected.included or plugin_id in selected.excluded:
                 raise
             continue
         clip_facet_memberships[plugin_id] = clip_ids
-        if plugin_id in included_plugin_ids:
+        if plugin_id in selected.included:
             clip_id_filters.append(clip_ids)
-        if plugin_id in excluded_plugin_ids:
+        if plugin_id in selected.excluded:
             clip_id_exclusion_filters.append(clip_ids)
-        if plugin_id in search_plugin_ids:
+        if plugin_id in selected.search:
             clip_search_match_ids.update(search_match_ids)
             clip_search_match_memberships[plugin_id] = search_match_ids
     return {
@@ -558,7 +489,7 @@ def library_clip_descriptors(conn: sqlite3.Connection) -> Iterable[dict[str, Any
         """
         SELECT clip_id, source_video_id, start_ms, end_ms
         FROM clips
-        WHERE clip_id <> '' AND source_video_id <> '' AND end_ms > start_ms
+        WHERE clip_id <> '' AND source_video_id <> '' AND start_ms >= 0 AND end_ms > start_ms
         ORDER BY clip_id
         """
     )
@@ -603,16 +534,31 @@ def utc_timestamp(value: datetime) -> str:
     return value.astimezone(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
+def _start_library_queue(
+    queue_dispatcher: WorkerQueueDispatcher,
+    paths: LibraryPaths,
+    config_data: dict[str, Any],
+    plugin_manager: PluginManager | None,
+    *,
+    resume_holds: bool = False,
+) -> dict[str, Any]:
+    args = paths.worker_args(config_data)
+    if plugin_manager is not None:
+        args += (plugin_manager,)
+    if resume_holds:
+        return queue_dispatcher.start(*args, resume_holds=True)
+    return queue_dispatcher.start(*args)
+
+
 def enqueue_library_update(
-    db_path: Path,
-    cookie_file: Path,
-    video_thumbs: Path,
+    paths: LibraryPaths,
     config_data: dict[str, Any],
     *,
+    queue_dispatcher: WorkerQueueDispatcher,
     scheduled: bool = False,
     plugin_manager: PluginManager | None = None,
 ) -> dict[str, Any]:
-    conn = connect(db_path)
+    conn = connect(paths.database)
     try:
         with conn:
             queue_stats = enqueue_update_tasks(conn, config_data)
@@ -640,12 +586,7 @@ def enqueue_library_update(
             )
     finally:
         conn.close()
-    dispatcher_args = (db_path, cookie_file, video_thumbs, config_data)
-    dispatcher = (
-        WORKER_QUEUE_DISPATCHER.start(*dispatcher_args, plugin_manager)
-        if plugin_manager is not None
-        else WORKER_QUEUE_DISPATCHER.start(*dispatcher_args)
-    )
+    dispatcher = _start_library_queue(queue_dispatcher, paths, config_data, plugin_manager)
     return {
         "queue": queue_stats,
         "pluginQueue": plugin_queue,
@@ -669,7 +610,7 @@ def enqueue_recent_broadcast_retries(
     conn = connect(db_path)
     try:
         with conn:
-            conn.execute("BEGIN IMMEDIATE")
+            begin_write(conn)
             return plugin_manager.enqueue_hook(
                 conn, RECENT_BROADCAST_RETRY_HOOK, refresh_existing=False,
             )
@@ -678,14 +619,13 @@ def enqueue_recent_broadcast_retries(
 
 
 class UpdateScheduler:
-    def __init__(self) -> None:
+    def __init__(self, dispatcher: WorkerQueueDispatcher) -> None:
+        self.dispatcher = dispatcher
         self._lock = threading.Lock()
         self._wake = threading.Event()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
-        self._db_path: Path | None = None
-        self._cookie_file: Path | None = None
-        self._video_thumbs: Path | None = None
+        self._paths: LibraryPaths | None = None
         self._config_data: dict[str, Any] | None = None
         self._plugin_manager: PluginManager | None = None
         self._next_run_at: datetime | None = None
@@ -697,16 +637,12 @@ class UpdateScheduler:
 
     def start(
         self,
-        db_path: Path,
-        cookie_file: Path,
-        video_thumbs: Path,
+        paths: LibraryPaths,
         config_data: dict[str, Any],
         plugin_manager: PluginManager | None = None,
     ) -> None:
         with self._lock:
-            self._db_path = db_path
-            self._cookie_file = cookie_file
-            self._video_thumbs = video_thumbs
+            self._paths = paths
             self._config_data = config_data
             self._plugin_manager = plugin_manager
             self._next_run_at = self._calculate_next_run(config_data)
@@ -728,7 +664,7 @@ class UpdateScheduler:
         self._wake.set()
         thread = self._thread
         if thread and thread.is_alive():
-            thread.join(timeout=5)
+            thread.join()
 
     def schedule_changed(self, config_data: dict[str, Any]) -> None:
         with self._lock:
@@ -739,12 +675,11 @@ class UpdateScheduler:
             self._archivarix_checked_utc_date = ""
         self._wake.set()
 
-    def clear_proxy_error(self) -> None:
+    def clear_resolved_start_error(self, *, resume_holds: bool = False) -> None:
         with self._lock:
-            if self._last_error_kind != "proxy":
-                return
-            self._last_error = ""
-            self._last_error_kind = ""
+            if self._last_error_kind == "proxy" or (resume_holds and self._last_error_kind == "youtube"):
+                self._last_error = ""
+                self._last_error_kind = ""
 
     def record_update_result(
         self,
@@ -791,6 +726,7 @@ class UpdateScheduler:
                 "lastQueuedAt": self._last_queued_at,
                 "lastResult": dict(self._last_result),
                 "lastError": self._last_error,
+                "lastErrorKind": self._last_error_kind,
             }
 
     @staticmethod
@@ -805,36 +741,31 @@ class UpdateScheduler:
             with self._lock:
                 config_data = self._config_data
                 next_run_at = self._next_run_at
-                db_path = self._db_path
-                cookie_file = self._cookie_file
-                video_thumbs = self._video_thumbs
+                paths = self._paths
                 plugin_manager = self._plugin_manager
                 archivarix_checked_utc_date = self._archivarix_checked_utc_date
-            if maintenance_pending(config_data or {}):
+            if maintenance_pending():
                 self._stop.wait(1)
                 continue
             tick = time.monotonic()
-            if db_path and tick >= next_broadcast_retry_check:
+            if paths and tick >= next_broadcast_retry_check:
                 next_broadcast_retry_check = tick + RECENT_BROADCAST_RETRY_INTERVAL_SECONDS
                 try:
-                    enqueue_recent_broadcast_retries(db_path, plugin_manager)
+                    enqueue_recent_broadcast_retries(paths.database, plugin_manager)
                 except Exception:
                     logging.getLogger(__name__).exception("Recent broadcast retry planning failed")
             current_utc_date = datetime.now(timezone.utc).date().isoformat()
             if (
                 config_data
                 and configured_archivarix_auto_retry(config_data)
-                and db_path
-                and cookie_file
-                and video_thumbs
+                and paths
                 and archivarix_checked_utc_date != current_utc_date
             ):
                 try:
                     retry_archivarix_queue(
-                        db_path,
-                        cookie_file,
-                        video_thumbs,
+                        paths,
                         config_data,
+                        queue_dispatcher=self.dispatcher,
                         plugin_manager=plugin_manager,
                         automatic=True,
                     )
@@ -851,9 +782,7 @@ class UpdateScheduler:
                 not config_data
                 or configured_update_frequency(config_data) == "off"
                 or not next_run_at
-                or not db_path
-                or not cookie_file
-                or not video_thumbs
+                or not paths
             ):
                 self._wake.wait(60)
                 self._wake.clear()
@@ -871,10 +800,9 @@ class UpdateScheduler:
             queue_result: dict[str, Any] | None = None
             try:
                 result = enqueue_library_update(
-                    db_path,
-                    cookie_file,
-                    video_thumbs,
+                    paths,
                     config_data,
+                    queue_dispatcher=self.dispatcher,
                     scheduled=True,
                     plugin_manager=plugin_manager,
                 )
@@ -882,7 +810,7 @@ class UpdateScheduler:
                 dispatcher = result["dispatcher"]
                 if dispatcher.get("blocked"):
                     error = str(dispatcher.get("message") or "Worker queue could not start")
-                    error_kind = "proxy"
+                    error_kind = str(dispatcher.get("blocked_by") or "update")
             except Exception as exc:
                 error = str(exc)
                 error_kind = "proxy" if isinstance(exc, ProxyUnavailableError) else "update"
@@ -898,9 +826,6 @@ class UpdateScheduler:
                 self._last_error = error
                 self._last_error_kind = error_kind
                 self._next_run_at = self._calculate_next_run(config_data)
-
-
-UPDATE_SCHEDULER = UpdateScheduler()
 
 
 def _parse_utc_timestamp(value: str) -> datetime | None:
@@ -927,15 +852,14 @@ def archivarix_auto_retry_due(
 
 
 def retry_archivarix_queue(
-    db_path: Path,
-    cookie_file: Path,
-    video_thumbs: Path,
+    paths: LibraryPaths,
     config_data: dict[str, Any],
     *,
+    queue_dispatcher: WorkerQueueDispatcher,
     plugin_manager: PluginManager | None = None,
     automatic: bool = False,
 ) -> dict[str, Any]:
-    conn = connect(db_path)
+    conn = connect(paths.database)
     try:
         with conn:
             block = external_service_block(conn, "archivarix")
@@ -953,14 +877,42 @@ def retry_archivarix_queue(
     finally:
         conn.close()
 
-    WORKER_QUEUE_DISPATCHER.allow_archivarix_retry()
-    dispatcher_args = (db_path, cookie_file, video_thumbs, config_data)
-    dispatcher = (
-        WORKER_QUEUE_DISPATCHER.start(*dispatcher_args, plugin_manager)
-        if plugin_manager is not None
-        else WORKER_QUEUE_DISPATCHER.start(*dispatcher_args)
-    )
+    queue_dispatcher.allow_archivarix_retry()
+    dispatcher = _start_library_queue(queue_dispatcher, paths, config_data, plugin_manager)
     return {"retried": True, "cleared": cleared, "dispatcher": dispatcher}
+
+
+class LibraryRuntime:
+    """The lifetime of one served library. Process-wide pacing stays outside it."""
+
+    def __init__(
+        self, paths: LibraryPaths, config_data: dict[str, Any], *, entry_points: Iterable[Any] | None = None,
+    ) -> None:
+        self.paths = paths
+        self.stream_stop = threading.Event()
+        self.config_store = ConfigStore(config_data)
+        proxy_url = configured_proxy(config_data)
+        self.youtube_account_identity = YoutubeAccountIdentity(paths.youtube_cookies, proxy_url)
+        self.plugin_manager = PluginManager(
+            config_data,
+            db_path=paths.database,
+            entry_points=entry_points,
+            youtube_cookie_file=paths.youtube_cookies,
+            my_activity_cookie_file=paths.my_activity_cookies,
+            proxy_url=proxy_url,
+            youtube_account_identity=self.youtube_account_identity,
+        )
+        self.dispatcher = WorkerQueueDispatcher()
+        self.scheduler = UpdateScheduler(self.dispatcher)
+
+    def start(self) -> None:
+        self.scheduler.start(self.paths, self.config_store.config, self.plugin_manager)
+
+    def shutdown(self) -> None:
+        self.stream_stop.set()
+        self.scheduler.stop()
+        self.dispatcher.shutdown()
+        self.plugin_manager.shutdown()
 
 
 class LibraryHandler(http.server.SimpleHTTPRequestHandler):
@@ -969,32 +921,49 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
     def __init__(
         self,
         *args,
-        db_path: Path,
-        cookie_file: Path,
-        video_thumbs: Path,
-        takeout_dir: Path,
-        config_data: dict[str, Any],
-        plugin_manager: PluginManager,
+        runtime: LibraryRuntime,
+        library_id: str,
         service_started_at: str,
         restart_pending: Callable[[], bool],
         request_restart: Callable[[], bool],
-        config_store: ConfigStore | None = None,
         plugin_installer: Installer | None = None,
         directory: str | None = None,
         **kwargs,
     ):
-        self.db_path = db_path
-        self.cookie_file = cookie_file
-        self.video_thumbs = video_thumbs
-        self.takeout_dir = takeout_dir
-        self.config_data = config_data
-        self.config_store = config_store or ConfigStore(config_data)
-        self.plugin_manager = plugin_manager
+        self.paths = runtime.paths
+        self.stream_stop = runtime.stream_stop
+        self.library_id = library_id
+        self.db_path = self.paths.database
+        self.takeout_dir = self.paths.takeout_dir
+        self.config_store = runtime.config_store
+        self.config_data = self.config_store.config
+        self.plugin_manager = runtime.plugin_manager
+        self.dispatcher = runtime.dispatcher
+        self.scheduler = runtime.scheduler
         self.plugin_installer = plugin_installer
         self.service_started_at = service_started_at
         self.restart_pending = restart_pending
         self.request_restart = request_restart
         super().__init__(*args, directory=directory, **kwargs)
+
+    def parse_request(self) -> bool:
+        """Require a single original library header for writes. Reads can be public."""
+        if not super().parse_request():
+            return False
+        targets = self.headers.get_all(LIBRARY_ID_HEADER, [])
+        path, _, query = self.path.partition("?")
+        write = self.command not in {"GET", "HEAD", "OPTIONS"}
+        # EventSource and resource elements cannot set request headers.
+        if not write and (not path.startswith("/api/") or path in {"/api/admin/queue/events", "/api/admin/logs/events"}):
+            targets.extend(urllib.parse.parse_qs(query, keep_blank_values=True).get("_ytl", []))
+        if (write and len(targets) != 1) or any(target != self.library_id for target in targets):
+            self.close_connection = True
+            self.send_json(
+                {"error": "Missing or incorrect X-YT-Library-Id. Reload the page before continuing."},
+                status=409, headers=(("X-YT-Library-Changed", "1"), ("Connection", "close")),
+            )
+            return False
+        return True
 
     def _update_config(
         self,
@@ -1006,19 +975,19 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             self.config_store = store
         return store.update(mutation)
 
+    @contextmanager
+    def _history_write(self) -> Iterator[tuple[sqlite3.Connection, str]]:
+        with self._transaction() as conn:
+            # A newer timezone may have been saved while this request waited.
+            begin_write(conn)
+            yield conn, effective_display_timezone(self.config_data)
+
     def _apply_timezone_change(self, previous: str, current: str) -> None:
         if previous == current:
             return
-        UPDATE_SCHEDULER.schedule_changed(self.config_data)
-        conn = connect(self.db_path)
-        try:
-            with conn:
-                refresh_exact_history_dates(
-                    conn,
-                    effective_display_timezone(self.config_data),
-                )
-        finally:
-            conn.close()
+        self.scheduler.schedule_changed(self.config_data)
+        with self._history_write() as (conn, timezone_name):
+            refresh_exact_history_dates(conn, timezone_name)
 
     def _set_display_timezone(self, value: str) -> None:
         def update_timezone(config: dict[str, Any]) -> str:
@@ -1029,40 +998,27 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
         previous = self._update_config(update_timezone)
         self._apply_timezone_change(previous, value)
 
-    def _run_transaction(
-        self,
-        operation: Callable[[sqlite3.Connection], Any],
-    ) -> Any:
-        conn = connect(self.db_path)
-        try:
-            with conn:
-                return operation(conn)
-        finally:
-            conn.close()
+    @contextmanager
+    def _transaction(self) -> Iterator[sqlite3.Connection]:
+        """Open this library's database and finish writes before dispatch or response."""
+        with closing(connect(self.db_path)) as conn, conn:
+            yield conn
 
     def _start_worker_queue(self, *, resume_holds: bool = False) -> dict[str, Any]:
-        args = (
-            self.db_path,
-            self.cookie_file,
-            self.video_thumbs,
-            self.config_data,
-        )
-        plugin_manager = getattr(self, "plugin_manager", None)
-        if plugin_manager is not None:
-            args += (plugin_manager,)
-        dispatcher = (
-            WORKER_QUEUE_DISPATCHER.start(*args, resume_holds=True)
-            if resume_holds else WORKER_QUEUE_DISPATCHER.start(*args)
+        dispatcher = _start_library_queue(
+            self.dispatcher, self.paths, self.config_data, getattr(self, "plugin_manager", None),
+            resume_holds=resume_holds,
         )
         if not dispatcher.get("blocked"):
-            UPDATE_SCHEDULER.clear_proxy_error()
+            self.scheduler.clear_resolved_start_error(resume_holds=resume_holds)
         return dispatcher
 
     def _enqueue_and_start(
         self,
         enqueue: Callable[[sqlite3.Connection], Any],
     ) -> tuple[Any, dict[str, Any]]:
-        result = self._run_transaction(enqueue)
+        with self._transaction() as conn:
+            result = enqueue(conn)
         return result, self._start_worker_queue()
 
     def _handle_initialize(self) -> None:
@@ -1086,7 +1042,12 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
         self.send_json({"ok": True, "queue": queue_stats, "dispatcher": dispatcher})
 
     def _handle_metadata_start(self, params: dict[str, list[str]]) -> None:
-        stale_days = max(0, int((params.get("stale_days") or ["30"])[0] or 30))
+        stale_days = _queue_integer(
+            params, "stale_days", default=30, maximum=datetime.now(timezone.utc).toordinal() - 1,
+        )
+        if stale_days is None:
+            self.send_json({"error": "Invalid stale_days"}, status=400)
+            return
         force = (params.get("force") or ["0"])[0] in {"1", "true", "yes"}
         metadata_kind = (params.get("kind") or ["all"])[0].strip().lower()
         if metadata_kind not in {"all", "video", "channel"}:
@@ -1096,21 +1057,11 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             )
             return
 
-        def enqueue(conn: sqlite3.Connection) -> dict[str, Any]:
-            if metadata_queue_count(conn, metadata_kind=metadata_kind) == 0:
-                return rebuild_metadata_queue(
-                    conn,
-                    force=force,
-                    stale_days=stale_days,
-                    metadata_kind=metadata_kind,
-                )
-            return {
-                "cleared": 0,
-                "inserted": 0,
-                "queued": metadata_queue_count(conn, metadata_kind=metadata_kind),
-            }
-
-        queue_stats, dispatcher = self._enqueue_and_start(enqueue)
+        queue_stats, dispatcher = self._enqueue_and_start(
+            lambda conn: enqueue_metadata_if_empty(
+                conn, force=force, stale_days=max(0, stale_days), metadata_kind=metadata_kind,
+            )
+        )
         self.send_json({"queue": queue_stats, "dispatcher": dispatcher})
 
     def _handle_feature_backfill_start(self, params: dict[str, list[str]]) -> None:
@@ -1126,9 +1077,12 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
                 status=400,
             )
             return
-        limit = max(0, int((params.get("limit") or ["0"])[0] or 0))
+        limit = _queue_integer(params, "limit")
+        if limit is None:
+            self.send_json({"error": "Invalid limit"}, status=400)
+            return
         queue_stats, dispatcher = self._enqueue_and_start(
-            lambda conn: enqueue_feature_backfill(conn, kind, limit=limit)
+            lambda conn: enqueue_feature_backfill(conn, kind, limit=max(0, limit))
         )
         self.send_json({"queue": queue_stats, "dispatcher": dispatcher})
 
@@ -1171,19 +1125,24 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
         *,
         cache_control: str,
         status: int = 200,
+        headers: tuple[tuple[str, str], ...] = (),
     ) -> None:
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Cache-Control", cache_control)
         self.send_header("Content-Length", str(len(body)))
+        for name, value in headers:
+            self.send_header(name, value)
         self.end_headers()
-        self.wfile.write(body)
+        if self.command != "HEAD":
+            self.wfile.write(body)
 
     def _handle_page_get(self, path: str) -> bool:
         static_assets = {
             "/favicon.svg": (FAVICON_SVG, "image/svg+xml"),
             "/timezone.js": (TIMEZONE_JS, "text/javascript; charset=utf-8"),
             "/theme.js": (THEME_JS, "text/javascript; charset=utf-8"),
+            "/library-client.js": (LIBRARY_CLIENT_JS, "text/javascript; charset=utf-8"),
             "/video-card.js": (VIDEO_CARD_JS, "text/javascript; charset=utf-8"),
             "/collection-card.js": (
                 COLLECTION_CARD_JS,
@@ -1201,6 +1160,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
                 HISTORY_WORKFLOW_JS,
                 "text/javascript; charset=utf-8",
             ),
+            "/browser-state.js": (BROWSER_STATE_JS, "text/javascript; charset=utf-8"),
             "/index.js": (INDEX_JS, "text/javascript; charset=utf-8"),
             "/admin-transport.js": (
                 ADMIN_TRANSPORT_JS,
@@ -1252,7 +1212,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             self.send_json({"service": self.service_status()})
             return
         if parsed.path == "/api/admin/runtime/status":
-            data = admin_runtime_status(self.db_path, WORKER_QUEUE_DISPATCHER)
+            data = admin_runtime_status(self.db_path, self.dispatcher)
             data["service"] = self.service_status()
             data["youtubeOAuthStatus"] = self.youtube_oauth_status()
             self.send_json(data)
@@ -1266,10 +1226,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
                 worker_queue_limit = 500
             data = admin_status(
                 self.db_path,
-                METADATA_WORKER,
-                PLAYLIST_SCAN_WORKER,
-                LIVE_HISTORY_WORKER,
-                WORKER_QUEUE_DISPATCHER,
+                self.dispatcher,
                 include_logs,
                 worker_queue_limit,
             )
@@ -1285,7 +1242,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
                 {
                     "cookies": {
                         kind: cookie_file_status(
-                            config_path(self.config_data, service.config_key),
+                            getattr(self.paths, service.config_key),
                             service.expected_domains,
                         )
                         for kind, service in COOKIE_CONFIG.items()
@@ -1313,29 +1270,16 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             except ValueError:
                 self.send_json({"error": "Invalid log pagination"}, status=400)
                 return
-            conn = connect(self.db_path)
             try:
-                try:
+                with self._transaction() as conn:
+                    conn.execute("BEGIN")
                     rows, total = worker_log_page(
-                        conn,
-                        limit=limit,
-                        offset=offset,
-                        source=source,
-                        severity=severity,
+                        conn, limit=limit, offset=offset, source=source, severity=severity,
                     )
-                except ValueError as exc:
-                    self.send_json({"error": str(exc)}, status=400)
-                    return
-                self.send_json(
-                    {
-                        "limit": limit,
-                        "offset": offset,
-                        "total": total,
-                        "rows": rows,
-                    }
-                )
-            finally:
-                conn.close()
+            except ValueError as exc:
+                self.send_json({"error": str(exc)}, status=400)
+                return
+            self.send_json({"limit": limit, "offset": offset, "total": total, "rows": rows})
             return
         if parsed.path == "/api/admin/queue":
             params = urllib.parse.parse_qs(parsed.query)
@@ -1349,28 +1293,208 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             except ValueError:
                 offset = 0
             include_total = (params.get("include_total") or ["1"])[0] not in {"0", "false", "no"}
-            conn = connect(self.db_path)
-            try:
-                if queue_type == "worker":
-                    total = worker_queue_count(conn) if include_total else 0
-                    rows = worker_queue_rows(conn, limit=limit, offset=offset)
-                else:
-                    self.send_json({"error": "Unknown queue type"}, status=400)
-                    return
-                self.send_json(
-                    {
-                        "type": queue_type,
-                        "limit": limit,
-                        "offset": offset,
-                        "total": total,
-                        "rows": [dict(row) for row in rows],
-                    }
-                )
-            finally:
-                conn.close()
+            if queue_type != "worker":
+                self.send_json({"error": "Unknown queue type"}, status=400)
+                return
+            with self._transaction() as conn:
+                conn.execute("BEGIN")
+                total = worker_queue_count(conn) if include_total else 0
+                rows = worker_queue_rows(conn, limit=limit, offset=offset)
+            self.send_json({
+                "type": queue_type, "limit": limit, "offset": offset,
+                "total": total, "rows": [dict(row) for row in rows],
+            })
             return
 
-        return super().do_GET()
+        self.send_error(404, "Not found")
+
+    def _handle_video_collection(self, params: dict[str, list[str]], *, playlist_id: str | None = None) -> None:
+        scope = "playlist" if playlist_id is not None else (params.get("scope") or ["playlist"])[0]
+        request = parse_search_request(params, collection=scope, playlist_id=playlist_id)
+        query = request.query
+        if (
+            scope == "channel"
+            and query.strip()
+            and set(params.get("video_search_plugin", [])) - {"__none__"}
+        ):
+            headers = getattr(self, "headers", {})
+            referer = headers.get("Referer", "")
+            host = headers.get("Host", "")
+            from_channel_page = bool(host) and referer.startswith((
+                f"http://{host}/channels/", f"https://{host}/channels/",
+            ))
+            if from_channel_page or headers.get("Sec-Fetch-Site") == "same-origin":
+                # An older page still renders this response as videos.
+                self.send_json(
+                    {"error": "Reload this channel page to see matching subtitles, comments, and live chats as separate cards."},
+                    status=409,
+                )
+                return
+        try:
+            evidence = video_plugin_query_data(self.plugin_manager, params, query, isolate_errors=True)
+        except (LookupError, RuntimeError, TypeError, ValueError) as exc:
+            self.send_json({"error": "Video filter unavailable", "message": plugin_message(exc)}, status=503)
+            return
+        conn = connect(self.db_path)
+        try:
+            data = search_collection(conn, request, _provider_matches(evidence, "video"))
+        finally:
+            conn.close()
+        errors = evidence["errors"]
+        if playlist_id is not None and query:
+            by_video = {}
+            for row in data["results"]:
+                selected = {key: [] for key in row["pluginSearchMatches"]
+                            if self.plugin_manager.supports_grouped_search_matches(key)}
+                if selected and row["video_id"] not in by_video:
+                    by_video[row["video_id"]] = {"item": row, "channelMatches": selected}
+            hydrate_plugin_search_cards(self.plugin_manager, {"results": list(by_video.values())},
+                                        query, errors, params)
+            for row in data["results"]:
+                if matched := by_video.get(row["video_id"]):
+                    row["channelMatches"] = matched["channelMatches"]
+        mark_incomplete_search(data, errors)
+        self.send_json(data)
+
+    def _handle_omni_search(self, params: dict[str, list[str]]) -> None:
+        params = params.copy()
+        count_provider = (params.get("video_option_count_plugin") or [""])[0]
+        option_memberships = {}
+        if count_provider:
+            try:
+                # Search determines the candidate videos; these buckets describe their presence, not their text.
+                option_memberships = self.plugin_manager.video_search_option_memberships(count_provider, "")
+            except Exception as exc:
+                self.send_json({"error": "Video option counts unavailable", "message": plugin_message(exc)}, status=503)
+                return
+            # A count snapshot must not narrow matches by this provider's current options.
+            params.pop(f"plugin_filters_{count_provider}", None)
+            for key in ("result_plugin", "standalone_result_plugin", "clip_filter_plugin",
+                        "clip_exclude_filter_plugin", "clip_facet_plugin", "clip_search_plugin"):
+                params.pop(key, None)
+            params.update(kinds=["video"], limit=["1"], offset=["0"])
+        request = parse_search_request(params, display_timezone=effective_display_timezone(self.config_data))
+        query = request.query
+        video_channel_id = request.scope.channel_id
+        scoped_video_ids = None
+        if video_channel_id:
+            params["video_search_plugin"] = ["__none__"]
+            scoped_video_ids = frozenset()
+        playlist_group_key = request.scope.playlist_group
+        channel_group_key = request.scope.channel_group
+        known_playlist_ids: frozenset[str] | None = None
+        known_channel_ids: frozenset[str] | None = None
+        if playlist_group_key or channel_group_key or (video_channel_id and params.get("result_plugin") and query.strip()):
+            conn = connect(self.db_path)
+            try:
+                if video_channel_id:
+                    scoped_video_ids = frozenset(
+                        row[0] for row in conn.execute(
+                            "SELECT video_id FROM videos WHERE channel_id = ?", (video_channel_id,),
+                        )
+                    )
+                if playlist_group_key:
+                    known_playlist_ids = frozenset(
+                        str(row[0])
+                        for row in conn.execute(
+                            "SELECT playlist_id FROM playlists WHERE playlist_id <> ''"
+                        )
+                    )
+                if channel_group_key:
+                    known_channel_ids = frozenset(
+                        str(row[0])
+                        for row in conn.execute(
+                            "SELECT channel_id FROM channels WHERE channel_id <> ''"
+                        )
+                    )
+            finally:
+                conn.close()
+        playlist_id_filter = (
+            self.plugin_manager.playlist_ids_for_group(
+                playlist_group_key,
+                known_playlist_ids,
+            )
+            if playlist_group_key
+            else None
+        )
+        channel_id_filter = (
+            self.plugin_manager.channel_ids_for_group(
+                channel_group_key,
+                known_channel_ids,
+            )
+            if channel_group_key
+            else None
+        )
+        try:
+            plugin_data = video_plugin_query_data(
+                self.plugin_manager,
+                params,
+                query,
+                include_projections=not video_channel_id,
+                isolate_errors=True,
+            )
+        except (LookupError, RuntimeError, TypeError, ValueError) as exc:
+            self.send_json(
+                {"error": "Video filter unavailable", "message": plugin_message(exc)},
+                status=503,
+            )
+            return
+        search_cards = plugin_search_card_query_data(
+            self.plugin_manager, params, query,
+            unavailable_plugins={error["id"] for error in plugin_data["errors"]},
+            video_ids=scoped_video_ids,
+        )
+        search_cards["errors"].extend(plugin_data["errors"])
+        option_keys = {key: f"{count_provider}:{key}" for key in option_memberships}
+        plugin_data["video_facet_memberships"].update({
+            option_keys[key]: ids for key, ids in option_memberships.items()
+        })
+        grouped_match_plugins = None
+        if not video_channel_id and query_bool_param(params, "group_video_matches", default=False):
+            video_match_plugins = set(plugin_data["video_search_match_memberships"])
+            video_match_plugins.update(row["pluginId"] for row in search_cards["descriptors"] if not row.get("standalone"))
+            grouped_match_plugins = {
+                plugin_id for plugin_id in video_match_plugins
+                if self.plugin_manager.supports_grouped_search_matches(plugin_id)
+            }
+        conn = connect(self.db_path)
+        try:
+            try:
+                clip_plugin_data = clip_plugin_query_data(
+                    self.plugin_manager,
+                    params,
+                    query,
+                    library_clip_descriptors(conn) if not video_channel_id else (),
+                )
+            except (LookupError, RuntimeError, TypeError, ValueError) as exc:
+                self.send_json(
+                    {"error": "Clip filter unavailable", "message": plugin_message(exc)},
+                    status=503,
+                )
+                return
+            evidence = SearchEvidence(
+                videos=_provider_matches(plugin_data, "video"),
+                clips=_provider_matches(clip_plugin_data, "clip"),
+                descriptors=search_cards["descriptors"],
+                grouped_plugins=grouped_match_plugins,
+                history=self.plugin_manager.history_occurrences()["events"] if not video_channel_id else None,
+                excluded_history=params.get("exclude_history_plugin", []),
+                playlist_ids=playlist_id_filter, channel_ids=channel_id_filter,
+                projections=plugin_data["video_projections"],
+            )
+            data = search_omni(conn, request, evidence)
+        finally:
+            conn.close()
+        if count_provider:
+            if search_cards["errors"]:
+                self.send_json({"error": "Video option counts unavailable"}, status=503)
+                return
+            facet_counts = data["metaCounts"].get("videoPlugins", {})
+            self.send_json({"filterCounts": {key: facet_counts[value]["present"] for key, value in option_keys.items()}})
+            return
+        data["pluginFilterCounts"] = search_cards["filter_counts"]
+        hydrate_plugin_search_cards(self.plugin_manager, data, query, search_cards["errors"], params)
+        self.send_json(data)
 
     def _handle_library_get(self, parsed: urllib.parse.ParseResult) -> None:
         if parsed.path == "/api/tags":
@@ -1419,7 +1543,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
                 plugin_path,
                 urllib.parse.parse_qs(parsed.query),
             )
-            self.send_json(payload, status=status)
+            self._send_plugin_json(payload, status)
             return
         if parsed.path == "/api/settings":
             conn = connect(self.db_path)
@@ -1480,11 +1604,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
                 if visibility_value
                 else None
             )
-            try:
-                limit = max(1, min(500, int((params.get("limit") or ["100"])[0] or 100)))
-                offset = max(0, int((params.get("offset") or ["0"])[0] or 0))
-            except ValueError:
-                limit, offset = 100, 0
+            page = SearchPage.collection(params)
             conn = connect(self.db_path)
             try:
                 data = playlist_list_data(
@@ -1495,8 +1615,8 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
                     sort=(params.get("sort") or ["title"])[0],
                     unavailable_only=(params.get("unavailable_only") or ["0"])[0] == "1",
                     group_key=(params.get("group_key") or [""])[0],
-                    limit=limit,
-                    offset=offset,
+                    limit=page.limit,
+                    offset=page.offset,
                 )
             finally:
                 conn.close()
@@ -1522,7 +1642,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
                         facets[plugin_id] = str(data["clip_id"]) in clip_ids
                 except (LookupError, RuntimeError, TypeError, ValueError) as exc:
                     self.send_json(
-                        {"error": "Clip filter unavailable", "message": str(exc)},
+                        {"error": "Clip filter unavailable", "message": plugin_message(exc)},
                         status=503,
                     )
                     return
@@ -1536,56 +1656,12 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             suffix = parsed.path[len("/api/playlists/") :]
             is_videos = suffix.endswith("/videos")
             playlist_id = urllib.parse.unquote(suffix[: -len("/videos")] if is_videos else suffix)
+            if is_videos:
+                self._handle_video_collection(urllib.parse.parse_qs(parsed.query), playlist_id=playlist_id)
+                return
             conn = connect(self.db_path)
             try:
-                if is_videos:
-                    params = urllib.parse.parse_qs(parsed.query)
-                    query = (params.get("q") or [""])[0]
-                    try:
-                        limit = max(1, min(500, int((params.get("limit") or ["100"])[0] or 100)))
-                        offset = max(0, int((params.get("offset") or ["0"])[0] or 0))
-                    except ValueError:
-                        limit, offset = 100, 0
-                    try:
-                        plugin_data = video_plugin_query_data(
-                            self.plugin_manager,
-                            params,
-                            query,
-                            isolate_errors=True,
-                        )
-                    except (LookupError, RuntimeError, TypeError, ValueError) as exc:
-                        self.send_json(
-                            {"error": "Video filter unavailable", "message": str(exc)},
-                            status=503,
-                        )
-                        return
-                    data = video_collection_data(
-                        conn,
-                        playlist_id=playlist_id,
-                        query=query,
-                        search_fields=query_set_param(params, "search_fields"),
-                        **video_plugin_collection_filters(plugin_data),
-                        **video_collection_filter_args(params),
-                        sort=(params.get("sort") or ["playlist_order"])[0],
-                        limit=limit,
-                        offset=offset,
-                    )
-                    errors = plugin_data["errors"]
-                    by_video = {}
-                    if query:
-                        for row in data["results"]:
-                            selected = {key: [] for key in row["pluginSearchMatches"]
-                                        if self.plugin_manager.supports_grouped_search_matches(key)}
-                            if selected and row["video_id"] not in by_video:
-                                by_video[row["video_id"]] = {"item": row, "channelMatches": selected}
-                        hydrate_plugin_search_cards(self.plugin_manager, {"results": list(by_video.values())},
-                                                    query, errors, params)
-                        for row in data["results"]:
-                            if matched := by_video.get(row["video_id"]):
-                                row["channelMatches"] = matched["channelMatches"]
-                    mark_incomplete_search(data, errors)
-                else:
-                    data = playlist_detail_data(conn, playlist_id)
+                data = playlist_detail_data(conn, playlist_id)
             finally:
                 conn.close()
             if data is None:
@@ -1594,63 +1670,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
                 self.send_json(data)
             return
         if parsed.path == "/api/videos":
-            params = urllib.parse.parse_qs(parsed.query)
-            query = (params.get("q") or [""])[0]
-            scope = (params.get("scope") or ["playlist"])[0]
-            if (
-                scope == "channel"
-                and query.strip()
-                and set(params.get("video_search_plugin", [])) - {"__none__"}
-            ):
-                headers = getattr(self, "headers", {})
-                referer = headers.get("Referer", "")
-                host = headers.get("Host", "")
-                from_channel_page = bool(host) and referer.startswith((
-                    f"http://{host}/channels/", f"https://{host}/channels/",
-                ))
-                if from_channel_page or headers.get("Sec-Fetch-Site") == "same-origin":
-                    # An older page still renders this response as videos.
-                    self.send_json(
-                        {"error": "Reload this channel page to see matching subtitles, comments, and live chats as separate cards."},
-                        status=409,
-                    )
-                    return
-            try:
-                limit = max(1, min(500, int((params.get("limit") or ["100"])[0] or 100)))
-                offset = max(0, int((params.get("offset") or ["0"])[0] or 0))
-            except ValueError:
-                limit, offset = 100, 0
-            try:
-                plugin_data = video_plugin_query_data(
-                    self.plugin_manager,
-                    params,
-                    query,
-                    isolate_errors=True,
-                )
-            except (LookupError, RuntimeError, TypeError, ValueError) as exc:
-                self.send_json(
-                    {"error": "Video filter unavailable", "message": str(exc)},
-                    status=503,
-                )
-                return
-            conn = connect(self.db_path)
-            try:
-                data = video_collection_data(
-                    conn,
-                    scope=scope,
-                    channel_id=(params.get("channel_id") or [""])[0],
-                    query=query,
-                    search_fields=query_set_param(params, "search_fields"),
-                    **video_plugin_collection_filters(plugin_data),
-                    **video_collection_filter_args(params),
-                    sort=(params.get("sort") or ["newest_added"])[0],
-                    limit=limit,
-                    offset=offset,
-                )
-                mark_incomplete_search(data, plugin_data["errors"])
-            finally:
-                conn.close()
-            self.send_json(data)
+            self._handle_video_collection(urllib.parse.parse_qs(parsed.query))
             return
         if parsed.path == "/api/videos/batch":
             params = urllib.parse.parse_qs(parsed.query)
@@ -1728,11 +1748,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             params = urllib.parse.parse_qs(parsed.query)
             category_value = (params.get("categories") or [""])[0]
             categories = {value for value in category_value.split(",") if value} if category_value else None
-            try:
-                limit = max(1, min(500, int((params.get("limit") or ["100"])[0] or 100)))
-                offset = max(0, int((params.get("offset") or ["0"])[0] or 0))
-            except ValueError:
-                limit, offset = 100, 0
+            page = SearchPage.collection(params)
             conn = connect(self.db_path)
             try:
                 data = channel_list_data(
@@ -1741,8 +1757,8 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
                     categories=categories,
                     subscribed_only=(params.get("subscribed_only") or ["0"])[0] == "1",
                     sort=(params.get("sort") or ["title"])[0],
-                    limit=limit,
-                    offset=offset,
+                    limit=page.limit,
+                    offset=page.offset,
                 )
             finally:
                 conn.close()
@@ -1761,28 +1777,19 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
                 channel = channel_detail_data(conn, channel_reference)
                 if is_videos or is_playlists:
                     params = urllib.parse.parse_qs(parsed.query)
-                    try:
-                        limit = max(1, min(500, int((params.get("limit") or ["100"])[0] or 100)))
-                        offset = max(0, int((params.get("offset") or ["0"])[0] or 0))
-                    except ValueError:
-                        limit, offset = 100, 0
+                    page = SearchPage.collection(params)
+                    sort = (params.get("sort") or ["title"])[0]
                     if channel is None:
                         data = None
                     elif is_videos:
-                        data = video_collection_data(
-                            conn,
-                            channel_id=channel["channel_id"],
-                            sort=(params.get("sort") or ["title"])[0],
-                            limit=limit,
-                            offset=offset,
+                        request = SearchRequest(
+                            scope=SearchScope(collection="playlist", channel_id=channel["channel_id"]),
+                            sort=sort, page=page,
                         )
+                        data = search_collection(conn, request, ProviderMatches())
                     else:
                         data = playlist_list_data(
-                            conn,
-                            owner_channel_id=channel["channel_id"],
-                            sort=(params.get("sort") or ["title"])[0],
-                            limit=limit,
-                            offset=offset,
+                            conn, owner_channel_id=channel["channel_id"], sort=sort, limit=page.limit, offset=page.offset,
                         )
                 else:
                     data = channel
@@ -1794,228 +1801,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
                 self.send_json(data)
             return
         if parsed.path == "/api/search":
-            params = urllib.parse.parse_qs(parsed.query)
-            query = (params.get("q") or [""])[0]
-            count_provider = (params.get("video_option_count_plugin") or [""])[0]
-            option_memberships = {}
-            if count_provider:
-                try:
-                    # Search determines the candidate videos; these buckets describe their presence, not their text.
-                    option_memberships = self.plugin_manager.video_search_option_memberships(count_provider, "")
-                except (LookupError, RuntimeError, TypeError, ValueError) as exc:
-                    self.send_json({"error": "Video option counts unavailable", "message": str(exc)}, status=503)
-                    return
-                # A count snapshot must not narrow matches by this provider's current options.
-                params.pop(f"plugin_filters_{count_provider}", None)
-                for key in ("result_plugin", "standalone_result_plugin", "clip_filter_plugin",
-                            "clip_exclude_filter_plugin", "clip_facet_plugin", "clip_search_plugin"):
-                    params.pop(key, None)
-                params.update(kinds=["video"], limit=["1"], offset=["0"])
-            video_channel_id = (params.get("video_channel_id") or [""])[0].strip()
-            scoped_video_ids = None
-            if video_channel_id:
-                params["video_search_plugin"] = ["__none__"]
-                scoped_video_ids = frozenset()
-            playlist_group_key = (params.get("playlist_group_key") or [""])[0]
-            channel_group_key = (params.get("channel_group_key") or [""])[0]
-            known_playlist_ids: frozenset[str] | None = None
-            known_channel_ids: frozenset[str] | None = None
-            if playlist_group_key or channel_group_key or (video_channel_id and params.get("result_plugin") and query.strip()):
-                conn = connect(self.db_path)
-                try:
-                    if video_channel_id:
-                        scoped_video_ids = frozenset(
-                            row[0] for row in conn.execute(
-                                "SELECT video_id FROM videos WHERE channel_id = ?", (video_channel_id,),
-                            )
-                        )
-                    if playlist_group_key:
-                        known_playlist_ids = frozenset(
-                            str(row[0])
-                            for row in conn.execute(
-                                "SELECT playlist_id FROM playlists WHERE playlist_id <> ''"
-                            )
-                        )
-                    if channel_group_key:
-                        known_channel_ids = frozenset(
-                            str(row[0])
-                            for row in conn.execute(
-                                "SELECT channel_id FROM channels WHERE channel_id <> ''"
-                            )
-                        )
-                finally:
-                    conn.close()
-            playlist_id_filter = (
-                self.plugin_manager.playlist_ids_for_group(
-                    playlist_group_key,
-                    known_playlist_ids,
-                )
-                if playlist_group_key
-                else None
-            )
-            channel_id_filter = (
-                self.plugin_manager.channel_ids_for_group(
-                    channel_group_key,
-                    known_channel_ids,
-                )
-                if channel_group_key
-                else None
-            )
-            search_fields = query_set_param(params, "search_fields")
-            sort = (params.get("sort") or [None])[0]
-            try:
-                plugin_data = video_plugin_query_data(
-                    self.plugin_manager,
-                    params,
-                    query,
-                    include_projections=not video_channel_id,
-                    isolate_errors=True,
-                )
-            except (LookupError, RuntimeError, TypeError, ValueError) as exc:
-                self.send_json(
-                    {"error": "Video filter unavailable", "message": str(exc)},
-                    status=503,
-                )
-                return
-            search_cards = plugin_search_card_query_data(
-                self.plugin_manager, params, query,
-                unavailable_plugins={error["id"] for error in plugin_data["errors"]},
-                video_ids=scoped_video_ids,
-            )
-            search_cards["errors"].extend(plugin_data["errors"])
-            option_keys = {key: f"{count_provider}:{key}" for key in option_memberships}
-            plugin_data["video_facet_memberships"].update({
-                option_keys[key]: ids for key, ids in option_memberships.items()
-            })
-            grouped_match_plugins = None
-            if not video_channel_id and query_bool_param(params, "group_video_matches", default=False):
-                video_match_plugins = set(plugin_data["video_search_match_memberships"])
-                video_match_plugins.update(row["pluginId"] for row in search_cards["descriptors"] if not row.get("standalone"))
-                grouped_match_plugins = {
-                    plugin_id for plugin_id in video_match_plugins
-                    if self.plugin_manager.supports_grouped_search_matches(plugin_id)
-                }
-            try:
-                limit = max(1, min(5000, int((params.get("limit") or ["100"])[0] or 100)))
-            except ValueError:
-                limit = 100
-            try:
-                offset = max(0, int((params.get("offset") or ["0"])[0] or 0))
-            except ValueError:
-                offset = 0
-            conn = connect(self.db_path)
-            try:
-                try:
-                    clip_plugin_data = clip_plugin_query_data(
-                        self.plugin_manager,
-                        params,
-                        query,
-                        library_clip_descriptors(conn) if not video_channel_id else (),
-                    )
-                except (LookupError, RuntimeError, TypeError, ValueError) as exc:
-                    self.send_json(
-                        {"error": "Clip filter unavailable", "message": str(exc)},
-                        status=503,
-                    )
-                    return
-                data = omni_search_data(
-                    conn,
-                    query,
-                    plugin_result_descriptors=search_cards["descriptors"],
-                    grouped_match_plugins=grouped_match_plugins,
-                    plugin_history_events=(
-                        self.plugin_manager.history_occurrences()["events"] if not video_channel_id else None
-                    ),
-                    excluded_history_plugins=params.get("exclude_history_plugin", []),
-                    search_fields=search_fields,
-                    result_kinds=query_set_param(params, "kinds"),
-                    playlist_group_key=playlist_group_key,
-                    playlist_id_filter=playlist_id_filter,
-                    channel_group_key=channel_group_key,
-                    channel_id_filter=channel_id_filter,
-                    video_channel_id=video_channel_id,
-                    video_source=(params.get("video_source") or [""])[0],
-                    channel_source=(params.get("channel_source") or [""])[0],
-                    video_meta_filters=query_set_param(params, "video_meta"),
-                    video_reaction_filters=query_set_param(params, "video_reaction"),
-                    video_completion_filters=query_set_param(params, "video_completion"),
-                    video_partial_min_percent=query_partial_min_percent(
-                        params,
-                        "video_completion_min_percent",
-                    ),
-                    video_playlist_membership_filters=query_set_param(
-                        params,
-                        "video_playlist_membership",
-                    ),
-                    video_type_filters=query_set_param(params, "video_type"),
-                    video_broadcast_status_filters=query_set_param(
-                        params,
-                        "video_broadcast_status",
-                    ),
-                    video_ai_disclosure_filters=query_set_param(
-                        params,
-                        "video_ai_disclosure",
-                    ),
-                    video_uploader_category_filters=query_set_param(
-                        params,
-                        "video_uploader_category",
-                    ),
-                    video_id_filters=plugin_data["video_id_filters"],
-                    video_id_exclusion_filters=plugin_data[
-                        "video_id_exclusion_filters"
-                    ],
-                    video_facet_memberships=plugin_data["video_facet_memberships"],
-                    video_search_match_ids=plugin_data["video_search_match_ids"],
-                    video_search_match_memberships=plugin_data[
-                        "video_search_match_memberships"
-                    ],
-                    video_projections=plugin_data["video_projections"],
-                    clip_id_filters=clip_plugin_data["clip_id_filters"],
-                    clip_id_exclusion_filters=clip_plugin_data[
-                        "clip_id_exclusion_filters"
-                    ],
-                    clip_facet_memberships=clip_plugin_data[
-                        "clip_facet_memberships"
-                    ],
-                    clip_search_match_ids=clip_plugin_data[
-                        "clip_search_match_ids"
-                    ],
-                    clip_search_match_memberships=clip_plugin_data[
-                        "clip_search_match_memberships"
-                    ],
-                    channel_subscription_filters=query_set_param(
-                        params,
-                        "channel_subscription",
-                    ),
-                    channel_notification_filters=query_set_param(params, "channel_notification"),
-                    channel_status_filters=query_set_param(params, "channel_status"),
-                    clip_ownership_filters=query_set_param(params, "clip_ownership"),
-                    video_note_filters=query_set_param(params, "video_notes"),
-                    clip_note_filters=query_set_param(params, "clip_notes"),
-                    playlist_note_filters=query_set_param(params, "playlist_notes"),
-                    channel_note_filters=query_set_param(params, "channel_notes"),
-                    playlist_meta_filters=query_set_param(params, "playlist_meta"),
-                    playlist_ownership_filters=query_set_param(
-                        params,
-                        "playlist_ownership",
-                    ),
-                    sort=sort,
-                    limit=limit,
-                    offset=offset,
-                    display_timezone=effective_display_timezone(self.config_data),
-                )
-            finally:
-                conn.close()
-            if count_provider:
-                if search_cards["errors"]:
-                    self.send_json({"error": "Video option counts unavailable"}, status=503)
-                    return
-                facet_counts = data["metaCounts"].get("videoPlugins", {})
-                self.send_json({"filterCounts": {key: facet_counts[value]["present"] for key, value in option_keys.items()}})
-                return
-            data["pluginFilterCounts"] = search_cards["filter_counts"]
-            hydrate_plugin_search_cards(self.plugin_manager, data, query, search_cards["errors"], params)
-            self.send_json(data)
+            self._handle_omni_search(urllib.parse.parse_qs(parsed.query))
             return
         if parsed.path == "/api/history/search":
             params = urllib.parse.parse_qs(parsed.query)
@@ -2085,54 +1871,93 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             return
         self._handle_library_get(parsed)
 
+    def _content_type(self) -> str:
+        return self.headers.get("Content-Type", "").partition(";")[0].strip().lower()
+
+    def _local_origin(self, *, required: bool = False) -> bool:
+        value = self.headers.get("Origin", "")
+        if not value:
+            return not required
+        try:
+            origin = urllib.parse.urlsplit(value)
+        except ValueError:
+            return False
+        return origin.scheme in {"http", "https"} and origin.netloc == self.headers.get("Host")
+
+    def _request_body(self, limit: int) -> bytes:
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            length = 0
+        if not 0 < length <= limit:
+            self.close_connection = True
+            raise ValueError("Invalid request length")
+        data = self.rfile.read(length)
+        if len(data) != length:
+            self.close_connection = True
+            raise EOFError("Incomplete request body")
+        return data
+
+    def _json_request(self, label: str, limit: int) -> dict[str, Any] | None:
+        try:
+            data = self._request_body(limit)
+        except ValueError:
+            self.send_json({"error": f"{label} JSON body must be from 1 byte to {limit // 1024} KiB"}, status=413)
+            return None
+        except EOFError as exc:
+            self.send_json({"error": str(exc)}, status=400)
+            return None
+        try:
+            body = _decode_json(data)
+        except ValueError:
+            self.send_json({"error": f"{label} JSON body is invalid"}, status=400)
+            return None
+        if not isinstance(body, dict):
+            self.send_json({"error": f"{label} JSON body must be an object"}, status=400)
+            return None
+        return body
+
     def _handle_cookie_post(self, parsed: urllib.parse.ParseResult) -> None:
-        if parsed.path.startswith("/api/admin/cookies/"):
-            kind = parsed.path.rsplit("/", 1)[-1]
-            cookie_config = COOKIE_CONFIG.get(kind)
-            if cookie_config is None:
-                self.send_json({"error": "Unknown cookie service"}, status=404)
-                return
-            if self.headers.get("X-YT-Library-Admin") != "1":
-                self.send_json({"error": "Missing admin request header"}, status=403)
-                return
-            origin = self.headers.get("Origin", "")
-            if origin and urllib.parse.urlparse(origin).netloc != self.headers.get("Host", ""):
-                self.send_json({"error": "Cross-origin cookie updates are not allowed"}, status=403)
-                return
-            if not self.headers.get("Content-Type", "").lower().startswith("text/plain"):
-                self.send_json({"error": "Cookie updates require text/plain content"}, status=415)
-                return
-            try:
-                content_length = int(self.headers.get("Content-Length", "0"))
-            except ValueError:
-                content_length = 0
-            if content_length < 1 or content_length > MAX_COOKIE_FILE_BYTES:
-                self.send_json({"error": "Cookie content must be from 1 byte to 2 MiB"}, status=413)
-                return
-            content = self.rfile.read(content_length)
-            try:
-                status = replace_cookie_file(
-                    config_path(self.config_data, cookie_config.config_key),
-                    content,
-                    cookie_config.expected_domains,
-                    expected_kind=kind,
-                )
-            except CookieFileError as exc:
-                self.send_json({"error": str(exc)}, status=400)
-                return
-            conn = connect(self.db_path)
-            try:
-                with conn:
-                    log_worker_queue_event(
-                        conn,
-                        "info",
-                        f"{cookie_config.label} cookies updated via Admin upload; "
-                        "authentication will be checked on the next request.",
-                    )
-            finally:
-                conn.close()
-            self.send_json({"ok": True, "kind": kind, "status": status})
+        kind = parsed.path.rsplit("/", 1)[-1]
+        cookie_config = COOKIE_CONFIG.get(kind)
+        if cookie_config is None:
+            self.send_json({"error": "Unknown cookie service"}, status=404)
             return
+        if self.headers.get("X-YT-Library-Admin") != "1":
+            self.send_json({"error": "Missing admin request header"}, status=403)
+            return
+        if not self._local_origin():
+            self.send_json({"error": "Cross-origin cookie updates are not allowed"}, status=403)
+            return
+        if self._content_type() != "text/plain":
+            self.send_json({"error": "Cookie updates require text/plain content"}, status=415)
+            return
+        try:
+            content = self._request_body(MAX_COOKIE_FILE_BYTES)
+        except ValueError:
+            self.send_json({"error": "Cookie content must be from 1 byte to 2 MiB"}, status=413)
+            return
+        except EOFError as exc:
+            self.send_json({"error": str(exc)}, status=400)
+            return
+        try:
+            status = replace_cookie_file(
+                getattr(self.paths, cookie_config.config_key),
+                content,
+                cookie_config.expected_domains,
+                expected_kind=kind,
+            )
+        except CookieFileError as exc:
+            self.send_json({"error": str(exc)}, status=400)
+            return
+        with closing(connect(self.db_path)) as conn, conn:
+            log_worker_queue_event(
+                conn,
+                "info",
+                f"{cookie_config.label} cookies updated via Admin upload; "
+                "authentication will be checked on the next request.",
+            )
+        self.send_json({"ok": True, "kind": kind, "status": status})
 
     def _handle_plugin_post(self, parsed: urllib.parse.ParseResult) -> None:
         suffix = parsed.path[len("/api/plugins/") :]
@@ -2140,38 +1965,14 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
         if not separator or not plugin_id or not plugin_path:
             self.send_json({"error": "Plugin route is required"}, status=404)
             return
-        if not self.headers.get("Content-Type", "").lower().startswith(
-            "application/json"
-        ):
-            self.send_json(
-                {"error": "Plugin mutations require application/json"},
-                status=415,
-            )
+        if self._content_type() != "application/json":
+            self.send_json({"error": "Plugin mutations require application/json"}, status=415)
             return
-        origin = self.headers.get("Origin", "")
-        if origin and urllib.parse.urlparse(origin).netloc != self.headers.get("Host", ""):
-            self.send_json(
-                {"error": "Cross-origin plugin mutations are not allowed"},
-                status=403,
-            )
+        if not self._local_origin():
+            self.send_json({"error": "Cross-origin plugin mutations are not allowed"}, status=403)
             return
-        try:
-            content_length = int(self.headers.get("Content-Length", "0"))
-        except ValueError:
-            content_length = 0
-        if content_length < 1 or content_length > PLUGIN_JSON_REQUEST_BYTES:
-            self.send_json(
-                {"error": "Plugin JSON body must be from 1 byte to 64 KiB"},
-                status=413,
-            )
-            return
-        try:
-            body = json.loads(self.rfile.read(content_length).decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError):
-            self.send_json({"error": "Plugin JSON body is invalid"}, status=400)
-            return
-        if not isinstance(body, dict):
-            self.send_json({"error": "Plugin JSON body must be an object"}, status=400)
+        body = self._json_request("Plugin", PLUGIN_JSON_REQUEST_BYTES)
+        if body is None:
             return
         status, payload = self.plugin_manager.handle_api(
             plugin_id,
@@ -2180,7 +1981,15 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             urllib.parse.parse_qs(parsed.query),
             body,
         )
-        self.send_json(payload, status=status)
+        self._send_plugin_json(payload, status)
+
+    def _send_plugin_json(self, payload: Any, status: int) -> None:
+        try:
+            body = plugin_json_bytes(payload)
+        except Exception:
+            self.send_json({"error": "Plugin returned an invalid JSON response"}, status=503)
+            return
+        self._send_json_bytes(body, status)
 
     def _handle_annotation_put(self, parsed: urllib.parse.ParseResult) -> None:
         match = re.fullmatch(
@@ -2190,41 +1999,14 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
         if match is None:
             self.send_json({"error": "Annotation route is invalid"}, status=404)
             return
-        if not self.headers.get("Content-Type", "").lower().startswith(
-            "application/json"
-        ):
-            self.send_json(
-                {"error": "Annotation updates require application/json"},
-                status=415,
-            )
+        if self._content_type() != "application/json":
+            self.send_json({"error": "Annotation updates require application/json"}, status=415)
             return
-        origin = self.headers.get("Origin", "")
-        if origin and urllib.parse.urlparse(origin).netloc != self.headers.get("Host", ""):
-            self.send_json(
-                {"error": "Cross-origin annotation updates are not allowed"},
-                status=403,
-            )
+        if not self._local_origin():
+            self.send_json({"error": "Cross-origin annotation updates are not allowed"}, status=403)
             return
-        try:
-            content_length = int(self.headers.get("Content-Length", "0"))
-        except ValueError:
-            content_length = 0
-        if content_length < 1 or content_length > 131_072:
-            self.send_json(
-                {"error": "Annotation JSON body must be from 1 byte to 128 KiB"},
-                status=413,
-            )
-            return
-        try:
-            body = json.loads(self.rfile.read(content_length).decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError):
-            self.send_json({"error": "Annotation JSON body is invalid"}, status=400)
-            return
-        if not isinstance(body, dict):
-            self.send_json(
-                {"error": "Annotation JSON body must be an object"},
-                status=400,
-            )
+        body = self._json_request("Annotation", 128 * 1024)
+        if body is None:
             return
         note = body.get("note", "")
         tags = body.get("tags", [])
@@ -2242,6 +2024,8 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
         try:
             try:
                 with conn:
+                    # Entering the connection alone does not start a transaction before a savepoint.
+                    conn.execute("BEGIN")
                     annotation = save_entity_annotation(
                         conn,
                         entity_kind,
@@ -2357,9 +2141,11 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             plugin_id = (params.get("plugin_id") or [""])[0]
             raw = (params.get("preferences") or [""])[0]
             try:
-                values = json.loads(raw)
+                if len(raw) > 10000:
+                    raise ValueError("Invalid plugin page preferences")
+                values = _decode_json(raw)
                 normalized = configured_plugin_page_preferences({"plugin_page_preferences": {plugin_id: values}})
-                if len(raw) > 10000 or normalized.get(plugin_id) != values or not isinstance(values, dict):
+                if normalized.get(plugin_id) != values or not isinstance(values, dict):
                     raise ValueError("Invalid plugin page preferences")
             except (ValueError, TypeError):
                 self.send_json({"error": "Invalid plugin page preferences"}, status=400)
@@ -2479,38 +2265,39 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
                     config["update_hour_minute"] = int(hour_minute)
 
             self._update_config(update_schedule)
-            UPDATE_SCHEDULER.schedule_changed(self.config_data)
+            self.scheduler.schedule_changed(self.config_data)
             self.send_json({"ok": True, "settings": self.admin_settings()})
             return
         if parsed.path == "/api/admin/advanced":
-            enabled = (params.get("enabled") or ["0"])[0].strip().lower() in {
-                "1",
-                "true",
-                "yes",
-                "on",
-            }
+            enabled = _admin_flag((params.get("enabled") or [""])[0])
+            if enabled is None:
+                self.send_json({"error": "Advanced mode must be enabled or disabled"}, status=400)
+                return
             self._update_config(
                 lambda config: config.__setitem__("admin_advanced", enabled)
             )
             self.send_json({"ok": True, "settings": self.admin_settings()})
             return
         if parsed.path == "/api/admin/archivarix-auto-retry":
-            enabled = (params.get("enabled") or [""])[0].strip().lower()
-            if enabled not in {"0", "1", "false", "true", "no", "yes", "off", "on"}:
+            retry_enabled = _admin_flag((params.get("enabled") or [""])[0])
+            if retry_enabled is None:
                 self.send_json({"error": "Auto retry must be enabled or disabled"}, status=400)
                 return
-            retry_enabled = enabled in {"1", "true", "yes", "on"}
             self._update_config(
                 lambda config: config.__setitem__("archivarix_auto_retry", retry_enabled)
             )
-            UPDATE_SCHEDULER.schedule_changed(self.config_data)
+            self.scheduler.schedule_changed(self.config_data)
             self.send_json({"ok": True, "settings": self.admin_settings()})
             return
         if parsed.path == "/api/admin/settings":
             changes: dict[str, Any] = {}
             for key in ("use_proxy", "youtube_data_api_enabled", "hide_empty_filters"):
                 if key in params:
-                    changes[key] = params[key][0].strip().lower() in {"1", "true", "yes", "on"}
+                    flag = _admin_flag(params[key][0])
+                    if flag is None:
+                        self.send_json({"error": f"{key} must be enabled or disabled"}, status=400)
+                        return
+                    changes[key] = flag
             if "week_start" in params:
                 week_start = params["week_start"][0].strip().lower()
                 if week_start not in WEEK_STARTS:
@@ -2650,7 +2437,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
                 config["archivarix_max_in_flight"] = archivarix_max_in_flight
 
             self._update_config(update_dispatch_settings)
-            WORKER_QUEUE_DISPATCHER.update_dispatch_settings(
+            self.dispatcher.update_dispatch_settings(
                 dispatch_mode,
                 job_dispatch_delay,
                 youtube_max_in_flight,
@@ -2675,82 +2462,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             parsed.path,
         )
         if plugin_enabled_match:
-            if getattr(self, "plugin_installer", None) is not None:
-                self.send_json({"error": "Use Admin package management for coordinated enable/disable"}, status=409)
-                return
-            plugin_id = plugin_enabled_match.group(1)
-            plugins = self.config_data.get("plugins")
-            plugin_config = plugins.get(plugin_id) if isinstance(plugins, dict) else None
-            if not isinstance(plugin_config, dict):
-                self.send_json(
-                    {"error": f"Plugin is not configured: {plugin_id}"},
-                    status=404,
-                )
-                return
-            enabled = (params.get("enabled") or [""])[0].strip().lower() in {
-                "1",
-                "true",
-                "yes",
-                "on",
-            }
-            previous_enabled = plugin_config.get("enabled") is True
-            if previous_enabled == enabled:
-                self.send_json(
-                    {
-                        "ok": True,
-                        "pluginId": plugin_id,
-                        "enabled": enabled,
-                        "restartScheduled": False,
-                        "service": self.service_status(),
-                    }
-                )
-                return
-            if any(
-                worker.is_alive()
-                for worker in (
-                    WORKER_QUEUE_DISPATCHER,
-                    METADATA_WORKER,
-                    PLAYLIST_SCAN_WORKER,
-                    LIVE_HISTORY_WORKER,
-                    PLACEHOLDER_RECOVERY_WORKER,
-                )
-            ):
-                self.send_json(
-                    {"error": "Stop active workers before changing plugin state"},
-                    status=409,
-                )
-                return
-            current_status = next(
-                (
-                    status
-                    for status in self.plugin_manager.statuses()
-                    if status.get("id") == plugin_id
-                ),
-                {},
-            )
-            display_name = str(current_status.get("name") or "").strip()
-            def update_plugin_state(config: dict[str, Any]) -> None:
-                plugins = config.get("plugins")
-                current_plugin = (
-                    plugins.get(plugin_id) if isinstance(plugins, dict) else None
-                )
-                if not isinstance(current_plugin, dict):
-                    raise KeyError(f"Plugin is not configured: {plugin_id}")
-                if display_name:
-                    current_plugin["name"] = display_name
-                current_plugin["enabled"] = enabled
-
-            self._update_config(update_plugin_state)
-            scheduled = self.request_restart()
-            self.send_json(
-                {
-                    "ok": True,
-                    "pluginId": plugin_id,
-                    "enabled": enabled,
-                    "restartScheduled": bool(scheduled or self.restart_pending()),
-                    "service": self.service_status(),
-                }
-            )
+            self._handle_plugin_toggle(plugin_enabled_match.group(1), params)
             return
         plugin_process_match = re.fullmatch(
             r"/api/admin/plugins/([a-z][a-z0-9_-]*)/processes/"
@@ -2758,376 +2470,387 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             parsed.path,
         )
         if plugin_process_match:
-            plugin_id, worker_id = plugin_process_match.groups()
-            conn = connect(self.db_path)
-            try:
-                with conn:
-                    try:
-                        queue = self.plugin_manager.enqueue_process(
-                            conn,
-                            plugin_id,
-                            worker_id,
-                            params,
-                            manual=True,
-                        )
-                    except LookupError as exc:
-                        self.send_json({"error": str(exc)}, status=404)
-                        return
-                    except (RuntimeError, TypeError, ValueError) as exc:
-                        self.send_json({"error": str(exc)}, status=400)
-                        return
-            finally:
-                conn.close()
-            dispatcher = self._start_worker_queue()
-            self.send_json(
-                {"ok": True, "queue": queue, "dispatcher": dispatcher}
-            )
+            self._handle_plugin_process(*plugin_process_match.groups(), params)
             return
-        if parsed.path == "/api/admin/initialize":
+
+        path = parsed.path
+        if path == "/api/admin/initialize":
             self._handle_initialize()
-            return
-        if parsed.path == "/api/admin/update/start":
-            result = enqueue_library_update(
-                self.db_path,
-                self.cookie_file,
-                self.video_thumbs,
-                self.config_data,
-                plugin_manager=getattr(self, "plugin_manager", None),
-            )
-            queued_at = utc_now()
-            UPDATE_SCHEDULER.record_update_result(
-                result.get("queue") or {},
-                scheduled=False,
-                queued_at=queued_at,
-            )
-            result["queue"] = {
-                **(result.get("queue") or {}),
-                "source": "manual",
-                "queuedAt": queued_at,
-            }
-            self.send_json({"ok": True, **result})
-            return
-        if parsed.path == "/api/admin/metadata/start":
+        elif path == "/api/admin/update/start":
+            self._handle_update_start()
+        elif path == "/api/admin/metadata/start":
             self._handle_metadata_start(params)
-            return
-        if parsed.path == "/api/admin/clips/discover":
-            conn = connect(self.db_path)
-            try:
-                with conn:
-                    subject_key = enqueue_clip_item(
-                        conn,
-                        task_type="discover",
-                        mode="all",
-                        priority=0,
-                        manual=True,
-                    )
-            finally:
-                conn.close()
-            dispatcher = self._start_worker_queue()
-            self.send_json(
-                {
-                    "ok": True,
-                    "subject_key": subject_key,
-                    "dispatcher": dispatcher,
-                }
-            )
-            return
-        if parsed.path == "/api/admin/feature-backfill/start":
+        elif path == "/api/admin/clips/discover":
+            self._handle_clip_discovery()
+        elif path == "/api/admin/feature-backfill/start":
             self._handle_feature_backfill_start(params)
-            return
-        if parsed.path == "/api/admin/queue/add-target":
-            target = (params.get("target") or [""])[0]
-            conn = connect(self.db_path)
-            try:
-                with conn:
-                    try:
-                        result = enqueue_worker_queue_target(conn, target)
-                    except ValueError as exc:
-                        self.send_json({"error": str(exc)}, status=400)
-                        return
-                    video_id = result.get("video_id", "")
-                    plugin_queue = (
-                        self.plugin_manager.enqueue_hook(
-                            conn,
-                            "video_scan",
-                            {"video_id": [video_id]},
-                            manual=True,
-                        )
-                        if video_id
-                        else []
-                    )
-                self.send_json(
-                    {"ok": True, **result, "pluginQueue": plugin_queue}
-                )
-            finally:
-                conn.close()
-            return
-        if parsed.path == "/api/admin/queue/rebuild":
-            if (
-                WORKER_QUEUE_DISPATCHER.is_running()
-                or METADATA_WORKER.is_running()
-                or PLAYLIST_SCAN_WORKER.is_running()
-                or LIVE_HISTORY_WORKER.is_running()
-            ):
-                self.send_json({"error": "Stop active workers before rebuilding the queue"}, status=409)
-                return
-            conn = connect(self.db_path)
-            try:
-                with conn:
-                    queue = rebuild_library_queue(conn, self.config_data)
-                self.send_json(
-                    {
-                        "ok": True,
-                        "cleared": queue["cleared"],
-                        "clearedByType": queue["cleared_by_type"],
-                        "preserved": queue["preserved"],
-                        "preservedByType": queue["preserved_by_type"],
-                        "metadata": {
-                            "cleared": queue["cleared_by_type"].get("metadata", 0),
-                            "inserted": queue["metadata"],
-                        },
-                        "playlists": {
-                            "cleared": queue["cleared_by_type"].get("playlist", 0),
-                            "inserted": queue["playlist_scans"],
-                        },
-                        "history": queue["history"],
-                        "account": queue["account"],
-                        "clips": queue["clips"],
-                        "discovery": queue["discovery"],
-                        "started": False,
-                    }
-                )
-            finally:
-                conn.close()
-            return
-        if parsed.path == "/api/admin/queue/clear":
-            if (
-                WORKER_QUEUE_DISPATCHER.is_running()
-                or METADATA_WORKER.is_running()
-                or PLAYLIST_SCAN_WORKER.is_running()
-                or LIVE_HISTORY_WORKER.is_running()
-            ):
-                self.send_json({"error": "Stop active workers before clearing the queue"}, status=409)
-                return
-            conn = connect(self.db_path)
-            try:
-                with conn:
-                    cleared = clear_worker_queue(conn)
-            finally:
-                conn.close()
-            self.send_json({"ok": True, "cleared": cleared})
-            return
-        if parsed.path == "/api/admin/queue/remove":
-            try:
-                queue_id = int((params.get("queue_id") or ["0"])[0] or 0)
-            except ValueError:
-                queue_id = 0
-            if not queue_id:
-                self.send_json({"error": "Missing queue_id"}, status=400)
-                return
-            conn = connect(self.db_path)
-            try:
-                with conn:
-                    removed = remove_worker_queue_entry(conn, queue_id)
-            finally:
-                conn.close()
-            self.send_json({"ok": removed, "removed": removed})
-            return
-        if parsed.path in {"/api/admin/queue/start", "/api/admin/queue/resume"}:
-            resume_holds = (
-                parsed.path.endswith("/resume")
-                or params.get("resume_holds") == ["1"]
-                or params.get("resume_youtube") == ["1"]
-            )
-            dispatcher = self._start_worker_queue(resume_holds=resume_holds)
-            if (
-                dispatcher.get("blocked")
-                and not resume_holds
-                and params.get("automatic") != ["1"]
-                and (self.headers.get("Origin") or self.headers.get("Sec-Fetch-Site") == "same-origin")
-            ):
-                # Older Admin tabs used the same URL as automatic starts.
-                self.send_json({
-                    "error": f"{dispatcher['message']} Reload Admin before using Start queue.",
-                    "dispatcher": dispatcher,
-                }, status=409)
-                return
-            self.send_json({"ok": True, "dispatcher": dispatcher})
-            return
-        if parsed.path == "/api/admin/archivarix/retry":
+        elif path == "/api/admin/queue/add-target":
+            self._handle_queue_target(params)
+        elif path == "/api/admin/queue/rebuild":
+            self._handle_queue_rebuild()
+        elif path == "/api/admin/queue/clear":
+            self._handle_queue_clear()
+        elif path == "/api/admin/queue/remove":
+            self._handle_queue_remove(params)
+        elif path == BOUND_QUEUE_START:
+            self._start_bound_queue()
+        elif path in {"/api/admin/queue/start", "/api/admin/queue/resume"}:
+            self._handle_queue_start(path, params)
+        elif path == "/api/admin/archivarix/retry":
             result = retry_archivarix_queue(
-                self.db_path,
-                self.cookie_file,
-                self.video_thumbs,
+                self.paths,
                 self.config_data,
+                queue_dispatcher=self.dispatcher,
                 plugin_manager=self.plugin_manager,
             )
             self.send_json({"ok": True, **result})
+        elif path == "/api/admin/proxy/retry":
+            self._handle_proxy_retry()
+        elif path == "/api/admin/queue/stop":
+            result = self.dispatcher.request_stop()
+            self.send_json({"ok": True, **result})
+        elif path == "/api/admin/playlists/start":
+            self._handle_playlist_scan_start(params)
+        elif path == "/api/admin/playlists/reconcile":
+            self._handle_playlist_reconciliation()
+        elif path == "/api/admin/live-history/start":
+            self._handle_history_fetch_start("recent")
+        elif path == "/api/admin/live-history/verify":
+            self._handle_history_fetch_start("verify")
+        elif path == "/api/admin/history/import-takeout":
+            self._handle_takeout_import()
+        elif path == "/api/admin/history/reconcile":
+            with self._history_write() as (conn, timezone_name):
+                stats = rebuild_history_reconciliation(conn, timezone_name)
+            self.send_json({"ok": True, **stats})
+        else:
+            self.send_error(404, "Not found")
+
+    def _handle_plugin_toggle(self, plugin_id: str, params: dict[str, list[str]]) -> None:
+        if getattr(self, "plugin_installer", None) is not None:
+            self.send_json({"error": "Use Admin package management for coordinated enable/disable"}, status=409)
             return
-        if parsed.path == "/api/admin/proxy/retry":
-            conn = connect(self.db_path)
-            try:
-                with conn:
-                    was_blocked = external_service_block(conn, "proxy")["blocked"]
-                    log_worker_queue_event(
-                        conn,
-                        "info",
-                        "Proxy retry requested; restarting the worker queue.",
-                    )
-            finally:
-                conn.close()
-            dispatcher = self._start_worker_queue()
-            conn = connect(self.db_path)
-            try:
-                proxy_block = external_service_block(conn, "proxy")
-            finally:
-                conn.close()
+        plugins = self.config_data.get("plugins")
+        plugin_config = plugins.get(plugin_id) if isinstance(plugins, dict) else None
+        if not isinstance(plugin_config, dict):
+            self.send_json(
+                {"error": f"Plugin is not configured: {plugin_id}"},
+                status=404,
+            )
+            return
+        enabled = (params.get("enabled") or [""])[0].strip().lower() in {
+            "1",
+            "true",
+            "yes",
+            "on",
+        }
+        previous_enabled = plugin_config.get("enabled") is True
+        if previous_enabled == enabled:
             self.send_json(
                 {
-                    "ok": not bool(dispatcher.get("blocked")),
-                    "cleared": bool(was_blocked and not proxy_block["blocked"]),
-                    "proxyBlock": proxy_block,
-                    "dispatcher": dispatcher,
+                    "ok": True,
+                    "pluginId": plugin_id,
+                    "enabled": enabled,
+                    "restartScheduled": False,
+                    "service": self.service_status(),
                 }
             )
             return
-        if parsed.path == "/api/admin/queue/stop":
-            result = {
-                "dispatcher": WORKER_QUEUE_DISPATCHER.stop(),
-                "metadata": METADATA_WORKER.stop(),
-                "playlists": PLAYLIST_SCAN_WORKER.stop(),
-                "history": LIVE_HISTORY_WORKER.stop(),
+        if self.dispatcher.is_alive():
+            self.send_json(
+                {"error": "Stop active workers before changing plugin state"},
+                status=409,
+            )
+            return
+        current_status = next(
+            (
+                status
+                for status in self.plugin_manager.statuses()
+                if status.get("id") == plugin_id
+            ),
+            {},
+        )
+        display_name = str(current_status.get("name") or "").strip()
+
+        def update_plugin_state(config: dict[str, Any]) -> None:
+            plugins = config.get("plugins")
+            current_plugin = (
+                plugins.get(plugin_id) if isinstance(plugins, dict) else None
+            )
+            if not isinstance(current_plugin, dict):
+                raise KeyError(f"Plugin is not configured: {plugin_id}")
+            if display_name:
+                current_plugin["name"] = display_name
+            current_plugin["enabled"] = enabled
+
+        try:
+            self._update_config(update_plugin_state)
+        except KeyError:
+            self.send_json({"error": f"Plugin is not configured: {plugin_id}"}, status=404)
+            return
+        scheduled = self.request_restart()
+        self.send_json(
+            {
+                "ok": True,
+                "pluginId": plugin_id,
+                "enabled": enabled,
+                "restartScheduled": bool(scheduled or self.restart_pending()),
+                "service": self.service_status(),
             }
-            self.send_json({"ok": True, **result})
+        )
+
+    def _handle_plugin_process(
+        self, plugin_id: str, worker_id: str, params: dict[str, list[str]],
+    ) -> None:
+        try:
+            with self._transaction() as conn:
+                queue = self.plugin_manager.enqueue_process(conn, plugin_id, worker_id, params, manual=True)
+        except LookupError as exc:
+            self.send_json({"error": str(exc)}, status=404)
             return
-        if parsed.path == "/api/admin/playlists/start":
-            self._handle_playlist_scan_start(params)
+        except (RuntimeError, TypeError, ValueError) as exc:
+            self.send_json({"error": str(exc)}, status=400)
             return
-        if parsed.path == "/api/admin/playlists/reconcile":
-            conn = connect(self.db_path)
-            run_id = uuid.uuid4().hex
-            started_at = utc_now()
+        dispatcher = self._start_worker_queue()
+        self.send_json({"ok": True, "queue": queue, "dispatcher": dispatcher})
+
+    def _handle_update_start(self) -> None:
+        result = enqueue_library_update(
+            self.paths,
+            self.config_data,
+            queue_dispatcher=self.dispatcher,
+            plugin_manager=getattr(self, "plugin_manager", None),
+        )
+        queued_at = utc_now()
+        self.scheduler.record_update_result(
+            result.get("queue") or {},
+            scheduled=False,
+            queued_at=queued_at,
+        )
+        result["queue"] = {
+            **(result.get("queue") or {}),
+            "source": "manual",
+            "queuedAt": queued_at,
+        }
+        self.send_json({"ok": True, **result})
+
+    def _handle_clip_discovery(self) -> None:
+        subject_key, dispatcher = self._enqueue_and_start(
+            lambda conn: enqueue_clip_item(conn, task_type="discover", mode="all", priority=0, manual=True)
+        )
+        self.send_json({"ok": True, "subject_key": subject_key, "dispatcher": dispatcher})
+
+    def _handle_queue_target(self, params: dict[str, list[str]]) -> None:
+        target = (params.get("target") or [""])[0]
+        with self._transaction() as conn:
             try:
-                with conn:
-                    runs = WorkerRunRecorder(conn, "playlist")
-                    runs.start(
-                        run_id,
-                        message="Playlist reconciliation started",
-                        started_at=started_at,
-                        requested_limit=0,
-                    )
-                    log_playlist_scan_event(conn, run_id, "info", "Playlist reconciliation started")
-                    stats = rebuild_playlist_reconciliation(conn)
-                    message = (
-                        f"Playlist reconciliation complete: {stats['rows']} rows, "
-                        f"{stats['inferred']} inferred, {stats['ambiguous']} ambiguous"
-                    )
-                    runs.finish(
-                        run_id,
-                        status="complete",
-                        message=message,
-                        total=stats["playlists"],
-                        processed=stats["playlists"],
-                        found=stats["inferred"],
-                        failed=0,
-                    )
-                    log_playlist_scan_event(conn, run_id, "info", message)
-            finally:
-                conn.close()
-            self.send_json({"ok": True, "run_id": run_id, **stats})
-            return
-        if parsed.path == "/api/admin/live-history/start":
-            self._handle_history_fetch_start("recent")
-            return
-        if parsed.path == "/api/admin/live-history/verify":
-            self._handle_history_fetch_start("verify")
-            return
-        if parsed.path == "/api/admin/history/import-takeout":
-            try:
-                ensure_directory(self.takeout_dir)
-            except OSError as exc:
-                self.send_json({"error": f"Could not create Takeout directory: {exc}"}, status=500)
-                return
-            run_id = uuid.uuid4().hex
-            started_at = utc_now()
-            conn = connect(self.db_path)
-            try:
-                with conn:
-                    WorkerRunRecorder(conn, "history").start(
-                        run_id,
-                        message="Takeout directory import started",
-                        started_at=started_at,
-                        requested_limit=0,
-                    )
-                    log_live_history_event(conn, run_id, "info", "Takeout directory import started")
-            finally:
-                conn.close()
-            try:
-                import_stats = import_history(
-                    argparse.Namespace(
-                        db=str(self.db_path),
-                        takeout=str(self.takeout_dir),
-                        history_key="",
-                        config_data=self.config_data,
-                    )
-                )
-            except SystemExit as exc:
-                message = str(exc)
-                conn = connect(self.db_path)
-                try:
-                    with conn:
-                        WorkerRunRecorder(conn, "history").finish(
-                            run_id,
-                            status="error",
-                            message=message,
-                            failed=1,
-                        )
-                        log_live_history_event(conn, run_id, "error", message)
-                finally:
-                    conn.close()
+                result = enqueue_worker_queue_target(conn, target)
+            except ValueError as exc:
                 self.send_json({"error": str(exc)}, status=400)
                 return
-            message = takeout_import_message(import_stats)
-            conn = connect(self.db_path)
-            try:
-                with conn:
-                    WorkerRunRecorder(conn, "history").finish(
-                        run_id,
-                        status="complete",
-                        message=message,
-                        total=import_stats["total_watch_rows"],
-                        processed=import_stats["total_watch_rows"],
-                        found=import_stats["inserted_watch_rows"],
-                        skipped=import_stats["duplicate_watch_rows"],
-                    )
-                    log_live_history_event(conn, run_id, "info", message)
-            finally:
-                conn.close()
-            self.send_json({"ok": True, "run_id": run_id, "message": message, **import_stats})
+            video_id = result.get("video_id", "")
+            plugin_queue = (
+                self.plugin_manager.enqueue_hook(
+                    conn,
+                    "video_scan",
+                    {"video_id": [video_id]},
+                    manual=True,
+                )
+                if video_id
+                else []
+            )
+        self.send_json({"ok": True, **result, "pluginQueue": plugin_queue})
+
+    def _handle_queue_rebuild(self) -> None:
+        if self.dispatcher.is_alive():
+            self.send_json({"error": "Stop active workers before rebuilding the queue"}, status=409)
             return
-        if parsed.path == "/api/admin/history/reconcile":
-            conn = connect(self.db_path)
-            try:
-                with conn:
-                    stats = rebuild_history_reconciliation(conn, effective_display_timezone(self.config_data))
-            finally:
-                conn.close()
-            self.send_json({"ok": True, **stats})
+        with self._transaction() as conn:
+            queue = rebuild_library_queue(conn, self.config_data)
+        self.send_json(
+            {
+                "ok": True,
+                "cleared": queue["cleared"],
+                "clearedByType": queue["cleared_by_type"],
+                "preserved": queue["preserved"],
+                "preservedByType": queue["preserved_by_type"],
+                "metadata": {
+                    "cleared": queue["cleared_by_type"].get("metadata", 0),
+                    "inserted": queue["metadata"],
+                },
+                "playlists": {
+                    "cleared": queue["cleared_by_type"].get("playlist", 0),
+                    "inserted": queue["playlist_scans"],
+                },
+                "history": queue["history"],
+                "account": queue["account"],
+                "clips": queue["clips"],
+                "discovery": queue["discovery"],
+                "started": False,
+            }
+        )
+
+    def _handle_queue_clear(self) -> None:
+        if self.dispatcher.is_alive():
+            self.send_json({"error": "Stop active workers before clearing the queue"}, status=409)
             return
-        self.send_error(404, "Not found")
+        with self._transaction() as conn:
+            cleared = clear_worker_queue(conn)
+        self.send_json({"ok": True, "cleared": cleared})
+
+    def _handle_queue_remove(self, params: dict[str, list[str]]) -> None:
+        queue_id = _queue_integer(params, "queue_id")
+        if not queue_id:
+            self.send_json({"error": "Missing queue_id"}, status=400)
+            return
+        with self._transaction() as conn:
+            removed = remove_worker_queue_entry(conn, queue_id)
+        self.send_json({"ok": removed, "removed": removed})
+
+    def _handle_queue_start(self, path: str, params: dict[str, list[str]]) -> None:
+        resume_holds = (
+            path.endswith("/resume")
+            or params.get("resume_holds") == ["1"]
+            or params.get("resume_youtube") == ["1"]
+        )
+        dispatcher = self._start_worker_queue(resume_holds=resume_holds)
+        if (
+            dispatcher.get("blocked")
+            and not resume_holds
+            and params.get("automatic") != ["1"]
+            and (self.headers.get("Origin") or self.headers.get("Sec-Fetch-Site") == "same-origin")
+        ):
+            # Older Admin tabs used the same URL as automatic starts.
+            self.send_json({
+                "error": f"{dispatcher['message']} Reload Admin before using Start queue.",
+                "dispatcher": dispatcher,
+            }, status=409)
+            return
+        self.send_json({"ok": True, "dispatcher": dispatcher})
+
+    def _handle_proxy_retry(self) -> None:
+        with self._transaction() as conn:
+            was_blocked = external_service_block(conn, "proxy")["blocked"]
+            log_worker_queue_event(
+                conn,
+                "info",
+                "Proxy retry requested; restarting the worker queue.",
+            )
+        dispatcher = self._start_worker_queue()
+        with closing(connect(self.db_path)) as conn:
+            proxy_block = external_service_block(conn, "proxy")
+        self.send_json(
+            {
+                "ok": not bool(dispatcher.get("blocked")),
+                "cleared": bool(was_blocked and not proxy_block["blocked"]),
+                "proxyBlock": proxy_block,
+                "dispatcher": dispatcher,
+            }
+        )
+
+    def _handle_playlist_reconciliation(self) -> None:
+        with self._transaction() as conn:
+            run_id = uuid.uuid4().hex
+            started_at = utc_now()
+            runs = WorkerRunRecorder(conn, "playlist")
+            runs.start(
+                run_id,
+                message="Playlist reconciliation started",
+                started_at=started_at,
+                requested_limit=0,
+            )
+            log_playlist_scan_event(conn, run_id, "info", "Playlist reconciliation started")
+            stats = rebuild_playlist_reconciliation(conn)
+            message = (
+                f"Playlist reconciliation complete: {stats['rows']} rows, "
+                f"{stats['inferred']} inferred, {stats['ambiguous']} ambiguous"
+            )
+            runs.finish(
+                run_id,
+                status="complete",
+                message=message,
+                total=stats["playlists"],
+                processed=stats["playlists"],
+                found=stats["inferred"],
+                failed=0,
+            )
+            log_playlist_scan_event(conn, run_id, "info", message)
+        self.send_json({"ok": True, "run_id": run_id, **stats})
+
+    def _handle_takeout_import(self) -> None:
+        try:
+            ensure_directory(self.takeout_dir)
+        except OSError as exc:
+            self.send_json({"error": f"Could not create Takeout directory: {exc}"}, status=500)
+            return
+        run_id = uuid.uuid4().hex
+        started_at = utc_now()
+        with self._transaction() as conn:
+            WorkerRunRecorder(conn, "history").start(
+                run_id,
+                message="Takeout directory import started",
+                started_at=started_at,
+                requested_limit=0,
+            )
+            log_live_history_event(conn, run_id, "info", "Takeout directory import started")
+        try:
+            import_stats = import_history(
+                argparse.Namespace(
+                    db=str(self.db_path),
+                    takeout=str(self.takeout_dir),
+                    history_key="",
+                    config_data=self.config_data,
+                )
+            )
+        except Exception as exc:
+            source_error = isinstance(exc, TakeoutSourceError)
+            message = str(exc) if source_error else f"Takeout import failed ({type(exc).__name__})"
+            with self._transaction() as conn:
+                WorkerRunRecorder(conn, "history").finish(
+                    run_id,
+                    status="error",
+                    message=message,
+                    failed=1,
+                )
+                log_live_history_event(conn, run_id, "error", message)
+            self.send_json({"error": message}, status=400 if source_error else 500)
+            return
+        message = takeout_import_message(import_stats)
+        with self._transaction() as conn:
+            WorkerRunRecorder(conn, "history").finish(
+                run_id,
+                status="complete",
+                message=message,
+                total=import_stats["total_watch_rows"],
+                processed=import_stats["total_watch_rows"],
+                found=import_stats["inserted_watch_rows"],
+                skipped=import_stats["duplicate_watch_rows"],
+            )
+            log_live_history_event(conn, run_id, "info", message)
+        self.send_json({"ok": True, "run_id": run_id, "message": message, **import_stats})
+
+    def _start_bound_queue(self) -> None:
+        service = self.service_status()
+        if service["status"] != "running":
+            self.send_json({"error": "Queue target changed or is restarting"}, status=409)
+            return
+        self.send_json({"ok": True, "service": service, "dispatcher": self._start_worker_queue()})
+
+    def _reject_paused_write(self) -> bool:
+        installer = getattr(self, "plugin_installer", None)
+        if not installer or not installer.maintenance():
+            return False
+        self.close_connection = True
+        self.send_json({"error": "Plugin maintenance is pausing mutations; try again after restart"}, status=409)
+        return True
 
     def do_POST(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
         params = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
-        installer = getattr(self, "plugin_installer", None)
         if parsed.path == "/api/admin/plugin-packages":
             self._handle_package_post()
             return
-        if installer and installer.maintenance() and parsed.path not in {
-            "/api/admin/queue/stop", "/api/admin/service/restart",
-        }:
-            self.close_connection = True
-            self.send_json({"error": "Plugin maintenance is pausing mutations; try again after restart"}, status=409)
+        if parsed.path not in {"/api/admin/queue/stop", "/api/admin/service/restart"} and self._reject_paused_write():
             return
         if parsed.path.startswith("/api/plugins/"):
             self._handle_plugin_post(parsed)
@@ -3148,19 +2871,23 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
 
     def _handle_package_post(self) -> None:
         installer = self.plugin_installer
-        origin = urllib.parse.urlsplit(self.headers.get("Origin", ""))
         if (not installer or self.headers.get("X-YT-Library-Admin") != "1"
                 or not secrets.compare_digest(self.headers.get("X-YT-Library-Token", ""), installer.token)
-                or origin.scheme not in {"http", "https"} or origin.netloc != self.headers.get("Host")
+                or not self._local_origin(required=True)
                 or self.headers.get("Sec-Fetch-Site", "same-origin") not in {"same-origin", "none"}):
             self.close_connection = True
             self.send_json({"error": "Same-origin Admin token required"}, status=403)
             return
         try:
-            length = int(self.headers.get("Content-Length", "0"))
-            if not 0 < length <= 4096 or self.headers.get("Content-Type", "").split(";")[0] != "application/json":
+            if not installer.supported():
+                raise PackageError("Manage packages from the standard configured service in this checkout's .venv")
+            if self._content_type() != "application/json":
                 raise ValueError("Expected a bounded JSON request")
-            payload = json.loads(self.rfile.read(length))
+            try:
+                data = self._request_body(4096)
+            except (ValueError, EOFError) as exc:
+                raise ValueError("Expected a complete bounded JSON request") from exc
+            payload = _decode_json(data)
             if not isinstance(payload, dict):
                 raise ValueError("Expected an object")
             if payload == {"action": "refresh"}:
@@ -3181,6 +2908,8 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             self.send_json({"error": message}, status=409)
 
     def do_PUT(self) -> None:
+        if self._reject_paused_write():
+            return
         parsed = urllib.parse.urlparse(self.path)
         if parsed.path.startswith("/api/annotations/"):
             self._handle_annotation_put(parsed)
@@ -3188,8 +2917,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
         self.send_error(404, "Not found")
 
     def do_DELETE(self) -> None:
-        if getattr(self, "plugin_installer", None) and self.plugin_installer.maintenance():
-            self.send_json({"error": "Plugin maintenance is pausing settings mutations"}, status=409)
+        if self._reject_paused_write():
             return
         parsed = urllib.parse.urlparse(self.path)
         if parsed.path != "/api/settings/timezone":
@@ -3205,6 +2933,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             {
                 "displayTimezone": timezone_name,
                 "appVersion": __version__,
+                "libraryId": self.library_id,
                 **({"browserSections": BROWSER_SECTIONS} if template == INDEX_HTML else {}),
                 **self.layout_settings(),
             },
@@ -3212,12 +2941,14 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
         )
         scripts = (
             f"<script>window.YT_LIBRARY_CONFIG={config};</script>"
+            '<script src="/library-client.js"></script>'
             '<script src="/timezone.js"></script>'
             '<script src="/video-card.js"></script>'
             '<script src="/collection-card.js"></script>'
             '<script src="/entity-card-extensions.js"></script>'
             '<script src="/search-result-presentations.js"></script>'
             '<script src="/history-workflow.js"></script>'
+            '<script src="/browser-state.js"></script>'
         )
         shell = template.replace("{{YTL_VERSION}}", __version__)
         shell = shell.replace("{{YTL_TITLE_SUFFIX}}", " - {{YTL_HEADING}}" if view_label else "")
@@ -3290,7 +3021,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             "updateFrequency": configured_update_frequency(self.config_data),
             "updateHourMinute": configured_update_hour_minute(self.config_data),
             "updateTime": configured_update_time(self.config_data),
-            "updateSchedule": UPDATE_SCHEDULER.status(self.config_data),
+            "updateSchedule": self.scheduler.status(self.config_data),
             "archivarixAutoRetry": configured_archivarix_auto_retry(self.config_data),
             "youtubeDataApiEnabled": configured_youtube_data_api_enabled(self.config_data),
             "adminAdvanced": configured_admin_advanced(self.config_data),
@@ -3299,27 +3030,30 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
     def youtube_oauth_status(self) -> dict[str, Any]:
         from .youtube_data_api import youtube_oauth_status
         return youtube_oauth_status(
-            config_path(self.config_data, "youtube_oauth_token"),
+            self.paths.youtube_oauth_token,
             enabled=configured_youtube_data_api_enabled(self.config_data),
         )
 
     def service_status(self) -> dict[str, Any]:
         return {
             "version": __version__,
+            "libraryId": self.library_id,
             "status": "restarting" if self.restart_pending() else "running",
             "pid": os.getpid(),
             "startedAt": self.service_started_at,
             "serverTime": utc_timestamp(datetime.now(timezone.utc)),
         }
 
-    def send_json(self, data: Any, status: int = 200) -> None:
+    def send_json(
+        self, data: Any, status: int = 200, *, headers: tuple[tuple[str, str], ...] = (),
+    ) -> None:
         body = json.dumps(data, ensure_ascii=False).encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+        self._send_json_bytes(body, status, headers=headers)
+
+    def _send_json_bytes(
+        self, body: bytes, status: int, *, headers: tuple[tuple[str, str], ...] = (),
+    ) -> None:
+        self._send_bytes(body, "application/json; charset=utf-8", cache_control="no-store", status=status, headers=headers)
 
     def send_sse(self, event: str, data: Any, event_id: int | None = None) -> None:
         payload = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
@@ -3331,127 +3065,48 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
         self.wfile.write("".join(parts).encode("utf-8"))
         self.wfile.flush()
 
-    def stream_worker_queue_events(self) -> None:
-        self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-        self.send_header("Cache-Control", "no-cache, no-transform")
-        self.send_header("Connection", "keep-alive")
-        self.send_header("X-Accel-Buffering", "no")
-        self.end_headers()
-
-        conn = connect(self.db_path)
+    def _stream_admin_events(self, stream: QueueEvents | LogEvents) -> None:
         try:
-            conn.execute("BEGIN")
-            cursor = worker_queue_event_cursor(conn)
-            rows = [dict(row) for row in worker_queue_rows(conn)]
-            total = len(rows)
-            conn.commit()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache, no-transform")
+            self.send_header("Connection", "keep-alive")
+            self.send_header("X-Accel-Buffering", "no")
+            self.end_headers()
 
-            self.send_sse("queue_reset", {"total": total}, cursor)
-            for offset in range(0, total, 250):
-                self.send_sse(
-                    "queue_snapshot",
-                    {"rows": rows[offset : offset + 250], "total": total},
-                    cursor,
-                )
-            self.send_sse("queue_ready", {"total": total}, cursor)
-
-            last_heartbeat = time.monotonic()
-            while True:
-                events = worker_queue_events_after(conn, cursor, limit=500)
-                if events:
-                    latest_by_queue: dict[int, sqlite3.Row] = {}
-                    for row in events:
-                        latest_by_queue[int(row["queue_id"])] = row
-                    cursor = int(events[-1]["event_id"])
-                    removals = [
-                        queue_id
-                        for queue_id, row in latest_by_queue.items()
-                        if row["operation"] == "remove"
-                    ]
-                    upsert_ids = [
-                        queue_id
-                        for queue_id, row in latest_by_queue.items()
-                        if row["operation"] != "remove"
-                    ]
-                    upserts = [dict(row) for row in worker_queue_rows_by_id(conn, upsert_ids)]
-                    existing_ids = {int(row["queue_id"]) for row in upserts}
-                    removals.extend(queue_id for queue_id in upsert_ids if queue_id not in existing_ids)
-                    self.send_sse(
-                        "queue_delta",
-                        {
-                            "upserts": upserts,
-                            "removals": sorted(set(removals)),
-                            "total": worker_queue_count(conn),
-                        },
-                        cursor,
-                    )
-                    last_heartbeat = time.monotonic()
-                    continue
-                if time.monotonic() - last_heartbeat >= 15:
-                    self.wfile.write(b": keep-alive\n\n")
-                    self.wfile.flush()
-                    last_heartbeat = time.monotonic()
-                time.sleep(0.5)
+            with closing(connect(self.db_path)) as conn:
+                last_heartbeat = time.monotonic()
+                while not self.stream_stop.is_set():
+                    with conn:
+                        conn.execute("BEGIN")
+                        frames = stream.poll(conn)
+                    if frames:
+                        for frame in frames:
+                            if self.stream_stop.is_set():
+                                return
+                            self.send_sse(*frame)
+                        last_heartbeat = time.monotonic()
+                        continue
+                    if time.monotonic() - last_heartbeat >= 15:
+                        self.wfile.write(b": keep-alive\n\n")
+                        self.wfile.flush()
+                        last_heartbeat = time.monotonic()
+                    self.stream_stop.wait(0.5)
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             return
         finally:
-            conn.close()
+            self.close_connection = True
+
+    def stream_worker_queue_events(self) -> None:
+        self._stream_admin_events(QueueEvents())
 
     def stream_worker_log_events(self) -> None:
-        self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-        self.send_header("Cache-Control", "no-cache, no-transform")
-        self.send_header("Connection", "keep-alive")
-        self.send_header("X-Accel-Buffering", "no")
-        self.end_headers()
-
-        conn = connect(self.db_path)
-        try:
-            cursors = worker_log_cursors(conn)
-            self.send_sse(
-                "log_reset",
-                {"cursors": cursors},
-            )
-
-            last_heartbeat = time.monotonic()
-            while True:
-                logs = worker_logs_after(conn, cursors, limit=500)
-                if any(logs.values()):
-                    for name, rows in logs.items():
-                        if rows:
-                            cursors[name] = int(rows[-1]["id"])
-                    self.send_sse(
-                        "log_delta",
-                        {
-                            **{name: [dict(row) for row in rows] for name, rows in logs.items()},
-                            "cursors": cursors,
-                        },
-                    )
-                    last_heartbeat = time.monotonic()
-                    continue
-                if time.monotonic() - last_heartbeat >= 15:
-                    self.wfile.write(b": keep-alive\n\n")
-                    self.wfile.flush()
-                    last_heartbeat = time.monotonic()
-                time.sleep(0.5)
-        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
-            return
-        finally:
-            conn.close()
+        params = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+        self._stream_admin_events(LogEvents(display_rows=params.get("view") == ["rows"]))
 
     def translate_path(self, path: str) -> str:
-        path = urllib.parse.urlparse(path).path
-        path = posixpath.normpath(urllib.parse.unquote(path))
-        parts = [part for part in path.split("/") if part and part not in {".", ".."}]
-        result = ROOT
-        for part in parts:
-            result /= part
-        config = getattr(self, "config_data", {})
-        data_root = config_path({"plugin_data_directory": "plugin-data", **config}, "plugin_data_directory").resolve()
-        if result.resolve().is_relative_to(ROOT / ".plugin-manager") or result.resolve().is_relative_to(data_root):
-            return str(ROOT / ".not-a-served-plugin-resource")
-        return str(result)
+        """SimpleHTTPRequestHandler uses this for both file GET and HEAD. Empty means no file."""
+        return resolve_thumbnail(path, self.paths, ROOT)
 
     def log_message(self, format: str, *args: Any) -> None:
         sys.stderr.write("%s - %s\n" % (self.log_date_time_string(), format % args))
@@ -3464,45 +3119,10 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             super().log_request(code, size)
 
 
-def serve(args: argparse.Namespace) -> None:
-    db_path = Path(args.db)
-    ensure_config_file(args.config_data)
-    configure_request_pacing(args.config_data)
-    migrate_database(db_path)
-    conn = connect(db_path)
-    try:
-        conn.execute("SELECT 1 FROM playlists LIMIT 1")
-        with conn:
-            clear_external_service_block(conn, "rate_limit")
-    except sqlite3.OperationalError as exc:
-        raise SystemExit(f"Database schema migration failed: {exc}") from exc
-    finally:
-        conn.close()
-    reconcile_worker_runs(
-        db_path,
-        METADATA_WORKER,
-        PLAYLIST_SCAN_WORKER,
-        LIVE_HISTORY_WORKER,
-        PLACEHOLDER_RECOVERY_WORKER,
-    )
-    plugin_manager = PluginManager(
-        args.config_data,
-        db_path=db_path,
-        youtube_cookie_file=Path(args.cookies),
-        my_activity_cookie_file=config_path(args.config_data, "my_activity_cookies"),
-        proxy_url=configured_proxy(args.config_data),
-    )
-    config_store = ConfigStore(args.config_data)
-    plugin_installer = Installer()
-    plugin_installer.running_config_matches_controller = (
-        Path(str(args.config_data.get("_config_path"))).resolve() == ROOT / "yt_library.config.json"
-        and args.host == args.config_data.get("host")
-        and int(args.port) == int(args.config_data.get("port", 8765))
-        and db_path.resolve() == config_path(args.config_data, "database").resolve()
-    )
-    service_started_at = utc_now()
+def serve(args: argparse.Namespace, *, plugin_installer: Installer) -> None:
+    paths: LibraryPaths = args.paths
+    library_id = paths.routing_id()
     restart_requested = threading.Event()
-    server: http.server.ThreadingHTTPServer | None = None
 
     def restart_pending() -> bool:
         return restart_requested.is_set()
@@ -3514,8 +3134,7 @@ def serve(args: argparse.Namespace) -> None:
 
         def shutdown_after_response() -> None:
             time.sleep(0.35)
-            if server is not None:
-                server.shutdown()
+            server.shutdown()
 
         threading.Thread(target=shutdown_after_response, daemon=True).start()
         return True
@@ -3523,38 +3142,42 @@ def serve(args: argparse.Namespace) -> None:
     def handler(*handler_args, **handler_kwargs):
         return LibraryHandler(
             *handler_args,
-            db_path=db_path,
-            cookie_file=Path(args.cookies),
-            video_thumbs=Path(args.video_thumbs),
-            takeout_dir=Path(args.takeout),
-            config_data=args.config_data,
-            plugin_manager=plugin_manager,
+            runtime=runtime,
+            library_id=library_id,
             service_started_at=service_started_at,
             restart_pending=restart_pending,
             request_restart=request_restart,
-            config_store=config_store,
             plugin_installer=plugin_installer,
             directory=str(ROOT),
             **handler_kwargs,
         )
 
-    server = http.server.ThreadingHTTPServer((args.host, args.port), handler)
-    UPDATE_SCHEDULER.start(
-        db_path,
-        Path(args.cookies),
-        Path(args.video_thumbs),
-        args.config_data,
-        plugin_manager,
-    )
-    print(f"Serving http://{args.host}:{args.port}")
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        print("\nStopped")
-    finally:
-        UPDATE_SCHEDULER.stop()
-        plugin_manager.shutdown()
-        server.server_close()
+    with ExitStack() as cleanup:
+        server = http.server.ThreadingHTTPServer((args.host, args.port), handler, bind_and_activate=False)
+        cleanup.callback(server.server_close)
+        # Windows SO_REUSEADDR can allow two live listeners on the same address.
+        server.allow_reuse_address = os.name != "nt"
+        server.server_bind()
+        ensure_config_file(args.config_data)
+        migrate_database(paths.database)
+        try:
+            with closing(connect(paths.database)) as conn, conn:
+                conn.execute("SELECT 1 FROM playlists LIMIT 1")
+                clear_external_service_block(conn, "rate_limit")
+                server.server_activate()
+        except sqlite3.OperationalError as exc:
+            raise SystemExit(f"Database schema migration failed: {exc}") from exc
+        configure_request_pacing(args.config_data)
+        reconcile_worker_runs(paths.database)
+        runtime = LibraryRuntime(paths, args.config_data)
+        cleanup.callback(runtime.shutdown)
+        service_started_at = utc_now()
+        runtime.start()
+        print(f"Serving http://{args.host}:{args.port}")
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            print("\nStopped")
     if restart_requested.is_set():
         print("Restarting service")
         launch_service_replacement()

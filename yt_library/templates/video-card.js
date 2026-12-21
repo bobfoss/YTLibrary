@@ -124,7 +124,7 @@
 
   function creatorHtml(path, name, url) {
     if (!name) return '';
-    const avatar = path ? `<img class="channel-avatar" src="/${escapeHtml(String(path).replace(/^\/+/, ''))}" alt="">` : '';
+    const avatar = path ? `<img class="channel-avatar" src="${escapeHtml(YTLibraryClient.image(path))}" alt="">` : '';
     const content = `${avatar}<span class="creator-name">${escapeHtml(name)}</span>`;
     const attributes = linkTargetAttributes(url);
     return url
@@ -145,7 +145,7 @@
     image.className = 'thumb';
     image.loading = 'lazy';
     image.alt = '';
-    image.src = path ? `/${path}` : remoteUrl;
+    image.src = path ? YTLibraryClient.image(path) : remoteUrl;
     if (!path) image.referrerPolicy = 'no-referrer';
     wrap.append(image);
     const progress = watchProgressPercent(video);

@@ -6,8 +6,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 from yt_library import core
+from yt_library.playlist_membership import reconcile_memberships
 
-from tests.support import migrated_connection
+from tests.support import counted_id_type, migrated_connection
 
 
 class PlaylistAddedDateTests(unittest.TestCase):
@@ -178,6 +179,23 @@ class PlaylistAddedDateTests(unittest.TestCase):
         self.scan(["two", "one"], observed_at="2026-10-21T20:00:00Z")
         self.assertEqual({key: value[0] for key, value in snapshot().items()}, {key: value[0] for key, value in before.items()})
 
+    def test_reconciliation_matches_each_occurrence_with_bounded_comparisons(self) -> None:
+        CountedId = counted_id_type()
+
+        size = 256
+        for pattern in ("video", "occurrence", "duplicate"):
+            with self.subTest(pattern=pattern), self.conn:
+                playlist = "PL" + pattern
+                rows = [{"video_id": f"v{i}" if pattern != "duplicate" else "same",
+                         "set_video_id": str(i) if pattern == "occurrence" else ""} for i in range(size)]
+                core.save_playlist_scan(self.conn, playlist, rows, "ok", "")
+                counted = [{key: CountedId(value) for key, value in row.items()} for row in rows]
+                start = self.conn.total_changes
+                CountedId.comparisons = 0
+                reconcile_memberships(self.conn, playlist, counted, "2026-11-01T00:00:00Z")
+                self.assertEqual(self.conn.total_changes, start)
+                self.assertLess(CountedId.comparisons, size * 25)
+
     def test_first_seen_only_for_new_members_after_baseline(self) -> None:
         self.scan(["existing"])
         self.scan(["existing"], observed_at="2026-10-20T20:00:00Z")
@@ -195,6 +213,76 @@ class PlaylistAddedDateTests(unittest.TestCase):
             self.conn.execute("UPDATE playlist_items SET set_video_id=CASE position WHEN 1 THEN 'a' ELSE 'b' END")
             core.save_playlist_scan(self.conn, "PLdates", [{"video_id": "one", "set_video_id": "b"}, {"video_id": "one", "set_video_id": "a"}], "ok", "")
         self.assertEqual(self.dates(), [("one", "2025-02-01T01:00:00Z"), ("one", "2025-01-01T01:00:00Z")])
+
+    def scan_occurrences(self, *items: tuple[str | None, str]) -> tuple[str, str]:
+        with self.conn:
+            core.save_playlist_scan(self.conn, "PLdates", [
+                {"video_id": video_id, "set_video_id": set_id} for video_id, set_id in items
+            ], "ok", "")
+        status, error = self.conn.execute(
+            "SELECT scan_status, scan_error FROM playlist_scans WHERE playlist_id='PLdates'"
+        ).fetchone()
+        return status, error
+
+    def membership(self) -> list:
+        return self.conn.execute(
+            "SELECT rowid, * FROM playlist_items WHERE playlist_id='PLdates' ORDER BY position"
+        ).fetchall()
+
+    def test_repeated_or_conflicting_occurrence_claims_never_replace_membership(self) -> None:
+        self.assertEqual(self.scan_occurrences(("one", "a"), ("two", "b")), ("ok", ""))
+        self.set_date(1, "2025-01-01")
+        self.set_date(2, "2025-02-01")
+        before = self.membership()
+        for items in (
+            (("one", "a"), ("two", "a")),
+            (("one", "x"), ("two", "x")),
+            (("one", "a"), ("one", "a")),
+            (("two", "a"), ("one", "b")),
+            ((None, "x"), (None, "x")),
+        ):
+            with self.subTest(items=items):
+                status, error = self.scan_occurrences(*items)
+                self.assertEqual(status, "error")
+                self.assertIn("occurrence", error)
+                self.assertEqual(self.membership(), before)
+        self.assertEqual(self.scan_occurrences(("two", "b"), ("one", "a")), ("ok", ""))
+        self.assertEqual(self.dates(), [("two", "2025-02-01"), ("one", "2025-01-01")])
+
+    def test_an_ambiguous_stored_occurrence_is_not_a_new_one(self) -> None:
+        self.scan(["one", "two"])
+        self.set_date(1, "2025-01-01")
+        with self.conn:
+            self.conn.execute("UPDATE playlist_items SET set_video_id='ambiguous'")
+        before = self.membership()
+        self.assertEqual(self.scan_occurrences(("one", "ambiguous"), ("two", "new"))[0], "error")
+        self.assertEqual(self.membership(), before)
+
+    def test_mixed_duplicate_evidence_cannot_transfer_an_existing_occurrence_date(self) -> None:
+        self.scan_occurrences(("one", "a"), ("one", ""))
+        self.set_date(1, "2025-01-01")
+        self.set_date(2, "2025-02-01")
+        before = self.membership()
+        for items in ((("one", "x"), ("one", "")), (("one", ""), ("one", "a"))):
+            with self.subTest(items=items):
+                self.assertEqual(self.scan_occurrences(*items)[0], "error")
+                self.assertEqual(self.membership(), before)
+        self.assertEqual(self.scan_occurrences(("one", "a"), ("one", "b")), ("ok", ""))
+        self.assertEqual(self.dates(), [("one", "2025-01-01"), ("one", "2025-02-01")])
+        self.assertEqual(self.scan_occurrences(("one", "c"), ("one", "b")), ("ok", ""))
+        self.assertEqual(self.dates(), [("one", None), ("one", "2025-02-01")])
+        rows = self.membership()
+        self.assertTrue(rows[0]["first_seen_at"])
+        self.assertEqual(rows[1]["rowid"], before[1]["rowid"])
+
+    def test_hidden_slot_cannot_overwrite_a_different_explicit_occurrence(self) -> None:
+        self.scan_occurrences((None, "a"), (None, ""))
+        self.set_date(1, "2025-01-01")
+        before = self.membership()
+        self.assertEqual(self.scan_occurrences((None, "b"), (None, ""))[0], "error")
+        self.assertEqual(self.membership(), before)
+        self.assertEqual(self.scan_occurrences((None, "a"), (None, "b")), ("ok", ""))
+        self.assertEqual(self.dates(), [(None, "2025-01-01"), (None, None)])
 
     def test_incomplete_observation_does_not_delete_missing_members(self) -> None:
         self.scan(["one", "two"])

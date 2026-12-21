@@ -4,9 +4,11 @@ import tempfile
 import unittest
 from io import BytesIO
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
+from tests.session_fixture import netscape_cookie
 from yt_library import core, server
+from yt_library.application.paths import LibraryPaths
 from yt_library.config import load_config
 from yt_library.cookie_files import (
     COOKIE_CONFIG,
@@ -16,14 +18,40 @@ from yt_library.cookie_files import (
 )
 
 
-def netscape_cookie(domain: str, expires: int = 4102444800) -> bytes:
-    return (
-        "# Netscape HTTP Cookie File\n"
-        f".{domain}\tTRUE\t/\tTRUE\t{expires}\tSID\tsecret-value\n"
-    ).encode("utf-8")
-
-
 class CookieFileTests(unittest.TestCase):
+    def test_upload_bounds_and_expired_status(self) -> None:
+        target = Path(self.enterContext(tempfile.TemporaryDirectory())) / "export"
+        for data, error in (
+            (b"", "empty"), (b"x" * (2 * 1024 * 1024 + 1), "larger"), (b"\xff", "UTF-8"),
+            (b"other format", "Netscape"),
+        ):
+            with self.subTest(error=error), self.assertRaisesRegex(CookieFileError, error):
+                replace_cookie_file(target, data, ("youtube.com",))
+        self.assertFalse(target.exists())
+        original = netscape_cookie("youtube.com", expires=1)
+        result = replace_cookie_file(target, b"\xef\xbb\xbf" + original.rstrip(), ("youtube.com",))
+        self.assertEqual(target.read_bytes(), original)
+        self.assertEqual(result["expiredMatchingCookieCount"], 1)
+        self.assertIn("expired", result["message"])
+
+    def test_malformed_row_is_not_returned_to_admin_or_saved(self) -> None:
+        target = Path(self.enterContext(tempfile.TemporaryDirectory())) / "export"
+        original = netscape_cookie("youtube.com")
+        target.write_bytes(original)
+        malformed = original + b"malformed-synthetic-row\n"
+        with self.assertWarns(UserWarning), self.assertRaises(CookieFileError) as caught:
+            replace_cookie_file(target, malformed, ("youtube.com",), expected_kind="youtube")
+        self.assertNotIn("malformed-synthetic-row", str(caught.exception))
+        self.assertEqual(target.read_bytes(), original)
+        target.write_bytes(malformed)
+        with self.assertWarns(UserWarning):
+            status = cookie_file_status(target, ("youtube.com",))
+        self.assertFalse(status["valid"])
+        self.assertNotIn("malformed-synthetic-row", str(status))
+        with patch("http.cookiejar.MozillaCookieJar.load", side_effect=PermissionError("locked")):
+            status = cookie_file_status(target, ("youtube.com",))
+        self.assertIn("locked", status["message"])
+
     def test_replace_validates_domain_and_never_returns_values(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             path = Path(temp_dir) / "google-cookies.txt"
@@ -103,6 +131,7 @@ class CookieFileTests(unittest.TestCase):
             handler.path = "/api/admin/cookies/google"
             handler.db_path = db_path
             handler.config_data = config
+            handler.paths = LibraryPaths.from_config(config)
             handler.headers = {
                 "Content-Type": "text/plain; charset=utf-8",
                 "Content-Length": str(len(content)),
@@ -167,6 +196,7 @@ class CookieFileTests(unittest.TestCase):
             handler.path = "/api/admin/cookies/google"
             handler.db_path = db_path
             handler.config_data = config
+            handler.paths = LibraryPaths.from_config(config)
             handler.headers = {
                 "Content-Type": "text/plain; charset=utf-8",
                 "Content-Length": str(len(content)),

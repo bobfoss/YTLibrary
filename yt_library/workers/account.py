@@ -1,0 +1,143 @@
+"""Optional account timestamp synchronization."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from ..config import config_path, configured_proxy
+from ..core import (
+    connect,
+    enqueue_new_history_metadata_targets,
+    log_worker_queue_event,
+    record_cookie_auth_status,
+    record_queue_rate_limit,
+    remove_worker_queue_entry,
+)
+from ..sources.my_activity import MyActivityAuthenticationError, activity_events, fetch_my_activity_pages
+from ..network import proxy_unavailable_error, ProxyUnavailableError
+from ..request_pacing import QueueRateLimitStop, stop_on_http_429
+from ..storage.my_activity import save_my_activity_events
+
+
+@stop_on_http_429()
+def run_optional_account_sync(
+    db_path: Path,
+    config: dict[str, Any],
+    timezone_name: str,
+    queue_id: int,
+) -> dict[str, Any]:
+    """Collect optional account-level timestamp sources without blocking other work."""
+
+    source_failed = False
+    detected_proxy_error: ProxyUnavailableError | None = None
+    proxy_url = configured_proxy(config)
+    my_activity_cookie = config_path(config, "my_activity_cookies")
+    if not my_activity_cookie.is_file():
+        conn = connect(db_path)
+        try:
+            with conn:
+                record_cookie_auth_status(
+                    conn,
+                    "google",
+                    "missing",
+                    "Google My Activity cookie file is not configured.",
+                )
+                log_worker_queue_event(
+                    conn,
+                    "info",
+                    "Google My Activity cookies are not configured; exact watch and subscription dates may be incomplete.",
+                )
+        finally:
+            conn.close()
+    else:
+        try:
+            pages = fetch_my_activity_pages(
+                my_activity_cookie,
+                max_pages=25,
+                proxy_url=proxy_url,
+            )
+            watch_events, subscription_events = activity_events(pages)
+            conn = connect(db_path)
+            try:
+                with conn:
+                    record_cookie_auth_status(
+                        conn,
+                        "google",
+                        "valid",
+                        "Google My Activity accepted the authenticated request.",
+                    )
+                    stats = save_my_activity_events(
+                        conn,
+                        watch_events,
+                        subscription_events,
+                        timezone_name,
+                    )
+                    metadata_ids = enqueue_new_history_metadata_targets(
+                        conn, [{"video_id": video_id} for video_id in stats["new_watch_video_ids"]],
+                    )
+                    gap = stats["coverage_gap"]
+                    level = "warn" if gap else "info"
+                    suffix = (
+                        " No stored event overlapped this scan, so a collection gap may exist."
+                        if gap
+                        else ""
+                    )
+                    log_worker_queue_event(
+                        conn,
+                        level,
+                        (
+                            "My Activity sync: "
+                            f"{stats['watch_inserted']} new watches, "
+                            f"{stats['subscription_inserted']} new subscriptions, "
+                            f"{stats['overlap_events']} overlapping events across "
+                            f"{len(pages)} pages; {len(metadata_ids)} metadata queued.{suffix}"
+                        ),
+                    )
+            finally:
+                conn.close()
+        except QueueRateLimitStop as exc:
+            conn = connect(db_path)
+            try:
+                with conn:
+                    record_queue_rate_limit(conn, exc)
+            finally:
+                conn.close()
+            return {"completed": False, "source_failed": True}
+        except (OSError, RuntimeError) as exc:
+            source_failed = True
+            detected_proxy_error = proxy_unavailable_error(exc, proxy_url)
+            conn = connect(db_path)
+            try:
+                with conn:
+                    if detected_proxy_error is None:
+                        status = "rejected" if isinstance(exc, MyActivityAuthenticationError) else "error"
+                        record_cookie_auth_status(conn, "google", status, str(exc))
+                    log_worker_queue_event(
+                        conn,
+                        "warn",
+                        f"My Activity sync was skipped: {exc}",
+                    )
+            finally:
+                conn.close()
+
+    if detected_proxy_error is not None:
+        return {
+            "completed": False,
+            "source_failed": source_failed,
+            "proxy_error": detected_proxy_error,
+        }
+
+    # Runtime API enrichment is playlist-scoped, after a successful member scan.
+    # The broad account snapshot remains an explicit CLI operation only.
+
+    # Account synchronization is reproducible polling work. Consume ordinary
+    # source failures after logging them, but preserve every job when the
+    # configured proxy is unavailable so the whole queue can resume in place.
+    conn = connect(db_path)
+    try:
+        with conn:
+            remove_worker_queue_entry(conn, queue_id)
+    finally:
+        conn.close()
+    return {"completed": True, "source_failed": source_failed, "proxy_error": None}

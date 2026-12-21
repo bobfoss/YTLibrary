@@ -2,37 +2,43 @@
 
 from __future__ import annotations
 
-import copy
 from collections.abc import (
     Callable,
     Collection,
-    Iterator,
     Iterable as IterableCollection,
     Mapping,
 )
-from contextlib import contextmanager, nullcontext
-from contextvars import ContextVar, copy_context
+from contextlib import closing
+from copy import deepcopy
+from contextvars import copy_context
 from functools import partial
-import http.cookiejar
 import importlib.metadata as importlib_metadata
+from itertools import islice
 import json
 import re
 import sqlite3
 import threading
-import urllib.request
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, NoReturn
 
+from . import plugin_transport
 from .database import connect
-from .core import YouTubeAuthenticationError, check_youtube_challenge_page, record_queue_rate_limit, record_youtube_access_failure
-from .broadcasts import effective_broadcast_status_sql
-from .history_projection import provider_history_event_id
-from .network import socks5_proxy_handlers, ytdlp_proxy_options
-from .request_pacing import QueueRateLimitStop, reports_http_429, request_paced_youtube_dl, stop_on_http_429
+from .core import record_queue_rate_limit, record_youtube_access_failure
+from .history_projection import HISTORY_EVENT_LIMIT, HistoryCancelled, HistoryLimitExceeded, provider_history_event_id
+from .library.broadcasts import effective_broadcast_status_sql
+from .library.clips import clip_bounds
+from .links import youtube_video_url
+from .plugin_storage import hosted_plugin_settings
+from .plugin_transport import PluginYoutubeSession as PluginYoutubeSession, YOUTUBE_VIDEO_ID
+from .request_pacing import QueueRateLimitStop, reports_http_429, stop_on_http_429
+from .sources.youtube_access import YouTubeAuthenticationError
+from .sources.ytdlp import youtube_ytdlp_access_error, ytdlp_session
 from .search_hits import normalize_search_hit
+from .storage import begin_write
+from .storage.entities import upsert_video
 from .time_utils import utc_now
 from .worker_runs import WorkerRunRecorder
 
@@ -88,17 +94,15 @@ PLUGIN_ADMIN_SURFACES = {"none", "basic", "advanced"}
 PLUGIN_ADMIN_PLACEMENTS = {"plugin", "videos"}
 PLUGIN_ADMIN_METRIC_FORMATS = {"integer", "bytes"}
 PLUGIN_ADMIN_METRIC_LIMIT = 12
+PLUGIN_ADMIN_SETTING_LIMIT = 12
+PLUGIN_ADMIN_OPTION_LIMIT = 256
 PLUGIN_TASK_LIMIT = 250_000
 PLUGIN_TASK_PAYLOAD_BYTES = 64 * 1024
 PLUGIN_JSON_REQUEST_BYTES = 64 * 1024
-PLUGIN_YOUTUBE_PAGE_BYTES = 16 * 1024 * 1024
-PLUGIN_YOUTUBE_REQUEST_BYTES = 64 * 1024
-PLUGIN_YOUTUBE_RESPONSE_BYTES = 16 * 1024 * 1024
 PLUGIN_NAVIGATION_GROUP_LIMIT = 10_000
 PLUGIN_NAVIGATION_MEMBERSHIP_LIMIT = 250_000
 PLUGIN_PLAYLIST_GROUP_KEY_PREFIX = "plugin:"
 PLUGIN_CHANNEL_GROUP_KEY_PREFIX = "plugin-channel:"
-YOUTUBE_VIDEO_ID = re.compile(r"^[A-Za-z0-9_-]{11}$")
 PLUGIN_YTDLP_HOST_OPTIONS = frozenset(
     {
         "cookiefile",
@@ -133,161 +137,6 @@ class PartialVideoSearchError(RuntimeError):
         self.video_ids = video_ids
 
 
-class PluginYoutubeSession:
-    """Authenticated, video-bound YouTube transport without exposed cookies."""
-
-    def __init__(
-        self,
-        *,
-        video_id: str,
-        initial_data: dict[str, Any],
-        opener: urllib.request.OpenerDirector,
-        cookie_jar: http.cookiejar.CookieJar,
-        api_key: str,
-        client_version: str,
-        client_context: dict[str, Any],
-        referer: str,
-    ) -> None:
-        self.video_id = video_id
-        self._initial_data = copy.deepcopy(initial_data)
-        self._opener = opener
-        self._cookie_jar = cookie_jar
-        self._api_key = api_key
-        self._client_version = client_version
-        self._client_context = copy.deepcopy(client_context)
-        self._referer = referer
-        self._request_lock = threading.Lock()
-
-    @property
-    def initial_data(self) -> dict[str, Any]:
-        return copy.deepcopy(self._initial_data)
-
-    def request_json(
-        self,
-        api_path: str,
-        payload: Mapping[str, Any],
-        *,
-        click_tracking_params: str = "",
-    ) -> dict[str, Any]:
-        """Submit one bounded request with host-owned authentication and no retries."""
-
-        if api_path not in {"get_panel", "next"}:
-            raise ValueError(f"Unsupported plugin YouTube API path: {api_path}")
-        if not isinstance(payload, Mapping):
-            raise TypeError("Plugin YouTube request payload must be an object")
-        if "context" in payload:
-            raise ValueError("Plugin YouTube request context is host-owned")
-        tracking = str(click_tracking_params or "")
-        if len(tracking.encode("utf-8")) > 16 * 1024:
-            raise ValueError("Plugin YouTube click tracking exceeds 16 KiB")
-        context = copy.deepcopy(self._client_context)
-        if tracking:
-            context["clickTracking"] = {"clickTrackingParams": tracking}
-        request_payload = {"context": context, **dict(payload)}
-        encoded = json.dumps(request_payload, ensure_ascii=False).encode("utf-8")
-        if len(encoded) > PLUGIN_YOUTUBE_REQUEST_BYTES:
-            raise ValueError("Plugin YouTube request exceeds 64 KiB")
-
-        from .core import request_youtubei_json
-
-        with _worker_youtube_session(), self._request_lock:
-            response = request_youtubei_json(
-                self._opener,
-                self._cookie_jar,
-                self._api_key,
-                request_payload,
-                self._referer,
-                self._client_version,
-                api_path=api_path,
-            )
-        response_size = len(
-            json.dumps(response, ensure_ascii=False).encode("utf-8")
-        )
-        if response_size > PLUGIN_YOUTUBE_RESPONSE_BYTES:
-            raise RuntimeError("Plugin YouTube response exceeds 16 MiB")
-        if response.get("responseContext", {}).get("mainAppWebResponseContext", {}).get("loggedOut") is True:
-            raise RuntimeError("YouTube session is signed out; refresh the cookie export")
-        return response
-
-
-def _open_plugin_youtube_session(
-    cookie_file: Path,
-    proxy_url: str,
-    video_id: str,
-    comment_id: str = "",
-) -> PluginYoutubeSession:
-    normalized_video_id = str(video_id or "").strip()
-    if not YOUTUBE_VIDEO_ID.fullmatch(normalized_video_id):
-        raise ValueError(
-            f"Expected an 11-character YouTube video ID: {normalized_video_id}"
-        )
-    if not cookie_file.exists():
-        raise RuntimeError("Configured YouTube cookie file is unavailable")
-
-    from .core import (
-        extract_json_assignment,
-        extract_ytcfg,
-        load_cookie_jar,
-        request_bytes,
-        youtube_authentication_error,
-        youtube_page_is_authenticated,
-        youtube_web_context,
-    )
-
-    jar = load_cookie_jar(cookie_file)
-    opener = urllib.request.build_opener(
-        urllib.request.HTTPCookieProcessor(jar),
-        *socks5_proxy_handlers(proxy_url),
-    )
-    referer = "https://www.youtube.com/watch?v=" + normalized_video_id
-    if comment_id:
-        if not re.fullmatch(r"[A-Za-z0-9_.-]{1,250}", comment_id):
-            raise ValueError("Invalid highlighted item ID")
-        referer += "&lc=" + urllib.parse.quote(comment_id)
-    page_body, _content_type = request_bytes(opener, referer, timeout=30)
-    if len(page_body) > PLUGIN_YOUTUBE_PAGE_BYTES:
-        raise RuntimeError("YouTube watch page exceeds 16 MiB")
-    page = page_body.decode("utf-8", "replace")
-    check_youtube_challenge_page(page)
-    if not youtube_page_is_authenticated(page):
-        raise youtube_authentication_error(page, "plugin video session")
-    config = extract_ytcfg(page)
-    api_key = str(config.get("INNERTUBE_API_KEY") or "")
-    client_version = str(config.get("INNERTUBE_CLIENT_VERSION") or "")
-    initial_data = extract_json_assignment(page, "ytInitialData")
-    if not api_key or not client_version or not initial_data:
-        raise RuntimeError("YouTube watch page is missing required session data")
-    initial_data_size = len(
-        json.dumps(initial_data, ensure_ascii=False).encode("utf-8")
-    )
-    if initial_data_size > PLUGIN_YOUTUBE_RESPONSE_BYTES:
-        raise RuntimeError("YouTube initial data exceeds 16 MiB")
-    return PluginYoutubeSession(
-        video_id=normalized_video_id,
-        initial_data=initial_data,
-        opener=opener,
-        cookie_jar=jar,
-        api_key=api_key,
-        client_version=client_version,
-        client_context=youtube_web_context(config),
-        referer=referer,
-    )
-
-
-_youtube_worker = ContextVar["PluginWorkerRuntime | None"]("youtube_worker", default=None)
-
-
-@contextmanager
-def _worker_youtube_session() -> Iterator[None]:
-    try:
-        yield
-    except YouTubeAuthenticationError as exc:
-        runtime = _youtube_worker.get()
-        if runtime is not None:
-            runtime._interrupt_access_failure(exc)
-        raise
-
-
 @dataclass(frozen=True)
 class PluginContext:
     """Narrow host services made available to an activated plugin."""
@@ -319,7 +168,7 @@ class PluginContext:
         return self._library_watch_lookup(events) if events else {}
 
     def library_history_snapshot(
-        self, *, max_rows: int = 250_000, stop_requested: Callable[[], bool] | None = None,
+        self, *, max_rows: int = HISTORY_EVENT_LIMIT, stop_requested: Callable[[], bool] | None = None,
     ) -> dict[str, Any]:
         """Return detached reconciled occurrences and evidence, never a database handle."""
         if not callable(self._library_history_snapshot):
@@ -361,7 +210,7 @@ class PluginContext:
 
         if not callable(self._youtube_session_factory):
             raise RuntimeError("YouTube video sessions are unavailable")
-        with _worker_youtube_session():
+        with plugin_transport.worker_youtube_session():
             if comment_id:
                 return self._youtube_session_factory(video_id, comment_id=comment_id)
             return self._youtube_session_factory(video_id)
@@ -375,7 +224,7 @@ class PluginContext:
         """Open a host-authenticated, read-only browse client at an allowed origin."""
         if not callable(self._youtube_browse_session_factory):
             raise RuntimeError("YouTube browse sessions are unavailable")
-        with _worker_youtube_session():
+        with plugin_transport.worker_youtube_session():
             return self._youtube_browse_session_factory(origin)
 
     def youtube_account_identity(self) -> dict[str, str]:
@@ -492,9 +341,7 @@ class PluginPlanningContext:
         self, worker_id: str, *, scope: str | None = None, include_unscoped: bool = False,
         subject_ids: Iterable[str] | None = None,
     ) -> dict[str, dict[str, Any]]:
-        normalized_worker_id = str(worker_id or "").strip()
-        if not PLUGIN_PROCESS_ID.fullmatch(normalized_worker_id):
-            raise ValueError(f"Invalid plugin worker ID: {worker_id}")
+        normalized_worker_id = _plugin_identifier(worker_id, "plugin worker ID")
         scope_filter = ""
         args = [self.plugin_id, normalized_worker_id]
         if scope is not None:
@@ -523,6 +370,20 @@ class PluginPlanningContext:
                 (*args, *(batch or ())),
             )
         }
+
+
+def _discovered_video_titles(videos: Iterable[Mapping[str, Any]]) -> dict[str, str]:
+    """Finish bounded plugin iteration and take the first title per ID before writing."""
+    titles: dict[str, str] = {}
+    for index, row in enumerate(videos):
+        if index >= 1000:
+            raise ValueError("At most 1000 videos may be discovered per call")
+        video_id = str(row.get("video_id") or "") if isinstance(row, Mapping) else ""
+        if not YOUTUBE_VIDEO_ID.fullmatch(video_id):
+            raise ValueError("Discovered videos require valid YouTube IDs")
+        if video_id not in titles:
+            titles[video_id] = str(row.get("title") or "")[:2000]
+    return titles
 
 
 class PluginWorkerRuntime:
@@ -569,32 +430,24 @@ class PluginWorkerRuntime:
 
     def discover_videos(self, videos: Iterable[Mapping[str, Any]]) -> int:
         """Add explicit discovered identities and queue metadata only for new videos."""
-        from .core import enqueue_metadata_item, upsert_video
+        from .core import enqueue_metadata_item
 
-        rows = list(videos)
-        if len(rows) > 1000:
-            raise ValueError("At most 1000 videos may be discovered per call")
-        for row in rows:
-            if not isinstance(row, Mapping) or not YOUTUBE_VIDEO_ID.fullmatch(str(row.get("video_id") or "")):
-                raise ValueError("Discovered videos require valid YouTube IDs")
-        conn = connect(self._db_path)
+        titles = _discovered_video_titles(videos)
+        if not titles:
+            return 0
         added = 0
-        try:
-            with conn:
-                for row in rows:
-                    video_id = str(row["video_id"])
-                    if conn.execute("SELECT 1 FROM videos WHERE video_id=?", (video_id,)).fetchone():
-                        continue
-                    title = str(row.get("title") or "")[:2000]
-                    upsert_video(conn, video_id, title=title, source="provided")
-                    enqueue_metadata_item(
-                        conn, video_id=video_id, current_title=title,
-                        metadata_source="provided", source_key=f"plugin:{self.plugin_id}",
-                        manual=False,
-                    )
-                    added += 1
-        finally:
-            conn.close()
+        with closing(connect(self._db_path)) as conn, conn:
+            begin_write(conn)
+            for video_id, title in titles.items():
+                if conn.execute("SELECT 1 FROM videos WHERE video_id=?", (video_id,)).fetchone():
+                    continue
+                upsert_video(conn, video_id, title=title, source="provided")
+                enqueue_metadata_item(
+                    conn, video_id=video_id, current_title=title,
+                    metadata_source="provided", source_key=f"plugin:{self.plugin_id}",
+                    manual=False,
+                )
+                added += 1
         return added
 
     def stop_requested(self) -> bool:
@@ -602,34 +455,22 @@ class PluginWorkerRuntime:
 
     def log(self, level: str, message: str, *, subject_id: str = "") -> None:
         normalized_level = str(level or "info").strip().lower()[:40] or "info"
-        normalized_message = str(message or "").strip()[:10_000]
-        normalized_subject = str(subject_id or self.subject_id).strip()[:500]
-        conn = connect(self._db_path)
-        try:
-            with conn:
-                conn.execute(
-                    """
-                    INSERT INTO plugin_worker_log(
-                      run_id, plugin_id, worker_id, created_at, level,
-                      subject_id, message
-                    )
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        self.run_id,
-                        self.plugin_id,
-                        self.worker_id,
-                        utc_now(),
-                        normalized_level,
-                        normalized_subject,
-                        normalized_message,
-                    ),
-                )
-        finally:
-            conn.close()
+        normalized_message = _worker_message(message)
+        with closing(connect(self._db_path)) as conn, conn:
+            self._write_log(conn, normalized_level, normalized_message, subject_id or self.subject_id)
 
-        if normalized_level in {"warn", "warning", "error"} and _youtube_worker.get() is self:
+        if normalized_level in {"warn", "warning", "error"} and plugin_transport.current_youtube_worker.get() is self:
             self._check_reported_rate_limit(normalized_message)
+
+    def _write_log(self, conn: sqlite3.Connection, level: str, message: str, subject_id: str) -> None:
+        conn.execute(
+            """
+            INSERT INTO plugin_worker_log(
+              run_id, plugin_id, worker_id, created_at, level, subject_id, message
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (self.run_id, self.plugin_id, self.worker_id, utc_now(), level, str(subject_id).strip()[:500], message),
+        )
 
     def _check_reported_rate_limit(self, message: str) -> None:
         if reports_http_429(message):
@@ -675,17 +516,10 @@ class PluginWorkerRuntime:
             )
         if self.stop_requested():
             raise PluginWorkerStopped("Stopped before yt-dlp retrieval started")
-        try:
-            import yt_dlp  # type: ignore
-        except ImportError as exc:
-            raise RuntimeError("yt-dlp is not installed") from exc
-
-        from .core import temporary_ytdlp_cookie_file, youtube_ytdlp_access_error
-
         runtime = self
 
         def check_access(message: str) -> None:
-            failure = youtube_ytdlp_access_error(message, has_cookies=working_cookie_file is not None)
+            failure = youtube_ytdlp_access_error(message, has_cookies=session.cookie_file is not None)
             if failure:
                 self._interrupt_access_failure(failure)
 
@@ -711,33 +545,19 @@ class PluginWorkerRuntime:
                 raise PluginWorkerStopped("Stopped during yt-dlp retrieval")
 
         try:
-            cookie_context = (
-                temporary_ytdlp_cookie_file(self._cookie_file)
-                if self._cookie_file is not None
-                else nullcontext(None)
-            )
-            with cookie_context as working_cookie_file:
-                host_options = dict(options)
-                host_options.update(
-                    {
-                        "cookiefile": (
-                            str(working_cookie_file) if working_cookie_file else None
-                        ),
-                        "extractor_retries": 2,
-                        "fragment_retries": 3,
-                        "logger": PluginYtdlpLogger(),
-                        "noprogress": True,
-                        "progress_hooks": [stop_hook],
-                        "quiet": True,
-                        "retries": 2,
-                        "socket_timeout": 30,
-                        **ytdlp_proxy_options(self._proxy_url),
-                    }
-                )
-                url = f"https://www.youtube.com/watch?v={normalized_video_id}"
+            with ytdlp_session(self._cookie_file, self._proxy_url) as session:
+                host_options = {
+                    **options,
+                    "extractor_retries": 2,
+                    "fragment_retries": 3,
+                    "logger": PluginYtdlpLogger(),
+                    "noprogress": True,
+                    "progress_hooks": [stop_hook],
+                    "retries": 2,
+                    "socket_timeout": 30,
+                }
                 try:
-                    with request_paced_youtube_dl(yt_dlp, host_options) as ydl:
-                        info = ydl.extract_info(url, download=download)
+                    info = session.extract(youtube_video_url(normalized_video_id), host_options, download=download)
                 except Exception as exc:
                     if not self.stop_requested():
                         check_access(str(exc))
@@ -764,6 +584,20 @@ class _PluginRecord:
     instance: Any | None = None
     state: str = "configured"
     message: str = ""
+    required_host_features: frozenset[str] = frozenset()
+    capabilities: frozenset[str] = frozenset()
+    browser_assets: tuple[dict[str, str], ...] = ()
+    static_processes: tuple[dict[str, Any], ...] | None = ()
+
+    def worker_processes(self) -> list[dict[str, Any]]:
+        if self.static_processes is None:
+            try:
+                return _worker_processes(self.instance, self.instance.worker_processes)
+            except Exception as exc:
+                raise RuntimeError(
+                    f"Worker declarations failed for {self.plugin_id}: {_plugin_diagnostic(exc)}"
+                ) from exc
+        return [deepcopy(process) for process in self.static_processes]
 
 
 def _installed_entry_points() -> list[Any]:
@@ -830,8 +664,41 @@ def _browser_page(plugin_id: str, instance: Any) -> dict[str, str] | None:
     return result
 
 
+def plugin_json_bytes(value: Any) -> bytes:
+    """Encode values the browser can actually read, including nested plugin data."""
+    return json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8")
+
+
+def _plugin_snapshot(payload: dict[str, Any]) -> dict[str, Any]:
+    """Pin validated, detached provider data before including it in a shared response."""
+    return json.loads(plugin_json_bytes(payload))
+
+
+def plugin_message(value: Any) -> str:
+    """Keep a provider diagnostic displayable even when its original text is malformed."""
+    return str(value).encode("utf-8", errors="replace").decode("utf-8")
+
+
+def _plugin_diagnostic(exc: Exception) -> str:
+    return plugin_message(f"{type(exc).__name__}: {exc}")
+
+
+def _search_text(value: Any) -> str:
+    text = str(value or "")
+    text.encode("utf-8")
+    return text
+
+
 def _asset_error(message: str) -> bytes:
-    return json.dumps({"error": message}, ensure_ascii=False).encode("utf-8")
+    return plugin_json_bytes({"error": message})
+
+
+def _plugin_items(items: Iterable[Any], label: str) -> Iterable[Any]:
+    """Contain lazy provider failures without wrapping the host's validation or database work."""
+    try:
+        yield from items
+    except Exception as exc:
+        raise RuntimeError(f"Plugin {label} failed: {_plugin_diagnostic(exc)}") from exc
 
 
 def _normalized_video_ids(value: Any, label: str) -> frozenset[str]:
@@ -839,8 +706,8 @@ def _normalized_video_ids(value: Any, label: str) -> frozenset[str]:
         raise TypeError(f"Plugin {label} must be an iterable of video IDs")
     return frozenset(
         video_id
-        for item in value
-        if (video_id := str(item).strip())
+        for item in _plugin_items(value, label)
+        if (video_id := _search_text(item).strip())
     )
 
 
@@ -854,7 +721,7 @@ def _normalized_video_projections(
         raise TypeError("Plugin video projections must be an iterable of objects")
     requested = frozenset(requested_video_ids)
     projections: dict[str, dict[str, str]] = {}
-    for item in value:
+    for item in _plugin_items(value, "video projection"):
         if not isinstance(item, Mapping):
             raise TypeError("Plugin video projections must be objects")
         video_id = str(item.get("video_id") or "").strip()
@@ -866,7 +733,7 @@ def _normalized_video_projections(
             raise ValueError("Plugin returned duplicate video projections")
         projections[video_id] = {
             "video_id": video_id,
-            "title": str(item.get("title") or "").strip(),
+            "title": _search_text(item.get("title")).strip(),
         }
     return projections
 
@@ -903,7 +770,6 @@ def _normalized_navigation_group_projection(
         )
 
     groups: list[dict[str, Any]] = []
-    raw_group_keys: set[str] = set()
     raw_parents: dict[str, str | None] = {}
     unmatched_group_key: str | None = None
     for item in raw_groups:
@@ -920,7 +786,7 @@ def _normalized_navigation_group_projection(
         parent_key = str(parent_value or "").strip() or None
         if not group_key or len(group_key) > 500 or any(ord(char) < 32 for char in group_key):
             raise ValueError(f"Plugin {domain} groups require a valid group_key")
-        if group_key in raw_group_keys:
+        if group_key in raw_parents:
             raise ValueError(f"Plugin returned duplicate {domain} group keys")
         if not name or len(name) > 2_000:
             raise ValueError(f"Plugin {domain} groups require a valid name")
@@ -946,7 +812,6 @@ def _normalized_navigation_group_projection(
                 )
             unmatched_group_key = group_key
         icon = str(item.get("icon") or "")[:10_000]
-        raw_group_keys.add(group_key)
         raw_parents[group_key] = parent_key
         group = {
             "group_key": _plugin_navigation_group_key(
@@ -967,20 +832,22 @@ def _normalized_navigation_group_projection(
         if include_unmatched:
             group["include_unmatched"] = True
         groups.append(group)
+    validated: set[str] = set()
     for group_key, parent_key in raw_parents.items():
-        if parent_key is not None and parent_key not in raw_group_keys:
+        if parent_key is not None and parent_key not in raw_parents:
             raise ValueError(
                 f"Plugin {domain} group {group_key!r} references a missing parent"
             )
         seen: set[str] = set()
         current: str | None = group_key
-        while current is not None:
+        while current is not None and current not in validated:
             if current in seen:
                 raise ValueError(
                     f"Plugin {domain} group hierarchy contains a cycle"
                 )
             seen.add(current)
             current = raw_parents.get(current)
+        validated.update(seen)
 
     memberships: list[dict[str, Any]] = []
     seen_memberships: set[tuple[str, str]] = set()
@@ -994,7 +861,7 @@ def _normalized_navigation_group_projection(
             raise TypeError(f"Plugin {domain} memberships must be objects")
         group_key = str(item.get("group_key") or "").strip()
         identifier = str(item.get(identifier_field) or "").strip()
-        if group_key not in raw_group_keys:
+        if group_key not in raw_parents:
             raise ValueError(
                 f"Plugin {domain} membership references an unknown group"
             )
@@ -1111,6 +978,13 @@ def _short_text(value: Any, *, maximum: int) -> str:
     return str(value or "").strip()[:maximum]
 
 
+def _plugin_identifier(value: Any, label: str) -> str:
+    identifier = str(value or "").strip()
+    if not PLUGIN_PROCESS_ID.fullmatch(identifier):
+        raise ValueError(f"Invalid {label}: {identifier[:80] or '<missing>'}")
+    return identifier
+
+
 def _plugin_admin_metrics(raw_metrics: Any) -> list[dict[str, Any]]:
     if raw_metrics is None:
         return []
@@ -1118,7 +992,7 @@ def _plugin_admin_metrics(raw_metrics: Any) -> list[dict[str, Any]]:
         raw_metrics, IterableCollection
     ):
         raise TypeError("Plugin admin metrics must be an iterable of objects")
-    raw_metrics = list(raw_metrics)
+    raw_metrics = list(islice(raw_metrics, PLUGIN_ADMIN_METRIC_LIMIT + 1))
     if len(raw_metrics) > PLUGIN_ADMIN_METRIC_LIMIT:
         raise ValueError(
             f"Plugins may expose at most {PLUGIN_ADMIN_METRIC_LIMIT} admin metrics"
@@ -1128,9 +1002,7 @@ def _plugin_admin_metrics(raw_metrics: Any) -> list[dict[str, Any]]:
     for raw_metric in raw_metrics:
         if not isinstance(raw_metric, Mapping):
             raise TypeError("Plugin admin metrics must be objects")
-        metric_id = _short_text(raw_metric.get("id"), maximum=80)
-        if not PLUGIN_PROCESS_ID.fullmatch(metric_id):
-            raise ValueError(f"Invalid plugin admin metric ID: {metric_id or '<missing>'}")
+        metric_id = _plugin_identifier(raw_metric.get("id"), "plugin admin metric ID")
         if metric_id in seen:
             raise ValueError(f"Duplicate plugin admin metric ID: {metric_id}")
         seen.add(metric_id)
@@ -1167,27 +1039,27 @@ def _plugin_admin_settings(instance: Any) -> list[dict[str, Any]]:
     declare = getattr(instance, "admin_select_settings", None)
     if not callable(declare):
         return []
-    raw_settings = list(declare())
-    if len(raw_settings) > 12:
+    raw_settings = list(islice(declare(), PLUGIN_ADMIN_SETTING_LIMIT + 1))
+    if len(raw_settings) > PLUGIN_ADMIN_SETTING_LIMIT:
         raise ValueError("Too many plugin settings")
     settings = []
     seen = set()
     for raw in raw_settings:
-        key = _short_text(raw["id"], maximum=80)
-        if not PLUGIN_PROCESS_ID.fullmatch(key) or key in seen:
+        key = _plugin_identifier(raw["id"], "plugin setting ID")
+        if key in seen:
             raise ValueError("Invalid or duplicate plugin setting ID")
         seen.add(key)
-        options = list(raw["options"])
-        if not 1 <= len(options) <= 256:
+        options = list(islice(raw["options"], PLUGIN_ADMIN_OPTION_LIMIT + 1))
+        if not 1 <= len(options) <= PLUGIN_ADMIN_OPTION_LIMIT:
             raise ValueError("Invalid number of plugin setting options")
         normalized = [
-            {"value": _short_text(option["value"], maximum=80),
+            {"value": str(option["value"] or "").strip(),
              "label": _short_text(option["label"], maximum=120)}
             for option in options
         ]
         values = {item["value"] for item in normalized}
         value = raw["value"]
-        if "" in values or len(values) != len(options) or value not in values:
+        if any(not v or len(v) > 80 for v in values) or len(values) != len(options) or value not in values:
             raise ValueError("Invalid options or value for plugin setting")
         settings.append({
             "id": key, "value": value, "options": normalized,
@@ -1216,9 +1088,7 @@ def _plugin_admin_inputs(
     for raw_input in raw_inputs:
         if not isinstance(raw_input, Mapping):
             raise TypeError("Plugin admin action inputs must be objects")
-        name = _short_text(raw_input.get("name"), maximum=80)
-        if not PLUGIN_PROCESS_ID.fullmatch(name):
-            raise ValueError(f"Invalid plugin admin input name: {name or '<missing>'}")
+        name = _plugin_identifier(raw_input.get("name"), "plugin admin input name")
         if name in seen:
             raise ValueError(f"Duplicate plugin admin input name: {name}")
         seen.add(name)
@@ -1278,9 +1148,7 @@ def _plugin_admin_actions(
     for raw_action in raw_actions:
         if not isinstance(raw_action, Mapping):
             raise TypeError("Plugin worker process admin actions must be objects")
-        action_id = _short_text(raw_action.get("id"), maximum=80)
-        if not PLUGIN_PROCESS_ID.fullmatch(action_id):
-            raise ValueError(f"Invalid plugin admin action ID: {action_id or '<missing>'}")
+        action_id = _plugin_identifier(raw_action.get("id"), "plugin admin action ID")
         if action_id in seen:
             raise ValueError(f"Duplicate plugin admin action ID: {action_id}")
         seen.add(action_id)
@@ -1319,8 +1187,7 @@ def _plugin_admin_actions(
     return actions
 
 
-def _worker_processes(instance: Any) -> list[dict[str, Any]]:
-    raw_processes = getattr(instance, "worker_processes", ())
+def _worker_processes(instance: Any, raw_processes: Any) -> list[dict[str, Any]]:
     if callable(raw_processes):
         raw_processes = raw_processes()
     if isinstance(raw_processes, (str, bytes, Mapping)) or not isinstance(
@@ -1332,9 +1199,7 @@ def _worker_processes(instance: Any) -> list[dict[str, Any]]:
     for raw in raw_processes:
         if not isinstance(raw, Mapping):
             raise TypeError("Plugin worker process definitions must be objects")
-        worker_id = _short_text(raw.get("id"), maximum=80)
-        if not PLUGIN_PROCESS_ID.fullmatch(worker_id):
-            raise ValueError(f"Invalid plugin worker process ID: {worker_id or '<missing>'}")
+        worker_id = _plugin_identifier(raw.get("id"), "plugin worker process ID")
         if worker_id in seen:
             raise ValueError(f"Duplicate plugin worker process ID: {worker_id}")
         seen.add(worker_id)
@@ -1363,9 +1228,7 @@ def _worker_processes(instance: Any) -> list[dict[str, Any]]:
             raise TypeError(f"Plugin worker process {worker_id} hooks must be iterable")
         hooks: list[str] = []
         for value in hooks_value:
-            hook = _short_text(value, maximum=80)
-            if not PLUGIN_PROCESS_ID.fullmatch(hook):
-                raise ValueError(f"Invalid plugin lifecycle hook: {hook or '<missing>'}")
+            hook = _plugin_identifier(value, "plugin lifecycle hook")
             if hook not in hooks:
                 hooks.append(hook)
         description = _short_text(raw.get("description"), maximum=500)
@@ -1409,13 +1272,20 @@ def _required_host_features(instance: Any) -> frozenset[str]:
         values, IterableCollection
     ):
         raise TypeError("Plugin required_host_features must be an iterable")
-    features: set[str] = set()
-    for value in values:
-        feature = str(value or "").strip()
-        if not PLUGIN_PROCESS_ID.fullmatch(feature):
-            raise ValueError(f"Invalid required host feature: {feature or '<missing>'}")
-        features.add(feature)
-    return frozenset(features)
+    return frozenset(_plugin_identifier(value, "required host feature") for value in values)
+
+
+def _task_payload_json(value: Any) -> str:
+    if not isinstance(value, Mapping):
+        raise TypeError("Plugin worker task payload must be an object")
+    try:
+        text = json.dumps(dict(value), ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+        size = len(text.encode("utf-8"))
+    except (TypeError, ValueError, RecursionError) as exc:
+        raise ValueError("Plugin worker task payload is invalid JSON") from exc
+    if size > PLUGIN_TASK_PAYLOAD_BYTES:
+        raise ValueError("Plugin worker task payload is too large")
+    return text
 
 
 def _normalize_plugin_task(raw: Any) -> dict[str, Any]:
@@ -1427,12 +1297,10 @@ def _normalize_plugin_task(raw: Any) -> dict[str, Any]:
     subject_id = _short_text(raw.get("subject_id") or raw.get("subjectId") or task_id, maximum=500)
     video_id = _short_text(raw.get("video_id") or raw.get("videoId"), maximum=500)
     title = _short_text(raw.get("title"), maximum=2_000)
-    payload = raw.get("payload") or {}
-    if not isinstance(payload, Mapping):
-        raise TypeError("Plugin worker task payload must be an object")
-    payload_json = json.dumps(dict(payload), ensure_ascii=False, separators=(",", ":"))
-    if len(payload_json.encode("utf-8")) > PLUGIN_TASK_PAYLOAD_BYTES:
-        raise ValueError("Plugin worker task payload is too large")
+    payload_json = _task_payload_json(raw.get("payload", {}))
+    scope = str(raw.get("outcome_scope") or "").strip()
+    if len(scope) > 80:
+        raise ValueError("Plugin worker outcome scope exceeds 80 characters")
     try:
         priority = int(raw.get("priority", 0))
     except (TypeError, ValueError):
@@ -1443,9 +1311,13 @@ def _normalize_plugin_task(raw: Any) -> dict[str, Any]:
         "video_id": video_id,
         "title": title,
         "payload_json": payload_json,
-        "outcome_scope": _short_text(raw.get("outcome_scope"), maximum=80),
+        "outcome_scope": scope,
         "priority": max(-1_000, min(1_000, priority)),
     }
+
+
+def _worker_message(value: Any) -> str:
+    return plugin_message(_short_text(value, maximum=10_000))
 
 
 def _normalize_worker_result(value: Any) -> dict[str, Any]:
@@ -1453,15 +1325,16 @@ def _normalize_worker_result(value: Any) -> dict[str, Any]:
         value = {}
     if not isinstance(value, Mapping):
         raise TypeError("Plugin worker result must be an object")
-    outcome = _short_text(value.get("outcome") or "complete", maximum=80).lower()
-    if not PLUGIN_PROCESS_ID.fullmatch(outcome):
-        raise ValueError(f"Invalid plugin worker outcome: {outcome}")
+    outcome = _plugin_identifier(str(value.get("outcome") or "complete").lower(), "plugin worker outcome")
 
     def count(name: str, default: int = 0) -> int:
         try:
-            return max(0, int(value.get(name, default)))
-        except (TypeError, ValueError):
-            return max(0, default)
+            total = int(value.get(name, default))
+        except (TypeError, ValueError, OverflowError):
+            return default
+        if total > 2**63 - 1:
+            raise ValueError(f"Plugin worker {name} exceeds SQLite integer range")
+        return max(0, total)
 
     return {
         "outcome": outcome,
@@ -1469,7 +1342,7 @@ def _normalize_worker_result(value: Any) -> dict[str, Any]:
         "found": count("found"),
         "failed": count("failed"),
         "skipped": count("skipped"),
-        "message": _short_text(value.get("message"), maximum=10_000),
+        "message": _worker_message(value.get("message")),
     }
 
 
@@ -1485,31 +1358,26 @@ class PluginManager:
         youtube_cookie_file: Path | None = None,
         proxy_url: str = "",
         youtube_session_factory: Callable[[str], PluginYoutubeSession] | None = None,
+        youtube_account_identity: Callable[[], dict[str, str]] | None = None,
         my_activity_cookie_file: Path | None = None,
     ) -> None:
         self._config = config
         self._db_path = Path(db_path) if db_path is not None else None
-        from .plugin_transport import PluginMyActivitySession, PluginYoutubeBrowseSession
 
         self._youtube_browse_session_factory = (
-            partial(PluginYoutubeBrowseSession, Path(youtube_cookie_file), str(proxy_url or ""))
+            partial(plugin_transport.PluginYoutubeBrowseSession, Path(youtube_cookie_file), str(proxy_url or ""))
             if youtube_cookie_file is not None else None
         )
 
         self._my_activity_session_factory = (
-            partial(PluginMyActivitySession, Path(my_activity_cookie_file), str(proxy_url or ""))
+            partial(plugin_transport.PluginMyActivitySession, Path(my_activity_cookie_file), str(proxy_url or ""))
             if my_activity_cookie_file is not None else None
         )
         self._youtube_session_factory = youtube_session_factory
-        from .youtube_identity import YoutubeAccountIdentity
-
-        self._youtube_account_identity = (
-            YoutubeAccountIdentity(Path(youtube_cookie_file), str(proxy_url or ""))
-            if youtube_cookie_file is not None else None
-        )
+        self._youtube_account_identity = youtube_account_identity
         if self._youtube_session_factory is None and youtube_cookie_file is not None:
             self._youtube_session_factory = partial(
-                _open_plugin_youtube_session,
+                plugin_transport.open_youtube_session,
                 Path(youtube_cookie_file),
                 str(proxy_url or ""),
             )
@@ -1572,9 +1440,9 @@ class PluginManager:
                     f"Plugin API {api_version} is incompatible with host API {PLUGIN_API_VERSION}"
                 )
                 return
-            required_host_features = _required_host_features(instance)
+            record.required_host_features = _required_host_features(instance)
             missing_host_features = sorted(
-                required_host_features.difference(PLUGIN_HOST_FEATURES)
+                record.required_host_features.difference(PLUGIN_HOST_FEATURES)
             )
             if missing_host_features:
                 record.state = "incompatible"
@@ -1583,24 +1451,22 @@ class PluginManager:
                     + ", ".join(missing_host_features)
                 )
                 return
-            capabilities = {
-                str(value) for value in getattr(instance, "capabilities", ())
-            }
-            if "playlist_groups" in capabilities and not callable(
+            record.capabilities = frozenset(str(value) for value in getattr(instance, "capabilities", ()))
+            if "playlist_groups" in record.capabilities and not callable(
                 getattr(instance, "project_playlist_groups", None)
             ):
                 raise TypeError(
                     "Plugin playlist_groups capability requires "
                     "project_playlist_groups"
                 )
-            if "channel_groups" in capabilities and not callable(
+            if "channel_groups" in record.capabilities and not callable(
                 getattr(instance, "project_channel_groups", None)
             ):
                 raise TypeError(
                     "Plugin channel_groups capability requires "
                     "project_channel_groups"
                 )
-            _browser_assets(instance)
+            record.browser_assets = tuple(_browser_assets(instance))
             _browser_collection(record.plugin_id, instance)
             page = _browser_page(record.plugin_id, instance)
             if page and page["path"] != f"/{record.plugin_id}":
@@ -1608,14 +1474,16 @@ class PluginManager:
                     raise ValueError("Plugin page path conflicts with another plugin ID")
                 if self.has_browser_collection(page["path"]):
                     raise ValueError("Plugin page path is already in use")
-            _worker_processes(instance)
+            declarations = getattr(instance, "worker_processes", ())
+            processes = _worker_processes(instance, declarations)
+            record.static_processes = None if callable(declarations) else tuple(processes)
             context = PluginContext(
                 root=Path(__file__).resolve().parent.parent,
                 config_path=Path(
                     str(self._config.get("_config_path") or "yt_library.config.json")
                 ),
                 plugin_id=record.plugin_id,
-                plugin_config=dict(record.configured),
+                plugin_config=hosted_plugin_settings(self._config, record.plugin_id, record.configured),
                 host_features=PLUGIN_HOST_FEATURES,
                 _library_video_lookup=(
                     partial(_library_videos_by_id, self._db_path)
@@ -1634,7 +1502,7 @@ class PluginManager:
             record.state = "loaded"
         except Exception as exc:
             record.state = "error"
-            record.message = f"{type(exc).__name__}: {exc}"
+            record.message = _plugin_diagnostic(exc)
 
     def _record_status(self, record: _PluginRecord) -> dict[str, Any]:
         instance = record.instance
@@ -1648,51 +1516,59 @@ class PluginManager:
             payload["message"] = record.message
         if instance is None:
             return payload
-        payload.update(
-            {
-                "name": str(getattr(instance, "plugin_name", record.plugin_id)),
-                "version": str(getattr(instance, "plugin_version", "")),
-                "apiVersion": int(getattr(instance, "plugin_api_version", 0)),
-                "capabilities": sorted(str(value) for value in getattr(instance, "capabilities", ())),
-                "requiredHostFeatures": sorted(_required_host_features(instance)),
-            }
-        )
-        browser_assets = _browser_assets(instance)
-        if browser_assets:
-            payload["browserAssets"] = browser_assets
-        collection = _browser_collection(record.plugin_id, instance)
-        if collection:
-            payload["browserCollection"] = collection
-        page = _browser_page(record.plugin_id, instance)
-        if page:
-            payload["browserPage"] = page
-        worker_processes = _worker_processes(instance)
-        if worker_processes:
-            payload["workerProcesses"] = self._worker_process_statuses(
-                record.plugin_id,
-                worker_processes,
-            )
         try:
-            plugin_status = instance.status()
-            if not isinstance(plugin_status, dict):
-                raise TypeError("Plugin status must be a JSON object")
-            payload["pluginStatus"] = plugin_status
-            admin_metrics = _plugin_admin_metrics(plugin_status.get("adminMetrics"))
-            if admin_metrics:
-                payload["adminMetrics"] = admin_metrics
-            settings = _plugin_admin_settings(instance)
-            if settings:
-                payload["adminSelectSettings"] = settings
-            payload["state"] = str(plugin_status.get("state") or "ready")
+            return self._loaded_status(record, payload.copy())
         except Exception as exc:
             payload["state"] = "error"
-            payload["message"] = f"Status failed: {type(exc).__name__}: {exc}"
-        return payload
+            payload["message"] = f"Status failed: {_plugin_diagnostic(exc)}"
+            return payload
+
+    def _loaded_status(self, record: _PluginRecord, payload: dict[str, Any]) -> dict[str, Any]:
+        plugin_id = record.plugin_id
+        instance = record.instance
+        payload.update(
+            {
+                "name": str(getattr(instance, "plugin_name", plugin_id)),
+                "version": str(getattr(instance, "plugin_version", "")),
+                "apiVersion": int(getattr(instance, "plugin_api_version", 0)),
+                "capabilities": sorted(record.capabilities),
+                "requiredHostFeatures": sorted(record.required_host_features),
+            }
+        )
+        if record.browser_assets:
+            payload["browserAssets"] = record.browser_assets
+        collection = _browser_collection(plugin_id, instance)
+        if collection:
+            payload["browserCollection"] = collection
+        page = _browser_page(plugin_id, instance)
+        if page:
+            payload["browserPage"] = page
+        worker_processes = record.worker_processes()
+        if worker_processes:
+            payload["workerProcesses"] = self._worker_process_statuses(
+                plugin_id,
+                worker_processes,
+            )
+        plugin_status = instance.status()
+        if not isinstance(plugin_status, dict):
+            raise TypeError("Plugin status must be a JSON object")
+        payload["pluginStatus"] = plugin_status
+        admin_metrics = _plugin_admin_metrics(plugin_status.get("adminMetrics"))
+        if admin_metrics:
+            payload["adminMetrics"] = admin_metrics
+        settings = _plugin_admin_settings(instance)
+        if settings:
+            payload["adminSelectSettings"] = settings
+        payload["state"] = str(plugin_status.get("state") or "ready")
+        return _plugin_snapshot(payload)
 
     def statuses(self) -> list[dict[str, Any]]:
         return [self._record_status(record) for record in self._records.values()]
 
-    def history_occurrences(self, *, listen_video_id: str | None = None) -> dict[str, Any]:
+    def history_occurrences(
+        self, *, listen_video_id: str | None = None, max_rows: int | None = None,
+        stop_requested: Callable[[], bool] | None = None,
+    ) -> dict[str, Any]:
         from .history_projection import normalize_events
 
         events, errors = [], []
@@ -1703,13 +1579,20 @@ class PluginManager:
             handler = getattr(record.instance, hook, None)
             if not callable(handler):
                 continue
+            if stop_requested and stop_requested():
+                raise HistoryCancelled("History snapshot cancelled")
             try:
                 raw = handler() if listen_video_id is None else handler(listen_video_id)
-                rows = normalize_events(plugin_id, raw)
+                remaining = HISTORY_EVENT_LIMIT if max_rows is None else max_rows - len(events)
+                rows = normalize_events(plugin_id, raw, limit=remaining, stop_requested=stop_requested)
                 if listen_video_id is not None and any(row["video_id"] != listen_video_id for row in rows):
                     raise ValueError("Unexpected video in listen history")
                 events.extend(rows)
-            except Exception:
+            except HistoryCancelled:
+                raise
+            except Exception as exc:
+                if max_rows is not None and isinstance(exc, HistoryLimitExceeded):
+                    return {"events": [], "errors": errors, "overflow": True}
                 errors.append({"id": plugin_id, "message": "History contribution unavailable; use Refresh to retry."})
         return {"events": events, "errors": errors}
 
@@ -1737,8 +1620,8 @@ class PluginManager:
         from .plugin_history import history_snapshot
         if self._db_path is None:
             raise RuntimeError("Library history snapshots are unavailable")
-        return history_snapshot(self._db_path, self.history_occurrences(),
-                                effective_display_timezone(self._config), **kwargs)
+        return history_snapshot(self._db_path, effective_display_timezone(self._config),
+                                read_providers=self.history_occurrences, **kwargs)
 
     def _worker_process_statuses(
         self,
@@ -1814,7 +1697,7 @@ class PluginManager:
         return next(
             (
                 process
-                for process in _worker_processes(record.instance)
+                for process in record.worker_processes()
                 if process["id"] == worker_id
             ),
             None,
@@ -1825,7 +1708,12 @@ class PluginManager:
         for plugin_id, record in self._records.items():
             if record.instance is None:
                 continue
-            for process in _worker_processes(record.instance):
+            try:
+                processes = record.worker_processes()
+            except RuntimeError:
+                # Status and targeted requests report this provider's error. Leave its jobs pending.
+                continue
+            for process in processes:
                 definitions[(plugin_id, process["id"])] = process
         return definitions
 
@@ -1858,7 +1746,7 @@ class PluginManager:
         except Exception as exc:
             raise RuntimeError(
                 f"Plugin worker planning failed: {plugin_id}/{worker_id}: "
-                f"{type(exc).__name__}: {exc}"
+                f"{_plugin_diagnostic(exc)}"
             ) from exc
         if isinstance(planned, (str, bytes, Mapping)) or not isinstance(
             planned, IterableCollection
@@ -1869,7 +1757,7 @@ class PluginManager:
         already_queued = 0
         planned_count = 0
         log_subject_id = ""
-        for raw_task in planned:
+        for raw_task in _plugin_items(planned, f"worker planning for {plugin_id}/{worker_id}"):
             planned_count += 1
             if planned_count > PLUGIN_TASK_LIMIT:
                 raise ValueError(
@@ -2040,13 +1928,17 @@ class PluginManager:
         worker_id: str,
         task: Mapping[str, Any],
         runtime: PluginWorkerRuntime,
+        *,
+        process: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         record = self._records.get(plugin_id)
         if record is None or record.instance is None:
             raise RuntimeError(f"Plugin worker is unavailable: {plugin_id}/{worker_id}")
-        if self.process_definition(plugin_id, worker_id) is None:
+        if process is None:
+            process = self.process_definition(plugin_id, worker_id)
+        if process is None or process["id"] != worker_id:
             raise LookupError(f"Unknown plugin worker process: {plugin_id}/{worker_id}")
-        token = _youtube_worker.set(runtime)
+        token = plugin_transport.current_youtube_worker.set(runtime)
         try:
             runtime._manager = self
             with stop_on_http_429():
@@ -2072,7 +1964,7 @@ class PluginManager:
                 f"{type(exc).__name__}: {exc}"
             ) from exc
         finally:
-            _youtube_worker.reset(token)
+            plugin_transport.current_youtube_worker.reset(token)
 
     def handle_api(
         self,
@@ -2120,7 +2012,7 @@ class PluginManager:
         except Exception as exc:
             return 503, {
                 "error": f"Plugin request failed: {plugin_id}",
-                "message": f"{type(exc).__name__}: {exc}",
+                "message": _plugin_diagnostic(exc),
             }
 
     def handle_browser_asset(self, plugin_id: str, path: str) -> tuple[int, str, bytes]:
@@ -2133,8 +2025,7 @@ class PluginManager:
             return 503, "application/json; charset=utf-8", _asset_error(
                 f"Plugin is unavailable: {plugin_id}"
             )
-        assets = {asset["path"]: asset for asset in _browser_assets(record.instance)}
-        if path not in assets:
+        if not any(asset["path"] == path for asset in record.browser_assets):
             return 404, "application/json; charset=utf-8", _asset_error(
                 f"Unknown plugin browser asset: {plugin_id}/{path}"
             )
@@ -2150,7 +2041,7 @@ class PluginManager:
             return 200, str(content_type), body
         except Exception as exc:
             return 503, "application/json; charset=utf-8", _asset_error(
-                f"Plugin browser asset failed: {type(exc).__name__}: {exc}"
+                f"Plugin browser asset failed: {_plugin_diagnostic(exc)}"
             )
 
     def _search_instance(self, plugin_id: str) -> Any:
@@ -2213,7 +2104,7 @@ class PluginManager:
         ):
             raise ValueError("Invalid standalone search filter counts")
         descriptors = self._normalize_search_descriptors(plugin_id, payload["descriptors"], standalone=True)
-        return descriptors, dict(counts)
+        return descriptors, {_search_text(key): count for key, count in counts.items()}
 
     @staticmethod
     def _normalize_search_descriptors(
@@ -2228,7 +2119,7 @@ class PluginManager:
                 raise ValueError("Plugin search result limit exceeded")
             if not isinstance(raw, Mapping):
                 raise TypeError("Plugin search descriptor must be a mapping")
-            identity = str(raw.get("id") or "")
+            identity = _search_text(raw.get("id"))
             video_id = str(raw.get("video_id") or "")
             if not identity or len(identity) > 512 or identity in seen:
                 raise ValueError("Plugin search result IDs must be nonempty and unique")
@@ -2248,7 +2139,7 @@ class PluginManager:
             if likes is not None and (type(likes) is not int or likes < 0):
                 raise ValueError("Plugin search like count must be a nonnegative integer or null")
             descriptor = {"id": identity, "pluginId": plugin_id, "video_id": video_id,
-                          "title": str(raw.get("title") or ""), "like_count": likes, **dates}
+                          "title": _search_text(raw.get("title")), "like_count": likes, **dates}
             if standalone:
                 ordinal = raw.get("feed_ordinal", 0)
                 if type(ordinal) is not int or ordinal < 0:
@@ -2258,7 +2149,7 @@ class PluginManager:
                 if history_id is not None:
                     if not isinstance(history_id, str) or not history_id or len(history_id) > 512:
                         raise ValueError("Plugin search history event ID must be nonempty and at most 512 characters")
-                    descriptor["history_event_id"] = provider_history_event_id(plugin_id, history_id)
+                    descriptor["history_event_id"] = provider_history_event_id(plugin_id, _search_text(history_id))
                 play_count = raw.get("play_count")
                 if play_count is not None:
                     if type(play_count) is not int or play_count < 1:
@@ -2298,7 +2189,7 @@ class PluginManager:
                 if not isinstance(item["searchHits"], list):
                     raise ValueError("Search hits must be a list")
                 item["searchHits"] = [normalize_search_hit(hit) for hit in item["searchHits"]]
-        return items
+        return _plugin_snapshot(items)
 
     def supports_grouped_search_matches(self, plugin_id: str) -> bool:
         return callable(self._playable_search_lines_handler(plugin_id))
@@ -2319,8 +2210,9 @@ class PluginManager:
             raise ValueError("Search excerpts must belong to playables on this page")
         if any(not isinstance(rows, list) for rows in lines.values()):
             raise ValueError("Search excerpts must be lists of hits")
-        return {key: [normalize_search_hit(hit, require_target=True) for hit in rows]
-                for key, rows in lines.items()}
+        normalized = {key: [normalize_search_hit(hit, require_target=True) for hit in rows]
+                      for key, rows in lines.items()}
+        return _plugin_snapshot(normalized)
 
     def channel_search_descriptors(
         self, plugin_id: str, query: str, *, video_ids: frozenset[str], filters: Mapping[str, bool] | None = None,
@@ -2407,11 +2299,10 @@ class PluginManager:
             if not clip_id or clip_id in requested_clip_ids:
                 continue
             try:
-                start_ms = max(0, int(raw_clip.get("start_ms") or 0))
-                end_ms = int(raw_clip.get("end_ms") or 0)
+                start_ms, end_ms = clip_bounds(raw_clip.get("start_ms"), raw_clip.get("end_ms"))
             except (TypeError, ValueError) as exc:
                 raise ValueError(f"Invalid clip bounds: {clip_id}") from exc
-            if not source_video_id or end_ms <= start_ms:
+            if not source_video_id or start_ms is None or end_ms is None or end_ms <= start_ms:
                 continue
             requested_clip_ids.add(clip_id)
             normalized_clips.append(
@@ -2520,9 +2411,7 @@ class PluginManager:
         for plugin_id in sorted(self._records):
             record = self._records[plugin_id]
             instance = record.instance
-            if instance is None or capability not in {
-                str(value) for value in getattr(instance, "capabilities", ())
-            }:
+            if instance is None or capability not in record.capabilities:
                 continue
             try:
                 status = instance.status()
@@ -2541,7 +2430,7 @@ class PluginManager:
                 errors.append(
                     {
                         "pluginId": plugin_id,
-                        "message": f"{type(exc).__name__}: {exc}",
+                        "message": _plugin_diagnostic(exc),
                     }
                 )
                 continue
@@ -2577,34 +2466,28 @@ class PluginManager:
             known_identifiers=known_channel_ids,
         )
 
+    @staticmethod
     def _identifiers_for_group(
-        self,
         group_key: str,
         *,
-        key_prefix: str,
         identifier_field: str,
         projection: dict[str, Any],
     ) -> frozenset[str] | None:
         normalized_group_key = str(group_key or "").strip()
-        if not normalized_group_key.startswith(key_prefix):
+        children: dict[str, list[str]] = {group["group_key"]: [] for group in projection["groups"]}
+        if normalized_group_key not in children:
             return None
-        parent_by_group = {
-            str(group["group_key"]): (
-                str(group["parent_key"]) if group.get("parent_key") else None
-            )
-            for group in projection["groups"]
-        }
-        if normalized_group_key not in parent_by_group:
-            return None
+        for group in projection["groups"]:
+            if group["parent_key"] is not None:
+                children[group["parent_key"]].append(group["group_key"])
 
-        selected_groups = {normalized_group_key}
-        changed = True
-        while changed:
-            changed = False
-            for candidate, parent in parent_by_group.items():
-                if candidate not in selected_groups and parent in selected_groups:
-                    selected_groups.add(candidate)
-                    changed = True
+        # Each validated group has at most one parent and no cycle.
+        selected_groups: set[str] = set()
+        pending = [normalized_group_key]
+        while pending:
+            current = pending.pop()
+            selected_groups.add(current)
+            pending.extend(children[current])
         return frozenset(
             str(membership[identifier_field])
             for membership in projection["memberships"]
@@ -2622,7 +2505,6 @@ class PluginManager:
             return None
         return self._identifiers_for_group(
             group_key,
-            key_prefix=PLUGIN_PLAYLIST_GROUP_KEY_PREFIX,
             identifier_field="playlist_id",
             projection=self.project_playlist_groups(known_playlist_ids),
         )
@@ -2638,7 +2520,6 @@ class PluginManager:
             return None
         return self._identifiers_for_group(
             group_key,
-            key_prefix=PLUGIN_CHANNEL_GROUP_KEY_PREFIX,
             identifier_field="channel_id",
             projection=self.project_channel_groups(known_channel_ids),
         )
@@ -2679,6 +2560,7 @@ class PluginTaskWorker:
         manager: PluginManager,
         row: Mapping[str, Any],
         *,
+        process: Mapping[str, Any] | None = None,
         cookie_file: Path | None = None,
         proxy_url: str = "",
     ) -> dict[str, Any]:
@@ -2689,6 +2571,15 @@ class PluginTaskWorker:
                     "run_id": self._run_id,
                     "message": "Plugin worker task already running",
                 }
+            if process is None:
+                plugin_id = str(row.get("source_key") or "").strip()
+                worker_id = str(row.get("task_type") or "").strip()
+                try:
+                    process = manager.process_definition(plugin_id, worker_id)
+                except RuntimeError as exc:
+                    return {"started": False, "message": str(exc)}
+                if process is None:
+                    return {"started": False, "message": f"Unavailable plugin process: {plugin_id}/{worker_id}"}
             self._stop.clear()
             self._run_id = uuid.uuid4().hex
             self._thread = threading.Thread(
@@ -2698,6 +2589,7 @@ class PluginTaskWorker:
                     Path(db_path),
                     manager,
                     dict(row),
+                    dict(process),
                     Path(cookie_file) if cookie_file is not None else None,
                     str(proxy_url or ""),
                 ),
@@ -2716,6 +2608,7 @@ class PluginTaskWorker:
         db_path: Path,
         manager: PluginManager,
         row: dict[str, Any],
+        process: dict[str, Any],
         cookie_file: Path | None,
         proxy_url: str,
     ) -> None:
@@ -2753,28 +2646,17 @@ class PluginTaskWorker:
             worker_id=worker_id,
             subject_id=subject_id,
             stop_event=self._stop,
-            service=str(
-                (manager.process_definition(plugin_id, worker_id) or {}).get(
-                    "service", "local"
-                )
-            ),
+            service=process["service"],
             cookie_file=cookie_file,
             proxy_url=proxy_url,
         )
         status = "complete"
-        result = {
-            "outcome": "complete",
-            "processed": 0,
-            "found": 0,
-            "failed": 0,
-            "skipped": 0,
-            "message": "",
-        }
         try:
             try:
                 payload = json.loads(str(row.get("payload_json") or "{}"))
-            except json.JSONDecodeError as exc:
+            except (ValueError, RecursionError) as exc:
                 raise ValueError("Queued plugin task payload is invalid JSON") from exc
+            _task_payload_json(payload)
             task = {
                 "queue_id": queue_id,
                 "subject_id": subject_id,
@@ -2783,17 +2665,10 @@ class PluginTaskWorker:
                 "payload": payload,
                 "outcome_scope": str(row.get("outcome_scope") or ""),
             }
-            result = manager.run_worker(plugin_id, worker_id, task, runtime)
+            result = manager.run_worker(plugin_id, worker_id, task, runtime, process=process)
             if self._stop.is_set():
                 status = "interrupted"
                 result["message"] = result["message"] or "Interrupted by stop request"
-            else:
-                conn = connect(db_path)
-                try:
-                    with conn:
-                        conn.execute("DELETE FROM worker_queue WHERE queue_id = ?", (queue_id,))
-                finally:
-                    conn.close()
         except PluginWorkerStopped as exc:
             status = "interrupted"
             result = {
@@ -2802,7 +2677,7 @@ class PluginTaskWorker:
                 "found": 0,
                 "failed": 0,
                 "skipped": 1,
-                "message": str(exc) or "Interrupted by stop request",
+                "message": _worker_message(exc) or "Interrupted by stop request",
             }
         except Exception as exc:
             status = "error"
@@ -2812,29 +2687,21 @@ class PluginTaskWorker:
                 "found": 0,
                 "failed": 1,
                 "skipped": 0,
-                "message": f"{type(exc).__name__}: {exc}",
+                "message": _worker_message(_plugin_diagnostic(exc)),
             }
-            runtime.log("error", result["message"])
-            conn = connect(db_path)
+        with closing(connect(db_path)) as conn:
+            runs = WorkerRunRecorder(conn, "plugin")
             try:
                 with conn:
-                    conn.execute("DELETE FROM worker_queue WHERE queue_id = ?", (queue_id,))
-            finally:
-                conn.close()
-        finished_at = utc_now()
-        conn = connect(db_path)
-        try:
-            with conn:
-                WorkerRunRecorder(conn, "plugin").finish(
-                    run_id,
-                    status=status,
-                    finished_at=finished_at,
-                    outcome=result["outcome"],
-                    processed=result["processed"],
-                    found=result["found"],
-                    failed=result["failed"],
-                    skipped=result["skipped"],
-                    message=result["message"],
-                )
-        finally:
-            conn.close()
+                    if status == "error":
+                        runtime._write_log(conn, "error", result["message"], subject_id)
+                    if status != "interrupted":
+                        conn.execute("DELETE FROM worker_queue WHERE queue_id = ?", (queue_id,))
+                    runs.finish(run_id, status=status, **result)
+            except sqlite3.Error as exc:
+                # The terminal write rolled back, including consumption. Do not replay here.
+                with conn:
+                    runs.finish(
+                        run_id, status="interrupted", outcome="storage_error",
+                        message=f"Could not record plugin result: {_plugin_diagnostic(exc)}",
+                    )

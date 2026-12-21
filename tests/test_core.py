@@ -299,7 +299,7 @@ class CoreHelperTests(unittest.TestCase):
             with (
                 patch.object(dispatcher, "_run", side_effect=hold_dispatcher),
                 patch(
-                    "yt_library.workers.probe_socks5_proxy",
+                    "yt_library.workers.dispatcher.probe_socks5_proxy",
                     return_value=(True, "Proxy available"),
                 ),
             ):
@@ -341,7 +341,7 @@ class CoreHelperTests(unittest.TestCase):
 
             with (
                 patch(
-                    "yt_library.workers.probe_socks5_proxy",
+                    "yt_library.workers.dispatcher.probe_socks5_proxy",
                     return_value=(True, ""),
                 ) as probe,
                 patch.object(
@@ -388,7 +388,7 @@ class CoreHelperTests(unittest.TestCase):
 
             with (
                 patch(
-                    "yt_library.workers.probe_socks5_proxy",
+                    "yt_library.workers.dispatcher.probe_socks5_proxy",
                     return_value=(True, ""),
                 ) as probe,
                 patch.object(
@@ -432,7 +432,7 @@ class CoreHelperTests(unittest.TestCase):
 
             with (
                 patch(
-                    "yt_library.workers.probe_socks5_proxy",
+                    "yt_library.workers.dispatcher.probe_socks5_proxy",
                     return_value=(False, failure),
                 ) as probe,
                 patch.object(dispatcher, "_start_background") as start_background,
@@ -480,7 +480,7 @@ class CoreHelperTests(unittest.TestCase):
 
             with (
                 patch(
-                    "yt_library.workers.probe_socks5_proxy",
+                    "yt_library.workers.dispatcher.probe_socks5_proxy",
                     return_value=(False, failure),
                 ),
                 patch.object(dispatcher, "_start_background") as start_background,
@@ -539,23 +539,13 @@ class CoreHelperTests(unittest.TestCase):
                 time.sleep(0.01)
             self.assertFalse(worker.is_alive())
 
-    def test_local_asset_path_maps_external_thumbnail_storage_to_web_path(self) -> None:
+    def test_external_thumbnail_storage_maps_to_logical_web_path(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
-            temp_root = Path(temp_dir)
-            app_root = temp_root / "release"
-            external_video_thumbs = temp_root / "storage" / "video_thumbs"
-            thumbnail = external_video_thumbs / "video-id.jpg"
-            thumbnail.parent.mkdir(parents=True)
-            thumbnail.write_bytes(b"thumbnail")
-
-            with (
-                patch.object(core, "ROOT", app_root),
-                patch.object(core, "DEFAULT_VIDEO_THUMB_DIR", external_video_thumbs),
-            ):
-                self.assertEqual(
-                    core.local_asset_path(thumbnail),
-                    "video_thumbs/video-id.jpg",
-                )
+            external = Path(temp_dir) / "storage" / "images"
+            with patch.object(core, "request_bytes", return_value=(b"thumbnail", "image/jpeg")):
+                route = core.cache_video_thumbnail(object(), "video-id", "https://example.test/art.jpg", external)
+            self.assertEqual(route, "video_thumbs/video-id.jpg")
+            self.assertEqual((external / "video-id.jpg").read_bytes(), b"thumbnail")
 
     def test_request_pacer_spaces_request_starts(self) -> None:
         clock = [0.0]
@@ -671,6 +661,27 @@ class CoreHelperTests(unittest.TestCase):
                 ydl.urlopen("https://www.youtube.com/api/timedtext")
         response.close.assert_called_once_with()
 
+    def test_ytdlp_exceptions_stop_only_queued_429_and_restore_context(self) -> None:
+        class YoutubeDL:
+            def __init__(self, options):
+                pass
+
+            def urlopen(self, error):
+                raise error
+
+        client = request_pacing.request_paced_youtube_dl(Mock(YoutubeDL=YoutubeDL), {})
+        limited = urllib.error.HTTPError("https://example.invalid", 429, "limited", {}, None)
+        with patch.object(request_pacing, "pace_outbound_request") as pace, patch.object(limited, "close") as close:
+            with request_pacing.stop_on_http_429():
+                with self.assertRaisesRegex(request_pacing.QueueRateLimitStop, "yt-dlp"):
+                    client.urlopen(limited)
+                with self.assertRaisesRegex(OSError, "offline"):
+                    client.urlopen(OSError("offline"))
+            with self.assertRaises(urllib.error.HTTPError):
+                client.urlopen(limited)
+            close.assert_called_once_with()
+            self.assertEqual(pace.call_count, 3)
+
     def test_placeholder_recovery_exposes_its_persisted_run_id(self) -> None:
         entered = threading.Event()
         release = threading.Event()
@@ -780,15 +791,15 @@ class CoreHelperTests(unittest.TestCase):
                 self.expires = expires
 
         with patch("yt_library.core.load_cookie_jar", return_value=[Cookie(200)]):
-            self.assertEqual(core.archivarix_session_status(Path("unused"), now=100), (True, ""))
+            self.assertEqual(core.archivarix_session_status(Path("unused"), now=100), core.SessionCheck("valid"))
         with patch("yt_library.core.load_cookie_jar", return_value=[Cookie(100)]):
-            valid, message = core.archivarix_session_status(Path("unused"), now=100)
-            self.assertFalse(valid)
-            self.assertIn("expired", message)
+            check = core.archivarix_session_status(Path("unused"), now=100)
+            self.assertEqual(check.status, "expired")
+            self.assertIn("expired", check.message)
         with patch("yt_library.core.load_cookie_jar", return_value=[]):
-            valid, message = core.archivarix_session_status(Path("unused"), now=100)
-            self.assertFalse(valid)
-            self.assertIn("missing", message)
+            check = core.archivarix_session_status(Path("unused"), now=100)
+            self.assertEqual(check.status, "missing")
+            self.assertIn("missing", check.message)
 
     def test_archivarix_quota_text_is_detected(self) -> None:
         self.assertEqual(
@@ -853,18 +864,18 @@ class CoreHelperTests(unittest.TestCase):
             "yt_library.core.load_cookie_jar",
             return_value=[Cookie("SID", ".youtube.com", 200)],
         ):
-            self.assertEqual(core.youtube_session_status(Path("unused"), now=100), (True, ""))
+            self.assertEqual(core.youtube_session_status(Path("unused"), now=100), core.SessionCheck("valid"))
         with patch(
             "yt_library.core.load_cookie_jar",
             return_value=[Cookie("SID", ".youtube.com", 100)],
         ):
-            valid, message = core.youtube_session_status(Path("unused"), now=100)
-            self.assertFalse(valid)
-            self.assertIn("expired", message)
+            check = core.youtube_session_status(Path("unused"), now=100)
+            self.assertEqual(check.status, "expired")
+            self.assertIn("expired", check.message)
         with patch("yt_library.core.load_cookie_jar", return_value=[]):
-            valid, message = core.youtube_session_status(Path("unused"), now=100)
-            self.assertFalse(valid)
-            self.assertIn("missing", message)
+            check = core.youtube_session_status(Path("unused"), now=100)
+            self.assertEqual(check.status, "missing")
+            self.assertIn("missing", check.message)
         with (
             patch(
                 "yt_library.core.load_cookie_jar",
@@ -876,9 +887,9 @@ class CoreHelperTests(unittest.TestCase):
                 return_value="Watch history isn't viewable when signed out",
             ),
         ):
-            valid, message = core.youtube_session_status(Path("unused"), now=100, verify_remote=True)
-            self.assertFalse(valid)
-            self.assertIn("not accepted", message)
+            check = core.youtube_session_status(Path("unused"), now=100, verify_remote=True)
+            self.assertEqual(check.status, "rejected")
+            self.assertIn("not accepted", check.message)
 
     def test_youtube_page_authentication_uses_logged_in_state(self) -> None:
         logged_in = 'ytcfg.set({"LOGGED_IN":true}); ServiceLogin recaptcha'
@@ -4520,39 +4531,6 @@ class CoreHelperTests(unittest.TestCase):
             finally:
                 conn.close()
 
-    def test_metadata_from_archivarix_video_includes_channel_metadata(self) -> None:
-        metadata = core.metadata_from_archivarix_video(
-            "Ax8Yn8DPZe0",
-            {
-                "title": "Why Do Windshields Have Those Small Black Dots?",
-                "description": "Video description",
-                "channelExternalId": "UC95ANqPeSKRNEH1CaCOs2ew",
-                "channelTitle": "History of Simple Things",
-                "channelUrl": "https://www.youtube.com/channel/UC95ANqPeSKRNEH1CaCOs2ew",
-                "channelDescription": "Channel description",
-                "channelAliases": "youtube.com/@historyofsimplethings",
-                "channelThumbnailUrl": "https://yt3.example/avatar.jpg",
-                "channelThumbnailPath": "video_thumbs/UC95ANqPeSKRNEH1CaCOs2ew.jpg",
-                "channelId": "12345",
-                "channelStatus": "deleted",
-                "channelStatusReason": "Deleted/terminated channel reported by Archivarix.",
-                "duration": 488,
-                "viewCount": 399359,
-                "uploadDate": "2025-03-20",
-                "status": "DELETED_FULL_META",
-            },
-            "https://archive.example/thumb.jpg",
-            "video_thumbs/Ax8Yn8DPZe0.jpg",
-        )
-
-        self.assertEqual(metadata["channel_id"], "UC95ANqPeSKRNEH1CaCOs2ew")
-        self.assertEqual(metadata["channel"], "History of Simple Things")
-        self.assertEqual(metadata["channel_description"], "Channel description")
-        self.assertEqual(metadata["channel_aliases"], "youtube.com/@historyofsimplethings")
-        self.assertEqual(metadata["archivarix_channel_id"], "12345")
-        self.assertEqual(metadata["channel_status"], "deleted")
-        self.assertEqual(metadata["duration_text"], "8:08")
-
     def test_playlist_match_type_helpers_keep_notes_out_of_rows(self) -> None:
         self.assertEqual(core.playlist_match_type_label("ambiguous_hidden_candidate"), "Takeout candidate")
         self.assertEqual(
@@ -5298,19 +5276,30 @@ class CoreHelperTests(unittest.TestCase):
             finally:
                 conn.close()
 
-    def test_cookie_auth_failure_status_distinguishes_known_failures(self) -> None:
-        self.assertEqual(
-            core.cookie_auth_failure_status("Archivarix cookie expired"),
-            "expired",
-        )
-        self.assertEqual(
-            core.cookie_auth_failure_status("Cookie file is missing"),
-            "missing",
-        )
-        self.assertEqual(
-            core.cookie_auth_failure_status("YouTube login session was rejected"),
-            "rejected",
-        )
+    def test_access_failure_uses_observed_status_not_diagnostic_words(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        conn = migrated_connection(root / "library.sqlite3")
+        self.addCleanup(conn.close)
+        for status in ("expired", "rejected"):
+            with self.subTest(status=status), conn:
+                core.clear_external_service_block(conn, "youtube")
+                exc = core.YouTubeAuthenticationError(
+                    "session expired or missing", "player_status=missing", status=status,
+                )
+                core.record_youtube_access_failure(conn, exc)
+                self.assertEqual(core.cookie_auth_statuses(conn)["youtube"]["status"], status)
+                self.assertEqual(core.external_service_block(conn, "youtube")["reason_code"], f"cookies_{status}")
+
+    def test_unknown_cookie_state_or_service_never_creates_a_status(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        conn = migrated_connection(root / "library.sqlite3")
+        self.addCleanup(conn.close)
+        for service, status in (("unknown", "valid"), ("google", "other")):
+            with self.assertRaises(ValueError):
+                core.record_cookie_auth_status(conn, service, status)
+        with self.assertRaises(ValueError):
+            core.clear_cookie_auth_status(conn, "other")
+        self.assertEqual(conn.execute("SELECT COUNT(*) FROM cookie_auth_status").fetchone()[0], 0)
 
     def test_cookie_auth_status_logs_each_unusable_transition_once(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
