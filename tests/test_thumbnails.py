@@ -66,7 +66,14 @@ class ThumbnailTests(unittest.TestCase):
         self.assertEqual(thumbnails.thumbnail_extension("", "https://example.test/a.JPEG?x=2"), ".jpeg")
         self.assertEqual(thumbnails.thumbnail_extension("unknown", "https://example.test/a"), ".jpg")
         with patch.object(thumbnails.mimetypes, "guess_extension", return_value=".jpe"):
-            self.assertEqual(thumbnails.thumbnail_extension("image/jpeg", ART), ".jpg")
+            self.assertEqual(thumbnails.thumbnail_extension("image/pjpeg", ART), ".jpg")
+
+    def test_webp_content_overrides_jpg_url_without_system_mime_registration(self) -> None:
+        self.get.return_value = (b"webp", "image/webp")
+        with patch.object(thumbnails.mimetypes, "guess_extension", return_value=None):
+            route = core.cache_video_thumbnail(self.opener, VIDEO, ART, self.paths.video_thumbnail_dir)
+        self.assertEqual(route, f"video_thumbs/{VIDEO}.webp")
+        self.assertEqual((self.paths.video_thumbnail_dir / f"{VIDEO}.webp").read_bytes(), b"webp")
 
     def test_configured_checkout_relative_path_can_round_trip(self) -> None:
         service = OfflineService(self.paths.config_file)

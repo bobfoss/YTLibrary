@@ -161,26 +161,34 @@ class AssetRoutes(unittest.TestCase):
         self.service = OfflineService(create_library(self.root / "library"))
         self.addCleanup(self.service.plugins.shutdown)
 
-    def asset(self, path: str, expected: bytes | None = None) -> None:
+    def asset(self, path: str, expected: bytes | None = None, content_type: str = "") -> None:
         for verb in ("GET", "HEAD"):
             with self.subTest(method=verb, path=path), self.service.request(path, method=verb) as response:
                 self.assertEqual(response.status, 404 if expected is None else 200)
                 body = response.read()
                 if expected is not None:
-                    self.assertTrue(response.getheader("Content-Type").startswith("image/"))
+                    self.assertEqual(response.getheader("Content-Type"), content_type)
                     self.assertEqual(int(response.getheader("Content-Length")), len(expected))
                     self.assertEqual(body, expected if verb == "GET" else b"")
                 else:
                     self.assertNotIn(b"not public", body)
 
     def test_serve_cached_images_and_keep_conditional_requests(self) -> None:
-        for name in ("thumbs/PLexample.png", "video_thumbs/example0001.jpg",
-                     "archivarix_thumbs/example0001.webp", "archivarix_thumbs/UCexample_channel.jpg"):
+        self.enterContext(patch("mimetypes.guess_type", return_value=(None, None)))
+        for name, content_type in (
+            ("thumbs/PLexample.png", "image/png"),
+            ("video_thumbs/example0001.jpg", "image/jpeg"),
+            ("archivarix_thumbs/example0001.webp", "image/webp"),
+            ("archivarix_thumbs/UCexample_channel.jpg", "image/jpeg"),
+            ("video_thumbs/alternate.JPEG", "image/jpeg"),
+            ("thumbs/alternate.gif", "image/gif"),
+            ("video_thumbs/alternate.avif", "image/avif"),
+        ):
             target = self.root / "library" / name
             target.parent.mkdir(exist_ok=True)
             target.write_bytes(name.encode())
-            self.asset("/" + name + "?revision=1", name.encode())
-            self.asset("/library/" + name, name.encode())
+            self.asset("/" + name + "?revision=1", name.encode(), content_type)
+            self.asset("/library/" + name, name.encode(), content_type)
         with self.service.request("/thumbs/PLexample.png") as response:
             modified = response.getheader("Last-Modified")
         with self.service.request("/thumbs/PLexample.png", **{"If-Modified-Since": modified}) as response:

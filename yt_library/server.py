@@ -27,7 +27,7 @@ from . import __version__
 from .admin_events import LogEvents, QueueEvents
 from .application.paths import BOUND_QUEUE_START, LIBRARY_ID_HEADER, LibraryPaths
 from .application.version import AdminVersion
-from .thumbnails import resolve_thumbnail
+from .thumbnails import THUMBNAIL_CONTENT_TYPES, resolve_thumbnail
 from .annotations import attach_search_hits, attach_video_note_matches, save_entity_annotation, tag_suggestions
 from .plugin_installation import Installer, maintenance_pending
 from .plugin_packages import PackageError
@@ -918,6 +918,7 @@ class LibraryRuntime:
 
 class LibraryHandler(http.server.SimpleHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    extensions_map = {**http.server.SimpleHTTPRequestHandler.extensions_map, **THUMBNAIL_CONTENT_TYPES}
 
     def __init__(
         self,
