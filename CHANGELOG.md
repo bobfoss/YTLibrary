@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.3.0
+
+### Library isolation and reliability
+
+YT Library 1.3.0 keeps requests, background jobs, credentials, and cached artwork tied to the library that started the work. It still runs one library per service. This release does not add profile selection.
+
+### Before upgrading
+
+- Back up your library database, configuration, and plugin data. **Check plugin paths before the first start.** If a plugin used an implicit location, [pin its existing JSON configuration](https://github.com/bobfoss/YTLibrary/blob/v1.3.0/README.md#pin-existing-plugin-data-before-upgrading). Unpinned plugins now default to `plugin-data/<plugin-id>/config.json` beside the library configuration. Old data is not moved or deleted, but a plugin can appear empty if it starts at a new location.
+- **Breaking change for HTTP clients:** Read `service.libraryId` from `GET /api/admin/service/status`, verify the intended library, and send exactly one `X-YT-Library-Id` header on every POST, PUT, and DELETE. A missing, duplicate, or mismatched header returns HTTP 409. Verify the target before retrying. Ordinary read links still work.
+- Restart the service and reload open browser tabs. On Windows, use `scripts\service.ps1 restart`. When upgrading from a service that could not identify its library, check the queue and any holds in Admin before choosing **Start queue**. Pending jobs stay in their original database.
+- No new runtime dependencies, schema migration, or reimport are required from 1.2.0. The database remains at schema 40 and both plugin APIs remain at version 2. This is a core-only release.
+
+### What changed
+
+- Deleting a playlist keeps videos with notes or tags. Takeout ZIP and folder imports both preserve directly scanned playlist membership. Incomplete scans and conflicting duplicate entries no longer replace good membership evidence.
+- History handles repeated visits and mixed timestamp precision more accurately. Search matches and highlights Unicode text consistently, and channel tab counts follow the same filters as their results.
+- Clips retain zero-second start times, resolve by exact ID, and keep their own sort preferences. Cached thumbnails, including WebP, are served with the correct image type even on systems without a matching file registration.
+- Queue recovery checks the library before resuming work. Failed sign-ins preserve affected jobs for retry, and Admin uses the same log filters for live updates and older pages.
+- Interrupted database upgrades roll back together so they can be retried. Failed or incomplete account snapshots preserve existing subscriptions.
+- Admin identifies development builds with the number of commits since the release tag and the short commit hash.
+
 ## 1.2.0
 
 ### Search and playback
