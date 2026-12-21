@@ -1,5 +1,6 @@
 """The running build is a startup observation, not the package version."""
 
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -22,7 +23,8 @@ class AdminVersionTests(unittest.TestCase):
             return subprocess.check_output(
                 ["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
                  "-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false", *args],
-                cwd=self.root, timeout=10, text=True,
+                # On Windows, restoring a patched environment can drop empty Git values from native inheritance.
+                cwd=self.root, env=os.environ.copy(), timeout=10, text=True,
             ).strip()
 
         git("init", "-q")
