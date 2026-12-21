@@ -31,6 +31,7 @@ class ServiceEntryTests(unittest.TestCase):
         self.enterContext(redirect_stdout(StringIO()))
         self.cli_pacing = self.enterContext(patch.object(cli, "configure_request_pacing"))
         self.server_pacing = self.enterContext(patch.object(server, "configure_request_pacing"))
+        self.version = self.enterContext(patch.object(server.AdminVersion, "from_checkout"))
         self.http = self.enterContext(patch.object(server.http.server, "ThreadingHTTPServer"))
         self.scheduler = self.enterContext(patch.object(server, "UpdateScheduler")).return_value
         self.plugins = self.enterContext(patch.object(server, "PluginManager"))
@@ -67,7 +68,12 @@ class ServiceEntryTests(unittest.TestCase):
         db, cookie, thumbs, takeout = (self.root / name for name in ("other.db", "yt.txt", "images", "imports"))
         with patch.object(server, "LibraryHandler") as handler, patch.object(server.threading, "Thread") as thread:
             def run() -> None:
+                self.version.assert_called_once_with(server.ROOT)
                 self.http.call_args.args[1]()
+                self.http.call_args.args[1]()
+                for request in handler.call_args_list:
+                    self.assertIs(request.kwargs["admin_version"], self.version.return_value)
+                self.version.assert_called_once()
                 options = handler.call_args.kwargs
                 self.assertFalse(options["restart_pending"]())
                 self.assertTrue(options["request_restart"]())

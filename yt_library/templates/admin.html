@@ -40,7 +40,7 @@
       display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 16px;
       padding: 24px 0 8px; margin-bottom: 18px; border-bottom: 1px solid var(--line);
     }
-    .header-title { display: flex; align-items: baseline; gap: 12px; }
+    .header-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 12px; }
     h1 { font-size: 28px; margin: 0; }
     h2 { font-size: 20px; margin: 0; }
     a { color: var(--accent); text-decoration: none; }
@@ -240,7 +240,7 @@
       <div id="library-changed" class="warn" role="alert" hidden></div>
       <div class="header-title">
         <h1>YT Library Admin</h1>
-        <span class="metric" aria-label="YT Library version">v{{YTL_VERSION}}</span>
+        <span id="serviceVersion" class="metric" title="{{ADMIN_VERSION_TITLE}}" aria-label="YT Library version">{{ADMIN_VERSION}}</span>
         <a href="/">Main</a>
       </div>
       <div class="header-controls">

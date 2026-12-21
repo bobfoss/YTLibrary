@@ -11,7 +11,7 @@ from unittest.mock import ANY, patch
 
 from tests.library_fixture import CHANNEL, CLIP, PLAYLIST, VIDEO, create_library
 from tests.offline_service import OfflineService
-from yt_library import annotations, core, server, workers
+from yt_library import __version__, annotations, core, server, workers
 from yt_library.config import load_config
 
 
@@ -39,6 +39,25 @@ class LibraryRouteTests(unittest.TestCase):
                 self.assertIn(f'src="{entry}"', browser["pages"][path])
                 self.assertTrue(browser["scripts"][entry])
         self.assertEqual(browser["responses"]["/api/history/search"]["totals"]["watch_rows"], 2)
+
+    def test_admin_header_and_status_share_the_startup_build_without_changing_app_version(self) -> None:
+        tag = f"v{__version__}"
+        build = server.AdminVersion(f"{tag} +12 abcd123", f"12 commits ahead of {tag}")
+        self.amber.admin_version = build
+        with self.amber.request("/admin") as response:
+            page = response.read().decode()
+            self.assertIn(f'title="{build.title}" aria-label="YT Library version">{build.label}</span>', page)
+            self.assertIn(f'"appVersion": "{__version__}"', page)
+        with self.amber.request("/search") as response:
+            page = response.read().decode()
+            self.assertIn(f'aria-label="YT Library version">{tag}</span>', page)
+            self.assertNotIn(build.label, page)
+        for endpoint in ("service/status", "runtime/status", "status?include_logs=0&queue_limit=0"):
+            with self.subTest(endpoint=endpoint):
+                service = self.api(self.amber, f"/api/admin/{endpoint}")["service"]
+                self.assertEqual(service["version"], __version__)
+                self.assertEqual(service["versionLabel"], build.label)
+                self.assertEqual(service["versionTitle"], build.title)
 
     def test_every_search_sort_context_survives_reload_only_in_its_library(self) -> None:
         choices = {

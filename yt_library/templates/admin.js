@@ -86,6 +86,7 @@ const fields = {
   themeToggle: document.getElementById('themeToggle'),
   currentDateTime: document.getElementById('currentDateTime'),
   serviceUptime: document.getElementById('serviceUptime'),
+  serviceVersion: document.getElementById('serviceVersion'),
   serviceStatus: document.getElementById('serviceStatus'),
   restartService: document.getElementById('restartService'),
   youtubeCookieStatus: document.getElementById('youtubeCookieStatus'),
@@ -905,6 +906,10 @@ function renderRuntimeStatus(data) {
   const service = data.service || {};
   const serviceState = String(service.status || 'unknown');
   currentServicePid = Number(service.pid || currentServicePid || 0);
+  if (service.version) {
+    fields.serviceVersion.textContent = service.versionLabel || `v${service.version}`;
+    fields.serviceVersion.title = service.versionTitle || '';
+  }
   fields.serviceStatus.textContent = serviceState === 'running'
     ? `Running${service.pid ? ` (${service.pid})` : ''}`
     : (serviceState === 'restarting' ? 'Restarting' : 'Unavailable');

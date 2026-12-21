@@ -22,6 +22,7 @@ class OfflineService(server.LibraryRuntime):
         self.config = load_config(config_file)
         paths = LibraryPaths.from_config(self.config)
         self.library_id = paths.routing_id()
+        self.admin_version = server.AdminVersion()
         self.database = paths.database
         super().__init__(paths, self.config, entry_points=entry_points)
         self.plugins = self.plugin_manager
@@ -59,6 +60,7 @@ class OfflineService(server.LibraryRuntime):
         _QuietHandler(
             request, ("127.0.0.1", 12000), Mock(), directory=str(self.database.parent),
             runtime=self, library_id=self.library_id,
+            admin_version=self.admin_version,
             service_started_at="2026-07-02T12:00:00Z", restart_pending=lambda: False,
             request_restart=self.request_restart, plugin_installer=self.installer,
         )

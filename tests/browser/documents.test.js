@@ -139,6 +139,24 @@ test('History keeps the query and explicitly empty fields for rows and the heatm
   assert.equal($('#grid').querySelectorAll('.history-card').length, 0);
 });
 
+test('Admin follows the running build across restarts and clears the suffix on a release', async t => {
+  const { $, last, tick } = await open(t, '/admin');
+  const version = $('#serviceVersion');
+  const snapshot = responses['/api/admin/runtime/status'];
+  const tag = 'v' + snapshot.service.version;
+  assert.equal(version.textContent, tag);
+  const build = { versionLabel: tag + ' +12 abcd123', versionTitle: '12 commits ahead of ' + tag };
+  last('admin/runtime/status').reply({ ...snapshot, service: { ...snapshot.service, ...build } });
+  await settle();
+  assert.equal(version.textContent, build.versionLabel);
+  assert.equal(version.title, build.versionTitle);
+  await tick(5000, true);
+  last('admin/runtime/status').reply({ ...snapshot, service: { version: '2.0.0', pid: 42, status: 'running' } });
+  await settle();
+  assert.equal(version.textContent, 'v2.0.0');
+  assert.equal(version.title, '');
+});
+
 test('Admin starts two polls and two streams', async t => {
   const { $, last, streams } = await open(t, '/admin');
   last('admin/runtime/status').reply();

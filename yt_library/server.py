@@ -26,6 +26,7 @@ from typing import Any, Callable, Iterable, Iterator, Mapping
 from . import __version__
 from .admin_events import LogEvents, QueueEvents
 from .application.paths import BOUND_QUEUE_START, LIBRARY_ID_HEADER, LibraryPaths
+from .application.version import AdminVersion
 from .thumbnails import resolve_thumbnail
 from .annotations import attach_search_hits, attach_video_note_matches, save_entity_annotation, tag_suggestions
 from .plugin_installation import Installer, maintenance_pending
@@ -924,6 +925,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
         runtime: LibraryRuntime,
         library_id: str,
         service_started_at: str,
+        admin_version: AdminVersion,
         restart_pending: Callable[[], bool],
         request_restart: Callable[[], bool],
         plugin_installer: Installer | None = None,
@@ -942,6 +944,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
         self.scheduler = runtime.scheduler
         self.plugin_installer = plugin_installer
         self.service_started_at = service_started_at
+        self.admin_version = admin_version
         self.restart_pending = restart_pending
         self.request_restart = request_restart
         super().__init__(*args, directory=directory, **kwargs)
@@ -2951,6 +2954,9 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             '<script src="/browser-state.js"></script>'
         )
         shell = template.replace("{{YTL_VERSION}}", __version__)
+        if template == ADMIN_HTML:
+            shell = shell.replace("{{ADMIN_VERSION}}", html.escape(self.admin_version.label))
+            shell = shell.replace("{{ADMIN_VERSION_TITLE}}", html.escape(self.admin_version.title))
         shell = shell.replace("{{YTL_TITLE_SUFFIX}}", " - {{YTL_HEADING}}" if view_label else "")
         shell = shell.replace("{{YTL_HEADING}}", html.escape(view_label))
         return shell.replace("</head>", scripts + "</head>").encode("utf-8")
@@ -3037,6 +3043,8 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
     def service_status(self) -> dict[str, Any]:
         return {
             "version": __version__,
+            "versionLabel": self.admin_version.label,
+            "versionTitle": self.admin_version.title,
             "libraryId": self.library_id,
             "status": "restarting" if self.restart_pending() else "running",
             "pid": os.getpid(),
@@ -3122,6 +3130,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
 def serve(args: argparse.Namespace, *, plugin_installer: Installer) -> None:
     paths: LibraryPaths = args.paths
     library_id = paths.routing_id()
+    admin_version = AdminVersion.from_checkout(ROOT)
     restart_requested = threading.Event()
 
     def restart_pending() -> bool:
@@ -3145,6 +3154,7 @@ def serve(args: argparse.Namespace, *, plugin_installer: Installer) -> None:
             runtime=runtime,
             library_id=library_id,
             service_started_at=service_started_at,
+            admin_version=admin_version,
             restart_pending=restart_pending,
             request_restart=request_restart,
             plugin_installer=plugin_installer,

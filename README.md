@@ -3,6 +3,10 @@
 Current version: **1.2.0**. See [CHANGELOG.md](CHANGELOG.md) for release notes.
 Run `.\.venv\Scripts\python.exe yt_library_manager.py --version` to identify
 your checkout; the browser header and service status API report the same version.
+Admin also shows the commit count and short hash (for example, `v1.2.0 +117 43c4afe`)
+when the service starts ahead of the matching local release tag. Hover over
+the version for the full description. At the tag or without Git history,
+Admin shows only the release version. Restart to pick up a new commit.
 Starting with 1.0, changes to browser URLs preserve existing links or provide
 redirects. Application, database schema, and plugin API versions are independent.
 

@@ -30,6 +30,7 @@ class AdminServerTests(unittest.TestCase):
     def handler() -> server.LibraryHandler:
         handler = object.__new__(server.LibraryHandler)
         handler.library_id = "test-library"
+        handler.admin_version = server.AdminVersion()
         handler.dispatcher = workers.WorkerQueueDispatcher()
         handler.scheduler = server.UpdateScheduler(handler.dispatcher)
         return handler
