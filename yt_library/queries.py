@@ -26,7 +26,7 @@ from .search_request import (
     bounded_partial_min_percent as _bounded_partial_min_percent,
 )
 from .history_projection import (
-    apply_history_metadata, history_video_metadata, listen_summaries, prepare_history,
+    apply_history_metadata, history_video_metadata, listen_summaries, occurrence_day, prepare_history,
     prepare_search_history,
 )
 from .history import (
@@ -2029,6 +2029,8 @@ def _hydrate_video_identity(item: dict[str, Any], playlist_id: str = "") -> None
     item["watch_dates"] = [
         value for value in (item.pop("watch_dates_text", "") or "").split("|") if value
     ]
+    if dates := item.pop("listen_dates_text", None):
+        item["listen_dates"] = dates.split("|")
 
 
 def _watch_calendar_date(value: str | None, zone: ZoneInfo) -> str | None:
@@ -3849,14 +3851,25 @@ def _hydrate_omni_page(
             }
     _hydrate_omni_videos(conn, page, history_table=history_table, watch_zone=watch_zone)
     ungrouped_videos = {}
+    date_targets: dict[tuple[str, str], list[str]] = {}
     for row in page:
+        item = row["item"]
+        if row.pop("_dated_provider_track", False):
+            dates = row["watchTimelineDates"] = []
+            date_targets[row["pluginId"], item["video_id"]] = dates
+            if row["kind"] == "video":
+                # The provider represents every native occurrence on this track.
+                item.update(is_listen=True, watch_dates=[], listen_dates=dates)
         if row["kind"] != "video":
             continue
-        video_id = row["item"]["video_id"]
+        video_id = item["video_id"]
         if activity := playables.track_activity.get(video_id):
-            row["item"]["track_activity"] = activity
-        elif grouped_match_plugins is not None and video_id not in playables.exclusive_providers:
-            ungrouped_videos[video_id] = row["item"]
+            item["track_activity"] = activity
+            for summary in activity:
+                if summary["latest_at"]:
+                    date_targets[summary["pluginId"], video_id] = item.setdefault("listen_dates", [])
+        elif grouped_match_plugins is not None and video_id not in playables.provider_tracks:
+            ungrouped_videos[video_id] = item
     for kind in OMNI_SEARCH_KIND_ORDER:
         attach_search_hits(
             conn, kind, [row["item"] for row in page if row["kind"] == kind], query, request.fields,
@@ -3874,27 +3887,33 @@ def _hydrate_omni_page(
             apply_history_metadata(item, providers.get(item.get("video_id")))
         for row in tracks:
             row["trackSummary"].update(providers.get(row["item"]["video_id"], {}))
-    dated_provider_tracks = {
-        (result["pluginId"], result["item"]["video_id"]): [] for result in page if result.get("_dated_provider_track")
-    }
     other_listens: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for event in plugin_history_events or ():
+        video_id, provider = event["video_id"], event["plugin_id"]
+        if provider in evidence.excluded_history:
+            continue
         # A description or panel match can have listens without a matching track result.
-        if (event["video_id"] in ungrouped_videos and event.get("is_listen")
-                and event["plugin_id"] not in evidence.excluded_history):
-            other_listens[event["video_id"]].append(event)
-        dates = dated_provider_tracks.get((event["plugin_id"], event["video_id"]))
-        if dates is not None and (date := _watch_calendar_date(event["watched_at"], watch_zone) or event["watch_date"]):
+        dates = date_targets.get((provider, video_id))
+        if video_id in ungrouped_videos and event.get("is_listen"):
+            other_listens[video_id].append(event)
+            dates = ungrouped_videos[video_id].setdefault("listen_dates", [])
+        if dates is not None and (date := occurrence_day(event, watch_zone.key)):
             dates.append(date)
     for video_id, listens in other_listens.items():
-        ungrouped_videos[video_id]["track_activity"] = listen_summaries(listens)
+        item = ungrouped_videos[video_id]
+        summaries = listen_summaries(listens)
+        if video_id in playables.exclusive_providers:
+            # Only a subset of the provider's listens may have native counterparts.
+            summary, = summaries
+            item.update(is_listen=True, watch_dates=[], watch_count=summary["count"],
+                        latest_watch_at=summary["latest_at"])
+        else:
+            item["track_activity"] = summaries
     for result in page:
         if query and result["kind"] == "video":
             video_id = result["item"].get("video_id")
             if descriptor := playables.provider_tracks.get(video_id):
                 result["_trackSearchResult"] = (descriptor["pluginId"], descriptor["id"])
-        if result.pop("_dated_provider_track", False):
-            result["watchTimelineDates"] = dated_provider_tracks[(result["pluginId"], result["item"]["video_id"])]
         if summary := result.pop("_play_summary", None):
             result["item"]["latest_watch_at"], result["item"]["watch_count"] = summary
     for result in page:
@@ -4041,11 +4060,11 @@ def history_search_data(
             ),
             counts AS MATERIALIZED (
               SELECT history.video_id,
-                     COUNT(*) AS watch_count,
-                     GROUP_CONCAT(
-                       COALESCE(history.watch_date, substr(history.watched_at, 1, 10)),
-                       '|'
-                     ) AS watch_dates
+                     COUNT(*) FILTER (WHERE NOT history.is_listen) AS watch_count,
+                     COUNT(*) FILTER (WHERE history.is_listen) AS listen_count,
+                     GROUP_CONCAT(COALESCE(history.watch_date, substr(history.watched_at, 1, 10)), '|')
+                        FILTER (WHERE NOT history.is_listen) AS watch_dates,
+                     GROUP_CONCAT(history.watch_date, '|') FILTER (WHERE history.is_listen) AS listen_dates
               FROM browser_history_events history
               JOIN page_video_ids page_video ON page_video.video_id = history.video_id
               GROUP BY history.video_id
@@ -4107,8 +4126,10 @@ def history_search_data(
                    vr.media_available,
                    COALESCE(he.watch_progress_percent, 0) AS watch_progress_percent,
                    COALESCE(he.watch_resume_seconds, 0) AS watch_resume_seconds,
-                   counts.watch_count,
+                   he.is_listen,
+                   CASE WHEN he.is_listen THEN counts.listen_count ELSE counts.watch_count END AS watch_count,
                    counts.watch_dates AS watch_dates_text,
+                   counts.listen_dates AS listen_dates_text,
                    v.fetch_status AS metadata_fetch_status
             FROM page_events page
             JOIN browser_history_events he ON he.event_id = page.event_id

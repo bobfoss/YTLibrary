@@ -93,6 +93,21 @@ class HistoryProjectionTests(unittest.TestCase):
         self.assertEqual(sum(day['watch_count'] for day in history_activity_data(
             self.conn, plugin_events=self.events, display_timezone='America/Los_Angeles')['activity']), 6)
 
+    def test_history_marks_split_reconciled_watches_and_listens_before_paging(self):
+        self.events = normalize_events('example', [
+            self.event('one', '2026-11-23T01:00:00Z', is_listen=True),
+            self.event('repeat', '2026-11-23T01:00:00Z', is_listen=True),
+            self.event('feed', played_label='Last week', is_listen=True),
+        ])
+        rows = self.search()['watch']
+        self.assertEqual(len(rows), 5)
+        for row in rows:
+            self.assertCountEqual(row['watch_dates'], ['2026-11-21', '2026-11-22'])
+            self.assertEqual(row['listen_dates'], ['2026-11-22'] * 2)
+            self.assertEqual(row['watch_count'], 3 if row['is_listen'] else 2)
+        scoped = self.search(channel_id='UCtest', limit=1, offset=1)['watch'][0]
+        self.assertEqual(scoped['listen_dates'], rows[0]['listen_dates'])
+
     def test_identity_matches_are_reserved_and_keep_occurrence_progress(self):
         self.conn.execute("INSERT INTO my_activity_watch_events(event_id,video_id,watched_at) VALUES ('shared','abcdefghijk','2026-11-23T01:00:00Z')")
         self.conn.execute("UPDATE history_events SET my_activity_event_id='shared',watch_progress_percent=75 WHERE event_id='existing'")
@@ -203,9 +218,20 @@ class HistoryProjectionTests(unittest.TestCase):
         ])
         self.assertEqual(item['watch_count'], 2)
         self.assertNotIn('history_provider', item)
+        self.assertEqual(search(display_timezone='America/Los_Angeles')['listen_dates'], ['2026-11-22'])
+        self.assertNotIn('listen_dates', search(excluded_history_plugins={'example'}))
         self.assertNotIn('track_activity', search(excluded_history_plugins={'example'}))
         self.assertNotIn('track_activity', search(grouped_match_plugins=None))
         self.assertNotIn('track_activity', search(plugin_history_events=self.events))
+
+        self.conn.execute("DELETE FROM history_events WHERE event_id <> 'existing'")
+        events.extend(normalize_events('example', [self.event('two', '2026-11-24T02:00:00Z', is_listen=True)]))
+        track = search(display_timezone='America/Los_Angeles')
+        self.assertTrue(track['is_listen'])
+        self.assertEqual(track['watch_dates'], [])
+        self.assertEqual(track['listen_dates'], ['2026-11-22', '2026-11-23'])
+        self.assertEqual(track['watch_count'], 2)
+        self.assertEqual(track['latest_watch_at'], '2026-11-24T02:00:00.000000Z')
 
     def test_track_provider_can_batch_native_watches_without_duplicate_listens(self):
         self.conn.execute("UPDATE history_events SET watch_progress_percent=65 WHERE event_id='later'")
@@ -223,6 +249,7 @@ class HistoryProjectionTests(unittest.TestCase):
             self.event('two', '2026-11-23T02:00:00Z', video_id='12345678901'),
             self.event('unknown', video_id='unindexed01'),
         ])
+        self.assertCountEqual(watches['abcdefghijk'].pop('watch_dates'), ['2026-11-21', '2026-11-22'])
         self.assertEqual(watches, {'abcdefghijk': {
             'video_id': 'abcdefghijk', 'watch_count': 2, 'latest_watch_at': '2026-11-23T03:00:00Z',
             'watch_progress_percent': 65,
@@ -276,6 +303,8 @@ class HistoryProjectionTests(unittest.TestCase):
                 merged = pages[expected.index('abcdefghijk')]['results'][0]['item']
                 self.assertEqual(merged['latest_watch_at'], watch_at)
                 self.assertEqual(merged['watch_count'], 2)
+                self.assertCountEqual(merged['watch_dates'], ['2026-11-29', '2026-11-21'])
+                self.assertEqual(merged['listen_dates'], ['2026-11-30'])
                 self.assertEqual(merged['track_activity'], [{'pluginId': 'music', 'latest_at': listen_at, 'count': 1}])
         for earlier in ('2026-11-29T20:00:00Z', ''):
             with self.subTest(earlier=earlier):
@@ -343,6 +372,8 @@ class HistoryProjectionTests(unittest.TestCase):
         self.assertEqual(card['latest_watch_at'], latest)
         self.assertEqual(card['watch_count'], 2)
         self.assertEqual(first['results'][0]['watchTimelineDates'], ['2026-11-23', '2026-11-30'])
+        self.assertEqual(card['watch_dates'], [])
+        self.assertEqual(card['listen_dates'], first['results'][0]['watchTimelineDates'])
         self.assertEqual(first['total'], 2)
         self.assertEqual(first['counts']['plugins'], {'music': 1})
         self.assertEqual(omni_search_data(self.conn, '', offset=1, **options)['results'][0]['item']['video_id'], 'native00001')
@@ -400,6 +431,7 @@ class HistoryProjectionTests(unittest.TestCase):
     def video_detail(self, plugin):
         self.conn.commit()
         handler = object.__new__(server.LibraryHandler)
+        handler.config_data = {'display_timezone': 'America/Los_Angeles'}
         handler.db_path = Path(self.temp.name) / 'test.sqlite3'
         handler.plugin_manager = PluginManager({'plugins': {'subtitles': {'enabled': True}}},
             entry_points=[FakeEntryPoint(lambda: plugin)])
@@ -428,6 +460,7 @@ class HistoryProjectionTests(unittest.TestCase):
         self.assertEqual(item['watch_count'], 1)
         self.assertEqual(item['latest_watch_at'], '2026-11-21')
         self.assertEqual(item['watch_dates'], ['2026-11-21'])
+        self.assertEqual(item['listen_dates'], ['2026-11-22'] * 3)
         self.assertEqual((item['watch_progress_percent'], item['watch_resume_seconds']), (0, 0))
         self.assertEqual(self.conn.execute('SELECT COUNT(*) FROM history_events').fetchone()[0], 3)
 
@@ -446,6 +479,7 @@ class HistoryProjectionTests(unittest.TestCase):
         plugin.video_listen_occurrences = lambda video_id: [self.event('feed')]
         item = self.video_detail(plugin)
         self.assertEqual(item['track_activity'][0], {'pluginId': 'subtitles', 'latest_at': '', 'count': 1})
+        self.assertEqual(item['listen_dates'], [])
         self.assertEqual(item['watch_count'], 3)
         plugin.video_listen_occurrences = lambda video_id: [
             self.event('match', '2026-11-23T01:00:00Z'), self.event('wrong', video_id='12345678901')]

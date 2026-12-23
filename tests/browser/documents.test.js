@@ -124,6 +124,31 @@ test('search renders grouped matches, History keeps both watches', async t => {
   assert.equal($('[data-search-meta-filter]'), null);
 });
 
+test('Search and History use the same mixed playback marks without adding occurrences', async t => {
+  const { $, click, last, window } = await open(t, '/search?q=session');
+  const day = '2026-11-29';
+  const dates = {watch_dates: [day], listen_dates: [day, day]};
+  const payload = searchResult('Session', {watchTimelineRange: {start: '2026-01-01', end: day}});
+  Object.assign(payload.results[0].item, dates, {
+    watch_count: 1, track_activity: [{pluginId: 'example', latest_at: day, count: 2}],
+  });
+  last('search').reply(payload);
+  await settle();
+  assert.ok($('#grid .watched-line.listen'));
+  assert.match($('#grid .watch-timeline').getAttribute('aria-label'), /1 watch, 2 listens/);
+  assert.ok($('#grid .watch-sparkline circle.watch'));
+  assert.ok($('#grid .watch-sparkline path.listen'));
+  click('#history-nav');
+  await settle();
+  const history = structuredClone(responses['/api/history/search']);
+  for (const row of history.watch) Object.assign(row, dates);
+  last('history/search').reply(history);
+  last('history/activity').reply();
+  await settle();
+  assert.equal(window.document.querySelectorAll('.history-card').length, history.watch.length);
+  assert.match($('.history-card .watch-sparkline').getAttribute('aria-label'), /1 watch, 2 listens/);
+});
+
 test('History keeps the query and explicitly empty fields for rows and the heatmap', async t => {
   const { last, $ } = await open(t, '/history?q=Amber&in=__none__', { config: { pageSize: 'all' } });
   const request = last('history/search');

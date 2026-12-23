@@ -10,9 +10,14 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Any, Iterable, Mapping
 from urllib.parse import urlsplit
-from zoneinfo import ZoneInfo
 
 from .history import WATCH_SUMMARY_SQL
+from .time_utils import local_date_for_utc_instant
+
+
+def occurrence_day(event: Mapping[str, Any], display_timezone: str) -> str | None:
+    """Place normalized occurrences on the library calendar, leaving feed groups undated."""
+    return local_date_for_utc_instant(event["watched_at"], display_timezone) or event["watch_date"]
 
 
 def exact_time(value: str) -> str:
@@ -185,12 +190,14 @@ def watch_summaries(conn: sqlite3.Connection, listens: list[dict[str, Any]]) -> 
         return {}
     history_table = _history_without_events(conn, list(matches.values()))
     rows = conn.execute(f"""
-        SELECT video_id, {WATCH_SUMMARY_SQL}
+        SELECT video_id, {WATCH_SUMMARY_SQL},
+               json_group_array(COALESCE(NULLIF(watch_date, ''), watched_at))
+                   FILTER (WHERE watch_date > '' OR watched_at > '') AS watch_dates
         FROM {history_table}
         WHERE video_id IN (SELECT value FROM json_each(?))
         GROUP BY video_id
     """, (json.dumps(list(videos)),))
-    return {row["video_id"]: dict(row) for row in rows}
+    return {row["video_id"]: {**row, "watch_dates": json.loads(row["watch_dates"])} for row in rows}
 
 
 def _history_without_events(conn: sqlite3.Connection, excluded_ids: list[str]) -> str:
@@ -253,18 +260,15 @@ def prepare_history(conn: sqlite3.Connection, events: list[dict[str, Any]], disp
     conn.execute("""CREATE TEMP TABLE plugin_history_projection(
         event_id TEXT PRIMARY KEY, core_event_id TEXT UNIQUE, plugin_id TEXT, video_id TEXT,
         watched_at TEXT, watch_date TEXT, ordinal INTEGER, title TEXT, channel TEXT,
-        duration TEXT, thumbnail_url TEXT, url TEXT, played_label TEXT, label TEXT, action TEXT)""")
+        duration TEXT, thumbnail_url TEXT, url TEXT, played_label TEXT, label TEXT, action TEXT, is_listen INTEGER)""")
     matches, _ = _match_history_events(conn, events)
-    zone = ZoneInfo(display_timezone)
     for row in events:
         match = matches.get(row["event_id"])
-        date = row["watch_date"]
-        if row["watched_at"]:
-            date = datetime.fromisoformat(row["watched_at"].replace("Z", "+00:00")).astimezone(zone).date().isoformat()
-        conn.execute("INSERT INTO plugin_history_projection VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        date = occurrence_day(row, display_timezone)
+        conn.execute("INSERT INTO plugin_history_projection VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                      (row["event_id"], match, row["plugin_id"], row["video_id"], row["watched_at"], date,
                       row["ordinal"], row["title"], row["channel"], row["duration"], row["thumbnail_url"],
-                      row["url"], row["played_label"], row["label"], row["action"]))
+                      row["url"], row["played_label"], row["label"], row["action"], row.get("is_listen", False)))
     kind = "TABLE" if events else "VIEW"
     conn.execute(f"""CREATE TEMP {kind} browser_history_events AS
         SELECT he.event_id, he.video_id, COALESCE(p.watched_at,he.watched_at) AS watched_at,
@@ -274,14 +278,15 @@ def prepare_history(conn: sqlite3.Connection, events: list[dict[str, Any]], disp
                he.watch_progress_percent, he.watch_resume_seconds,
                p.plugin_id, p.title AS provider_title, p.channel AS provider_channel,
                p.duration AS provider_duration, p.thumbnail_url AS provider_thumbnail_url,
-               p.url AS provider_url, p.played_label, p.label AS provider_label, p.action AS provider_action
+               p.url AS provider_url, p.played_label, p.label AS provider_label, p.action AS provider_action,
+               COALESCE(p.is_listen, 0) AS is_listen
         FROM main.history_events he LEFT JOIN plugin_history_projection p ON p.core_event_id=he.event_id
         UNION ALL
         SELECT p.event_id, p.video_id, p.watched_at, p.watch_date,
                CASE WHEN p.watched_at IS NOT NULL THEN 'exact' WHEN p.watch_date IS NOT NULL THEN 'date_only' ELSE 'unknown' END,
                'plugin', '', CASE WHEN p.watched_at IS NULL THEN p.ordinal END,
                NULL, NULL, '', 0, 0, p.plugin_id, p.title, p.channel, p.duration, p.thumbnail_url,
-               p.url, p.played_label, p.label, p.action
+               p.url, p.played_label, p.label, p.action, p.is_listen
         FROM plugin_history_projection p WHERE p.core_event_id IS NULL""")
     if not events:
         return

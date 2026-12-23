@@ -170,54 +170,7 @@
     const countHtml = hasCount
       ? `<span class="watched-count">${dateLabel || progress ? ' · ' : escapeHtml(action) + ' · '}${count} ${escapeHtml(count === 1 ? noun : plural)}</span>`
       : '';
-    return `<div class="watched-line${progress ? ' has-progress' : ''}">${dateHtml}${progressHtml}${countHtml}</div>`;
-  }
-
-  function watchDates(video) {
-    return (Array.isArray((video || {}).watch_dates) ? video.watch_dates : [])
-      .map(value => String(value || '').slice(0, 10))
-      .filter(value => /^\d{4}-\d{2}-\d{2}$/.test(value))
-      .sort();
-  }
-
-  function watchSparklineHtml(video, options = {}) {
-    const dates = watchDates(video);
-    if (!dates.length) return '';
-    const times = dates.map(date => Date.parse(`${date}T00:00:00Z`)).filter(Number.isFinite);
-    if (!times.length) return '';
-    const detail = Boolean(options.detail);
-    const width = Number(options.width || (detail ? 260 : 86));
-    const height = Number(options.height || (detail ? 18 : 14));
-    const padding = Number(options.padding || (detail ? 8 : 5));
-    const maxBuckets = Number(options.maxBuckets || (detail ? 36 : 18));
-    const bucketScale = Number(options.bucketScale || (detail ? 2.2 : 1.4));
-    const min = Math.min(...times);
-    const max = Math.max(...times);
-    const span = Math.max(1, max - min);
-    const bucketCount = Math.min(maxBuckets, Math.max(1, Math.ceil(Math.sqrt(times.length) * bucketScale)));
-    const buckets = new Map();
-    for (const time of times) {
-      const index = span === 1 ? 0 : Math.min(bucketCount - 1, Math.floor(((time - min) / span) * bucketCount));
-      const bucket = buckets.get(index) || { count: 0, time };
-      bucket.count += 1;
-      bucket.time = Math.max(bucket.time, time);
-      buckets.set(index, bucket);
-    }
-    const latestIndex = [...buckets.entries()].sort((left, right) => right[1].time - left[1].time)[0]?.[0];
-    const maxCount = Math.max(...[...buckets.values()].map(bucket => bucket.count));
-    const dots = [...buckets.entries()].sort((left, right) => left[0] - right[0]).map(([index, bucket]) => {
-      const x = bucketCount === 1
-        ? width - padding
-        : padding + (index / (bucketCount - 1)) * (width - padding * 2);
-      const radius = Math.min(
-        detail ? 5.5 : 4.2,
-        (detail ? 2.2 : 1.8) + Math.sqrt(bucket.count / maxCount) * (detail ? 3.3 : 2.4)
-      );
-      const latest = index === latestIndex ? ' latest' : '';
-      return `<circle class="spark-dot${latest}" cx="${x.toFixed(1)}" cy="${(height / 2).toFixed(1)}" r="${radius.toFixed(1)}"></circle>`;
-    }).join('');
-    const title = `${times.length} ${times.length === 1 ? 'watch' : 'watches'} from ${dates[0]} to ${dates[dates.length - 1]}`;
-    return `<svg class="watch-sparkline${detail ? ' detail' : ''}" viewBox="0 0 ${width} ${height}" role="img" aria-label="${escapeHtml(title)}"><title>${escapeHtml(title)}</title>${dots}</svg>`;
+    return `<div class="watched-line${progress ? ' has-progress' : ''}${video?.is_listen ? ' listen' : ''}">${dateHtml}${progressHtml}${countHtml}</div>`;
   }
 
   const timelineModels = new WeakMap();
@@ -226,24 +179,90 @@
   const timelineLongDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' });
   const timelineShortDate = new Intl.DateTimeFormat(undefined, { month: 'short', year: 'numeric', timeZone: 'UTC' });
 
-  function createWatchTimeline(dates, range, { noun = 'watch', plural = 'watches' } = {}) {
-    const asDay = value => Date.parse(`${value}T00:00:00Z`);
-    const start = asDay(range?.start);
-    const end = asDay(range?.end);
-    if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return null;
+  function playbackDays(video, start = -Infinity, end = Infinity) {
     const days = new Map();
-    for (const date of watchDates({ watch_dates: dates })) {
-      const time = asDay(date);
-      if (time >= start && time <= end) days.set(time, (days.get(time) || 0) + 1);
+    const totals = {watches: 0, listens: 0};
+    for (const [kind, values] of [['watches', video?.watch_dates], ['listens', video?.listen_dates]]) {
+      if (!Array.isArray(values)) continue;
+      for (const value of values) {
+        if (typeof value !== 'string') continue;
+        const date = value.includes('T') ? window.YTLibraryTime.dateKey(value) : value;
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
+        const time = Date.parse(date + 'T00:00:00Z');
+        if (!Number.isFinite(time) || time < start || time > end) continue;
+        if (!days.has(time)) days.set(time, {time, watches: 0, listens: 0});
+        days.get(time)[kind]++;
+        totals[kind]++;
+      }
     }
-    if (!days.size) return null;
+    return {...totals, days: [...days.values()].sort((a, b) => a.time - b.time)};
+  }
+
+  function playbackCounts({watches, listens}) {
+    return [
+      watches && `${watches} ${watches === 1 ? 'watch' : 'watches'}`,
+      listens && `${listens} ${listens === 1 ? 'listen' : 'listens'}`,
+    ].filter(Boolean).join(', ');
+  }
+
+  function playbackBuckets(days, start, end, columns) {
+    const buckets = new Map();
+    const span = Math.max(timelineDayMs, end - start);
+    for (const day of days) {
+      const index = Math.min(columns - 1, Math.floor((day.time - start) / span * columns));
+      if (!buckets.has(index)) buckets.set(index, {index, watches: 0, listens: 0, days: []});
+      const bucket = buckets.get(index);
+      bucket.days.push(day);
+      bucket.watches += day.watches;
+      bucket.listens += day.listens;
+    }
+    return [...buckets.values()];
+  }
+
+  function playbackDescription(days) {
+    return days.map(day => timelineLongDate.format(day.time) + ': ' + playbackCounts(day)).join('\n');
+  }
+
+  function watchSparklineHtml(video, options = {}) {
+    const totals = playbackDays(video);
+    const {days} = totals;
+    if (!days.length) return '';
+    const {detail = false, width = detail ? 260 : 86, height = detail ? 18 : 14,
+      padding = detail ? 8 : 5, maxBuckets = detail ? 36 : 18, bucketScale = detail ? 2.2 : 1.4} = options;
+    const first = days[0].time;
+    const last = days.at(-1).time;
+    const count = totals.watches + totals.listens;
+    const columns = Math.min(maxBuckets, Math.floor((width - 2 * padding) / 8) + 1, Math.ceil(Math.sqrt(count) * bucketScale));
+    const buckets = playbackBuckets(days, first, last, columns);
+    const largest = Math.max(...buckets.map(bucket => Math.max(bucket.watches, bucket.listens)));
+    const marks = buckets.map(({index, watches, listens, days: entries}) => {
+      const x = columns === 1 ? width - padding : padding + index / (columns - 1) * (width - padding * 2);
+      const paired = watches && listens;
+      const radius = n => (paired ? height / 4 - 0.6 : detail ? 5 : 3.8) * (0.55 + 0.45 * Math.sqrt(n / largest));
+      const latest = kind => entries.at(-1).time === last && entries.at(-1)[kind] ? ' latest' : '';
+      const circle = watches ? `<circle class="spark-dot watch${latest('watches')}" cy="${paired ? height / 4 : height / 2}" r="${radius(watches).toFixed(1)}"/>` : '';
+      const r = radius(listens).toFixed(1);
+      const diamond = listens ? `<path class="spark-dot listen${latest('listens')}" transform="translate(0 ${paired ? 3 * height / 4 : height / 2})" d="M0 -${r} L${r} 0 0 ${r} -${r} 0Z"/>` : '';
+      return `<g transform="translate(${x.toFixed(1)} 0)"><title>${escapeHtml(playbackDescription(entries))}</title>${circle}${diamond}</g>`;
+    }).join('');
+    const title = first === last ? playbackDescription(days)
+      : playbackCounts(totals) + ' from ' + timelineLongDate.format(first) + ' to ' + timelineLongDate.format(last);
+    return `<svg class="watch-sparkline${detail ? ' detail' : ''}${totals.listens ? ' has-listens' : ''}" viewBox="0 0 ${width} ${height}" role="img" aria-label="${escapeHtml(title)}"><title>${escapeHtml(title)}</title>${marks}</svg>`;
+  }
+
+  function createWatchTimeline(video, range) {
+    const start = Date.parse(range?.start + 'T00:00:00Z');
+    const end = Date.parse(range?.end + 'T00:00:00Z');
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return null;
+    const totals = playbackDays(video, start, end);
+    const {days} = totals;
+    if (!days.length) return null;
     const chart = document.createElement('figure');
-    chart.className = 'watch-timeline';
+    chart.className = 'watch-timeline' + (totals.listens ? ' has-listens' : '');
     const rangeLabel = time => timelineLongDate.format(time);
-    const total = [...days.values()].reduce((sum, count) => sum + count, 0);
     chart.setAttribute('role', 'img');
-    chart.setAttribute('aria-label', `${rangeLabel(start)} through ${rangeLabel(end)}. ${total} dated ${total === 1 ? noun : plural} on ${days.size} ${days.size === 1 ? 'day' : 'days'}. Last ${rangeLabel([...days.keys()].at(-1))}.`);
-    timelineModels.set(chart, { start, end, days, noun, plural, width: 0 });
+    chart.setAttribute('aria-label', `${rangeLabel(start)} through ${rangeLabel(end)}. ${playbackCounts(totals)} on ${days.length} ${days.length === 1 ? 'day' : 'days'}. Last ${rangeLabel(days.at(-1).time)}.`);
+    timelineModels.set(chart, { start, end, days, width: 0 });
     return chart;
   }
 
@@ -252,31 +271,27 @@
     const width = chart.clientWidth;
     if (!model || !width || width === model.width) return;
     model.width = width;
-    const { start, end, days, noun, plural } = model;
+    const { start, end, days } = model;
     const span = Math.max(timelineDayMs, end - start);
     const position = day => (day - start) / span;
-    const columnCount = Math.max(1, Math.floor(width / 10));
-    const stacks = new Map();
-    for (const [day, count] of days) {
-      const column = Math.min(columnCount - 1, Math.floor(position(day) * columnCount));
-      const entries = stacks.get(column) || [];
-      entries.push([day, count]);
-      stacks.set(column, entries);
-    }
-    const latest = [...days.keys()].at(-1);
-    const marks = [...stacks].map(([column, entries]) => {
-      const count = entries.reduce((sum, [, dailyCount]) => sum + dailyCount, 0);
-      const description = entries.map(([day, n]) => `${timelineLongDate.format(day)}: ${n} ${n === 1 ? noun : plural}`).join('\n');
-      let dots = '';
-      let remaining = 8;
-      for (const [day, dailyCount] of [...entries].reverse()) {
-        for (let n = 0; n < Math.min(dailyCount, remaining); n++) {
-          dots += `<i${day === latest && n === 0 ? ' class="latest"' : ''}></i>`;
-        }
-        remaining = Math.max(0, remaining - dailyCount);
-      }
-      const center = 100 * (column + 0.5) / columnCount;
-      return `<span class="watch-timeline-stack" style="--watch-x:${center}%" title="${escapeHtml(description)}">${dots}${count > 8 ? `<span>${count}</span>` : ''}</span>`;
+    const columns = Math.max(1, Math.floor(width / 10));
+    const stacks = playbackBuckets(days, start, end, columns);
+    const marks = stacks.map(({index, watches, listens, days: entries}) => {
+      const count = watches + listens;
+      // Preserve both kinds even when a busy column needs a numeric overflow label.
+      const visible = Math.min(8, count);
+      const share = Math.round(visible * listens / count);
+      const diamonds = watches && listens ? Math.min(visible - 1, Math.max(1, share)) : share;
+      const last = entries.at(-1);
+      const latest = last.time === days.at(-1).time;
+      const dots = (kind, n, onLastDay) => {
+        const highlight = latest && onLastDay > 0;
+        return `<i class="${kind}"></i>`.repeat(highlight ? n - 1 : n)
+          + (highlight ? `<i class="${kind} latest"></i>` : '');
+      };
+      const symbols = dots('watch', visible - diamonds, last.watches) + dots('listen', diamonds, last.listens);
+      const center = 100 * (index + 0.5) / columns;
+      return `<span class="watch-timeline-stack" style="--watch-x:${center}%" title="${escapeHtml(playbackDescription(entries))}">${symbols}${count > 8 ? `<span>${count}</span>` : ''}</span>`;
     });
     const multiYear = span >= 366 * timelineDayMs;
     const yearStep = multiYear ? 12 : 1;

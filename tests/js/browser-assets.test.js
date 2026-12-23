@@ -60,8 +60,8 @@ test('detailed watch timelines align dates across cards and keep nearby watches 
     document: { createElement: () => ({ clientWidth: 640, setAttribute() {} }) },
   });
   const range = { start: '2021-01-01', end: '2026-11-30' };
-  const sparse = cards.createWatchTimeline(['2026-11-29'], range);
-  const dense = cards.createWatchTimeline(['2021-01-01', ...Array(9).fill('2026-11-29')], range);
+  const sparse = cards.createWatchTimeline({watch_dates: ['2026-11-29']}, range);
+  const dense = cards.createWatchTimeline({watch_dates: ['2021-01-01', ...Array(9).fill('2026-11-29')]}, range);
   const grid = {
     classList: { contains: value => value === 'layout-detailed' },
     querySelectorAll: () => [sparse, dense],
@@ -78,7 +78,37 @@ test('detailed watch timelines align dates across cards and keep nearby watches 
   dense.clientWidth = 210;
   cards.layoutWatchTimelines(grid);
   assert.notEqual(axis(dense.innerHTML), oldAxis);
-  assert.equal(cards.createWatchTimeline([''], range), null);
+  assert.equal(cards.createWatchTimeline({watch_dates: ['']}, range), null);
+});
+
+test('sparklines and detailed timelines distinguish coincident watches and repeated listens', () => {
+  const cards = videoCardHelpers({
+    window: {YTLibraryTime: timezoneHelpers('America/Los_Angeles')},
+    document: { createElement: () => ({ clientWidth: 600, setAttribute(key, value) { this[key] = value; } }) },
+  });
+  const range = { start: '2021-01-01', end: '2026-11-30' };
+  const day = '2026-11-29';
+  const mixed = {watch_dates: ['2026-11-30T01:00:00Z'], listen_dates: [day, day, '', null, 'Last week']};
+  const spark = cards.watchSparklineHtml(mixed, {detail: true});
+  assert.match(spark, /1 watch, 2 listens/);
+  assert.match(spark, /<circle class="spark-dot watch/);
+  assert.match(spark, /<path class="spark-dot listen/);
+  assert.equal(cards.watchSparklineHtml({listen_dates: ['Last week']}), '');
+  const track = {listen_dates: [day, day]};
+  assert.doesNotMatch(cards.watchSparklineHtml(track), /<circle|2 watches/);
+  const chart = cards.createWatchTimeline(mixed, range);
+  const busy = cards.createWatchTimeline({watch_dates: Array(17).fill(day), listen_dates: [day]}, range);
+  const only = cards.createWatchTimeline(track, range);
+  cards.layoutWatchTimelines({classList: {contains: () => true}, querySelectorAll: () => [chart, busy, only]});
+  assert.match(chart['aria-label'], /1 watch, 2 listens on 1 day/);
+  assert.match(chart.innerHTML, /title="[^"]+1 watch, 2 listens"/);
+  assert.equal((chart.innerHTML.match(/<i class="listen/g) || []).length, 2);
+  assert.equal((chart.innerHTML.match(/<i class="watch/g) || []).length, 1);
+  assert.match(busy.innerHTML, /17 watches, 1 listen/);
+  assert.match(busy.innerHTML, /<i class="listen/);
+  assert.match(busy.innerHTML, /<span>18<\/span>/);
+  assert.doesNotMatch(only.innerHTML, /<i class="watch/);
+  assert.equal(cards.createWatchTimeline({listen_dates: ['2020-12-31', null]}, range), null);
 });
 
 test('all served browser assets have valid JavaScript syntax', () => {
@@ -836,7 +866,7 @@ test('the same card slot and exact detail links serve any playable match provide
       return {video, ...options, searchMatches: slot, querySelector: () => slot};
     },
   };
-  for (const name of ['groupedVideoCard', 'applyCardSearchHits', 'renderSearchMatchGroups']) {
+  for (const name of ['trackPlaybackDates', 'groupedVideoCard', 'applyCardSearchHits', 'renderSearchMatchGroups']) {
     vm.runInNewContext(namedFunctionSource(indexSource, name), context);
   }
   context.nativeHitFields = {};

@@ -120,7 +120,7 @@ from .log_queries import worker_log_page
 from .queue_queries import worker_queue_count, worker_queue_rows
 from .network import ProxyUnavailableError, validated_socks5_proxy_url
 from .request_pacing import configure_request_pacing
-from .history_projection import prepare_history, prepare_video_playback
+from .history_projection import occurrence_day, prepare_history, prepare_video_playback
 from .history_reconciliation import rebuild_history_reconciliation, refresh_exact_history_dates
 from .plugins import (
     PLUGIN_JSON_REQUEST_BYTES, DisabledSearchPluginError, PartialVideoSearchError, PluginManager,
@@ -1728,6 +1728,10 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             else:
                 if activity:
                     data["track_activity"] = activity
+                    zone = effective_display_timezone(self.config_data)
+                    data["listen_dates"] = [
+                        day for row in contributions["events"] if (day := occurrence_day(row, zone))
+                    ]
                 if contributions["errors"]:
                     data["pluginErrors"] = contributions["errors"]
                 self.send_json(data)

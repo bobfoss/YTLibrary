@@ -2879,7 +2879,7 @@ function playbackRowsHtml(video, dateLabel = latestWatchDateLabel(video)) {
     });
   }
   for (const activity of video.track_activity || []) {
-    const summary = {latest_watch_at: activity.latest_at, watch_count: activity.count};
+    const summary = {latest_watch_at: activity.latest_at, watch_count: activity.count, is_listen: true};
     rows.push({
       date: activity.latest_at,
       html: watchedLineHtml(summary, listenTerms, latestWatchDateLabel(summary, listenTerms)),
@@ -5152,6 +5152,7 @@ function browserPluginHost(pluginId) {
       createVideoCard: videoCardFor,
       createVideoDetailCard: videoDetailCardFor,
       playbackRowsHtml,
+      watchSparklineHtml,
       watchedLineHtml,
       escapeHtml,
       localChannelHref,
@@ -7088,9 +7089,9 @@ async function renderCurrentView() {
     if (!collection && payload.watchTimelineRange) {
       rows.forEach((result, index) => {
         if (result.error) return;
-        const dates = result.watchTimelineDates ?? (result.kind === 'video' ? result.item.watch_dates : []);
-        const terms = result.watchTimelineDates ? { noun: 'play', plural: 'plays' } : videoWatchTerms(result.item);
-        const timeline = VideoCard.createWatchTimeline(dates, payload.watchTimelineRange, terms);
+        if (result.kind !== 'video' && !result.trackSummary) return;
+        const playback = result.kind === 'video' ? result.item : trackPlaybackDates(result);
+        const timeline = VideoCard.createWatchTimeline(playback, payload.watchTimelineRange);
         if (timeline) {
           cards[index].classList.add('has-watch-timeline');
           cards[index].append(timeline);
@@ -7725,6 +7726,10 @@ function renderSearchMatchGroups(content, groups, mode) {
   }));
 }
 
+function trackPlaybackDates(result) {
+  return {watch_dates: result.item.watch_activity?.watch_dates, listen_dates: result.watchTimelineDates};
+}
+
 function groupedVideoCard(result, query, fields, layout, options = {}) {
   const standaloneTrack = result.kind === 'plugin';
   const item = result.item;
@@ -7738,6 +7743,8 @@ function groupedVideoCard(result, query, fields, layout, options = {}) {
     latest_watch_at: track.latest_at,
     watch_count: track.count,
     watch_activity: item.watch_activity,
+    is_listen: true,
+    ...trackPlaybackDates(result),
     watch_progress_percent: 0,
     watch_resume_seconds: 0,
     provider_action: track.provider_action || 'Listened',

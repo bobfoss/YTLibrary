@@ -435,6 +435,10 @@ the card shell. Keep optional slots empty when evidence is missing.
   count. Show watches and listens separately, newest first. Date ordering uses
   the most recent of the two. History keeps individual reconciled events.
   A clip keeps its own ID and destination even when its source matches.
+- Plot dated watches and listens together on shared cards. Use circles for
+  watches and diamonds for listens, keyed to the activity rows. Both charts
+  group nearby dates and expose daily counts on hover. Detailed Search uses
+  one calendar range across cards. Undated plays count without a mark.
 - Personal notes and tags belong to the entity, not each watch. Protect
   unsaved edits across failed saves and navigation. Link timestamps only in
   rendered playable notes, preserving highlights; the editor remains plain
@@ -1204,6 +1208,9 @@ The browser `host` object passed to extension functions contains:
   and `ui.createVideoDetailCard(video, options)`: shared card construction.
 - `ui.playbackRowsHtml(video, dateLabel)` and `ui.watchedLineHtml(video, terms, dateLabel)`:
   shared activity rows and single-line formatting.
+- `ui.watchSparklineHtml(video)` renders the shared chart from `watch_dates`
+  and `listen_dates`. Pass one calendar date per dated occurrence, including
+  repeats. Set `is_listen` on a primary listen row to identify its symbol.
 - `ui.formatTime(value)` and `ui.dateKey(value)`: shared display timezone.
 - `ui.offerEarlierRows(container, start, pageSize, fetchRows)`: prepend earlier
   detail rows on demand, with retry. Supply `fetchRows(offset, limit)`.
@@ -1695,8 +1702,8 @@ For video details, the optional `video_listen_occurrences_v1` hook
 the same occurrence format. The host validates each provider's entire response
 against the requested ID. It matches listens to native history using the same
 one-to-one rules as History and Search. Only unmatched watches contribute to
-watch time, count, progress and the watch sparkline, even when every watch
-matches a listen. Each provider supplies a separate `track_activity` summary
+watch time, count, progress and watch marks. A matched pair contributes one
+listen mark. Each provider supplies a separate `track_activity` summary
 through this projection. The shared card orders watch and listen rows by most
 recent activity, with undated counts last. This lookup never requests a
 provider's entire history or changes an existing video into a track.
@@ -1705,12 +1712,14 @@ For track cards, hosts offering `library_watch_summaries_v1` expose
 `context.library_watch_summaries(listens)`. Pass listening occurrences for
 the requested page in the same format as History, up to 5,000 video IDs and
 250,000 occurrences. Core matches the supplied listens once and returns a
-map by video ID with the latest native watch, watch count and completion.
+map by video ID with the latest native watch, watch count, completion and
+`watch_dates` for the remaining watches.
 IDs with no remaining watches are omitted. A track can pass its summary as
 `watch_activity` to `ui.playbackRowsHtml` or the shared detail card. Track
 details reuse the canonical video response when it contains a matching
-listen summary. The primary playback data and sparkline still represent
-listens. History continues to show individual occurrences.
+listen summary. Track cards keep listens as their primary activity and
+combine the separate date arrays for the chart. History continues to show
+individual occurrences.
 
 A request-local indexed SQLite table merges native and provider occurrences.
 Shared activity IDs take precedence; exact video/time overlaps match one-to-one.

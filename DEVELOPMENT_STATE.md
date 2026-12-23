@@ -67,7 +67,9 @@ green. The next architecture review precedes any multi-profile work.
 - [Shared cards](design.md#shared-presentation) show one playable with its
   matching excerpts. Videos and tracks can share a YouTube ID; a clip is
   distinct from its source. Mixed cards show watches and listens separately.
-  Detailed timelines share a calendar scale; undated observations have no mark.
+  Sparklines and detailed Search timelines plot watches and listens together
+  with distinct symbols. Detailed timelines share a calendar scale. Undated
+  observations have no mark.
   Global and channel History use the same occurrence workflow, with repeat
   watches, heatmap, date jumps and independent layout preferences.
 - Notes and tags belong to the entity. Note text uses FTS5; reusable tags use
