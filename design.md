@@ -332,9 +332,10 @@ sort, and page.
 `browser-state.js` creates the document's request and cache owner. The last
 Search URL is tab-local (session storage with an in-memory fallback); theme
 is a device preference. Keep both out of result caches. A new render invalidates
-old DOM work and adjacent-page prefetch, not reusable reads. Search and History
-keep separate six-page caches; History activity, other views and channel tab
-counts have their own limits. A known zero is a cached count, not a miss.
+old DOM work and adjacent-page prefetch, not reusable reads. Search and plugin
+collections share a six-page cache. History has its own six-page cache.
+History activity, other views and channel tab counts have their own limits.
+A known zero is a cached count, not a miss.
 Native, video-provider and clip-provider snapshots use separate context keys;
 incomplete responses cannot seed them.
 
@@ -1737,6 +1738,10 @@ With `browser_collections_v1`, declare `browser_collection = {"label": "..."}`
 and register `collection.fetch` to serve a provider's searchable list at
 `/<plugin_id>`. Reuse the host search box, query URL, sort selector, pager,
 layouts and provider filter tree. Do not build another list controller.
+The host keys collection pages by provider ID, query, sort, filters, limit and
+offset. Navigation reuses pending and completed prefetches. Failed and partial
+responses can be retried. Use `host.refreshSearch()` after a change that
+invalidates the collection.
 Declare a page instead for a genuinely different interaction, such as analytics.
 
 `browser_pages_v1` supports a plugin-owned page without a search collection.

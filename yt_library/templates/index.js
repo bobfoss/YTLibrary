@@ -5354,16 +5354,21 @@ async function fetchOmniSearch(query, page = currentPage) {
   const limit = Number.isFinite(size) ? size : 5000;
   const requestedPage = Math.max(1, Number(page) || 1);
   const offset = (requestedPage - 1) * limit;
+  const { pages, facets } = browserState.reads.search;
   const collection = activeBrowserCollection();
   if (collection) {
-    const payload = await collection.collection.fetch(
-      { query, limit, offset, sort: searchResultsSort, filters: { ...browserPluginSearchFilters(collection) } },
-      browserPluginHost(collection.id),
-    );
+    const request = {
+      query, limit, offset, sort: searchResultsSort, filters: { ...browserPluginSearchFilters(collection) },
+    };
+    const key = JSON.stringify(['collection', collection.id, request]);
+    const payload = await pages.read(key, () => (
+      collection.collection.fetch(request, browserPluginHost(collection.id))
+    ));
     return {
       ...payload,
       counts: { plugins: { [collection.id]: payload.total } },
-      results: (payload.results || []).map(item => ({ kind: 'plugin', pluginId: collection.id, item })),
+      // Providers attach presentation data to visible items. Keep the cached rows clean.
+      results: (payload.results || []).map(item => ({ kind: 'plugin', pluginId: collection.id, item: { ...item } })),
     };
   }
   const searchFieldsValue = searchFieldParamValue() || '__none__';
@@ -5381,7 +5386,6 @@ async function fetchOmniSearch(query, page = currentPage) {
       .map(browserPluginStateKey)
       .filter(Boolean),
   ]);
-  const { pages, facets } = browserState.reads.search;
   const coreParams = new URLSearchParams({
     q: query,
     group_video_matches: '1',

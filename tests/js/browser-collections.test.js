@@ -149,10 +149,13 @@ test('future plugin collection uses the shared title before fetch and rejects st
   const work = c.renderCurrentView();
   assert.equal(c.title.textContent, 'Bookmarks');
   assert.equal(c.document.title, 'YT Library - Bookmarks');
+  await Promise.resolve();
   release({results: [{}], total: 11, limit: 10, offset: 10});
   await work;
   assert.equal(c.document.title, 'YT Library - Bookmarks page 2');
+  c.currentPage = 1;
   const stale = c.renderCurrentView();
+  await Promise.resolve();
   assert.equal(c.document.title, 'YT Library - Bookmarks');
   c.window.location.pathname = '/reports';
   c.selected = c.selectionFromLocation();
@@ -479,6 +482,69 @@ test('blank collection requests only its provider, independent of disabled globa
   assert.equal(payload.counts.plugins.example, 75);
   assert.equal(payload.results[0].kind, 'plugin');
   assert.equal(payload.results[0].pluginId, 'example');
+});
+
+test('collection pages share the Search cache and isolate provider inputs and presentation state', async () => {
+  const {plugin, context: c} = setup();
+  const other = {id: 'other', collection: plugin.collection};
+  const filters = {first: true};
+  c.pluginSearchFilters.set(plugin.id, filters);
+  c.pluginSearchFilters.set(other.id, filters);
+  c.browserSearchPlugins = () => [plugin, other];
+  c.browserPluginHost = id => ({id});
+  c.pageSizeNumber = () => 50;
+  const requests = [];
+  plugin.collection.fetch = async (request, host) => {
+    requests.push({request, host});
+    return {total: 1, results: [{id: requests.length}]};
+  };
+  load(c, 'fetchOmniSearch');
+  const first = c.fetchOmniSearch('text', 1);
+  filters.first = false;
+  (await first).results[0].item.decorated = true;
+  assert.equal(requests[0].request.filters.first, true);
+  assert.equal(c.browserState.reads.search.pages.size, 1);
+  await c.fetchOmniSearch('text', 1);
+  filters.first = true;
+  const hit = await c.fetchOmniSearch('text', 1);
+  assert.deepEqual({...hit.results[0].item}, {id: 1});
+  await c.fetchOmniSearch('another', 1);
+  await c.fetchOmniSearch('text', 2);
+  c.searchResultsSort = 'oldest';
+  await c.fetchOmniSearch('text', 1);
+  c.pageSizeNumber = () => 100;
+  await c.fetchOmniSearch('text', 1);
+  c.selected = '__collection__:other';
+  const second = await c.fetchOmniSearch('text', 1);
+  assert.equal(second.results[0].item.id, 7);
+  assert.equal(requests[6].host.id, 'other');
+  assert.equal(c.browserState.reads.search.pages.size, 6);
+});
+
+test('failed and partial collection pages retry and retired requests cannot refill the cache', async () => {
+  const {plugin, context: c} = setup();
+  Object.assign(c, {currentPage: 1, pageSizeNumber: () => 50, browserPluginHost: () => ({})});
+  load(c, 'fetchOmniSearch');
+  const read = () => c.fetchOmniSearch('');
+  plugin.collection.fetch = async () => { throw new Error('offline'); };
+  await assert.rejects(read(), /offline/);
+  for (const partial of [{resultsIncomplete: true}, {pluginErrors: [{message: 'missing'}]}]) {
+    plugin.collection.fetch = async () => ({...partial, results: []});
+    await read();
+    assert.equal(c.browserState.reads.search.pages.size, 0);
+  }
+  let release;
+  plugin.collection.fetch = () => new Promise(resolve => { release = resolve; });
+  const retired = read();
+  await Promise.resolve();
+  c.browserState.invalidateSearch();
+  plugin.collection.fetch = async () => ({total: 1, results: [{id: 'fresh'}]});
+  await read();
+  release({total: 1, results: [{id: 'old'}]});
+  await retired;
+  assert.equal((await read()).results[0].item.id, 'fresh');
+  c.browserState.invalidateAnnotations();
+  assert.equal(c.browserState.reads.search.pages.size, 0);
 });
 
 test('collection shows only its provider sidebar options and restores native controls on leaving', () => {

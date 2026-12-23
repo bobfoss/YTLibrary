@@ -674,6 +674,66 @@ test('adjacent prefetch shares the pending page and does not keep warming after 
   assert.equal(requests('search').length, 2);
 });
 
+test('collection scrolling reuses completed and pending prefetches and still paints Loading', async t => {
+  const { window, $, last, requests, tick, click } = await open(t, '/example', { holdBootstrap: true });
+  const path = 'plugins/example/collection';
+  let host;
+  window.YTLibraryBrowserPlugins.register({
+    id: 'example',
+    collection: { fetch(request, api) {
+      host = api;
+      return api.requestJson('collection', request);
+    } },
+    search: { label: 'Example', renderResult(item) {
+      const card = window.document.createElement('article');
+      card.textContent = item.title;
+      return card;
+    } },
+  });
+  last('bootstrap').reply({ plugins: [{ id: 'example', enabled: true, state: 'ready',
+    browserCollection: { path: '/example', label: 'Example' } }] });
+  await settle();
+  await tick(16);
+  const size = Number(last(path).params.get('limit'));
+  function reply(page, title) {
+    const offset = (page - 1) * size;
+    assert.equal(last(path).params.get('offset'), String(offset));
+    last(path).reply({ limit: size, offset, total: 3 * size, results: [{ title }] });
+    return settle();
+  }
+  await reply(1, 'First');
+  await tick(150);
+  await reply(2, 'Second');
+  assert.ok($('#loading-status').hidden);
+  $('#grid article').dispatchEvent(new window.WheelEvent('wheel', { bubbles: true, deltaY: 100 }));
+  assert.match($('#loading-status').textContent, /Loading/);
+  await tick(16);
+  assert.equal($('#grid').textContent, 'First');
+  assert.equal($('#loading-status').hidden, false);
+  await tick(16);
+  assert.equal(requests(path).length, 2);
+  assert.equal($('#grid').textContent, 'Second');
+  assert.ok($('#loading-status').hidden);
+  await tick(150);
+  click('#bottom-pager [data-page="3"]');
+  await settle();
+  assert.equal(requests(path).length, 3);
+  assert.equal($('#grid').textContent, 'Second');
+  await reply(3, 'Third');
+  assert.equal($('#grid').textContent, 'Third');
+  click('#bottom-pager [data-page="1"]');
+  await settle();
+  assert.equal($('#grid').textContent, 'First');
+  assert.equal(requests(path).length, 3);
+  const refreshed = host.refreshSearch();
+  await settle();
+  assert.equal(requests(path).length, 4);
+  await reply(1, 'Updated');
+  await refreshed;
+  assert.equal($('#grid').textContent, 'Updated');
+  assert.equal(requests('search').length, 0);
+});
+
 test('page eviction skips pending reads and failed speculative pages can retry', async t => {
   const page = await open(t, '/search?q=old');
   const { $, requests, last, tick } = page;
