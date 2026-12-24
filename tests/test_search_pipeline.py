@@ -171,6 +171,22 @@ class SearchPipelineTests(unittest.TestCase):
         self.manager.filter_videos.side_effect = RuntimeError("unavailable")
         self.api(route, 503)
 
+    def test_unlinked_card_exclusion_requires_a_successful_lookup(self) -> None:
+        card = descriptor("", id="independent", standalone=True)
+        self.manager.standalone_search_result_descriptors = Mock(return_value=([card], {}))
+        route = "search?q=session+-skip&kinds=__none__&standalone_result_plugin=panel"
+        self.assertEqual(self.api(route)["total"], 0)
+        self.manager.standalone_search_result_descriptors.side_effect = [([card], {}), RuntimeError("offline")]
+        self.assertEqual(self.api(route, 503)["error"], "Search exclusions unavailable")
+
+    def test_grouped_track_count_without_a_listen_date(self) -> None:
+        track = descriptor(VIDEO, standalone=True, play_count=2)
+        page = queries.omni_search_data(self.conn, "session", result_kinds={"video"},
+                                        plugin_result_descriptors=[track], grouped_match_plugins=set())
+        row = next(row for row in page["results"] if row["item"]["video_id"] == VIDEO)
+        self.assertEqual(row["item"]["track_activity"], [{"pluginId": "panel", "count": 2, "latest_at": ""}])
+        self.assertFalse(row["item"].get("listen_dates"))
+
     def test_excluded_tracks_cannot_return_through_another_result_type(self) -> None:
         self.manager.standalone_search_result_descriptors = Mock(side_effect=lambda key, q, **opts: (
             [descriptor(VIDEO, standalone=True, play_count=1)] if q in {"skip", "session"} else [], {}

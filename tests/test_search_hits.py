@@ -13,7 +13,7 @@ from yt_library import core, queries
 from yt_library.annotations import save_entity_annotation
 from yt_library.search_hits import (
     FTS_MARK_END, FTS_MARK_START, marked_segments, matching_lines, native_search_hits,
-    normalize_search_hit, text_segments,
+    fts_expression, normalize_search_hit, search_segments, text_segments,
 )
 
 
@@ -150,6 +150,11 @@ class NativeSearchTests(unittest.TestCase):
 
 
 class SearchEvidenceTests(unittest.TestCase):
+    def test_word_boundaries_and_whole_word_index_queries(self) -> None:
+        self.assertEqual(fts_expression('one two "three four"'), '"one" AND "two" AND "three four"')
+        self.assertEqual(search_segments("live", "  "), [])
+        self.assertEqual(search_segments("Olive stream", "live str"), [])
+
     def test_adjacent_overlapping_and_expanded_matches_map_back_to_source_characters(self) -> None:
         for text, terms, expected in (
             ("", ["x"], []),
