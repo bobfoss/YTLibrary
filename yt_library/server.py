@@ -128,7 +128,7 @@ from .plugins import (
 )
 from .search_request import (
     ProviderMatches, ProviderSelection, SearchEvidence, SearchPage, SearchRequest, SearchScope,
-    parse_search_request, query_bool_param, query_set_param,
+    parse_search_request, query_bool_param, query_set_param, split_search_query,
 )
 from .queries import (
     channel_detail_data,
@@ -256,6 +256,7 @@ def plugin_search_card_query_data(
     manager: PluginManager, params: dict[str, list[str]], query: str,
     *, unavailable_plugins: Iterable[str] = (),
     video_ids: frozenset[str] | None = None,
+    excluded_terms: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     descriptors = []
     errors = []
@@ -267,6 +268,8 @@ def plugin_search_card_query_data(
             options = plugin_search_filter_kwargs(params, plugin_id)
             if search_fields is not None:
                 options["search_fields"] = search_fields
+            if excluded_terms:
+                options["excluded_terms"] = excluded_terms
             rows, counts = manager.standalone_search_result_descriptors(plugin_id, query, **options)
             descriptors.extend(rows)
             filter_counts[plugin_id] = counts
@@ -365,12 +368,14 @@ def video_plugin_query_data(
     *,
     include_projections: bool = False,
     isolate_errors: bool = False,
+    excluded_terms: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     selected = ProviderSelection.parse(params, "video")
     video_id_filters: list[frozenset[str]] = []
     video_id_exclusion_filters: list[frozenset[str]] = []
     video_facet_memberships: dict[str, frozenset[str]] = {}
     video_search_match_ids: set[str] = set()
+    omitted = set()
     video_search_match_memberships: dict[str, frozenset[str]] = {}
     video_projections: dict[str, dict[str, dict[str, str]]] = {}
     errors: list[dict[str, str]] = []
@@ -386,6 +391,10 @@ def video_plugin_query_data(
                     raise
                 video_ids, search_match_ids = exc.video_ids, frozenset()
                 errors.append(_search_error(plugin_id, exc))
+            if plugin_id in selected.search:
+                for term in excluded_terms:
+                    _, negative_ids = plugin_manager.filter_videos(plugin_id, term, **options)
+                    omitted.update(negative_ids)
             selected_video_ids = video_ids
             if plugin_id in selected.included and options:
                 selected_video_ids = plugin_manager.restrict_video_filter(plugin_id, video_ids, **options)
@@ -396,7 +405,9 @@ def video_plugin_query_data(
         except Exception as exc:
             if not isolate_errors:
                 raise
-            if plugin_id in selected.included or plugin_id in selected.excluded:
+            if plugin_id in selected.included or plugin_id in selected.excluded or (
+                excluded_terms and plugin_id in selected.search
+            ):
                 raise RuntimeError(
                     f"The selected {plugin_id} video filter cannot be applied. "
                     f"No results are shown. Retry or change that filter. {exc}"
@@ -432,6 +443,7 @@ def video_plugin_query_data(
         "video_search_match_ids": video_search_match_ids,
         "video_search_match_memberships": video_search_match_memberships,
         "video_projections": video_projections,
+        "omitted": omitted,
         "errors": errors,
     }
 
@@ -441,6 +453,7 @@ def _provider_matches(data: Mapping[str, Any], kind: str) -> ProviderMatches:
         included=data[f"{kind}_id_filters"], excluded=data[f"{kind}_id_exclusion_filters"],
         facets=data[f"{kind}_facet_memberships"], match_ids=data[f"{kind}_search_match_ids"],
         matches=data[f"{kind}_search_match_memberships"],
+        omitted=data.get("omitted", ()),
     )
 
 
@@ -449,12 +462,14 @@ def clip_plugin_query_data(
     params: dict[str, list[str]],
     query: str,
     clips: Iterable[Mapping[str, Any]],
+    *, excluded_terms: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     selected = ProviderSelection.parse(params, "clip")
     clip_id_filters: list[frozenset[str]] = []
     clip_id_exclusion_filters: list[frozenset[str]] = []
     clip_facet_memberships: dict[str, frozenset[str]] = {}
     clip_search_match_ids: set[str] = set()
+    omitted = set()
     clip_search_match_memberships: dict[str, frozenset[str]] = {}
     clip_rows = tuple(clips) if selected.facets else ()
     for plugin_id in selected.facets:
@@ -464,6 +479,10 @@ def clip_plugin_query_data(
                 query if plugin_id in selected.search else "",
                 clip_rows,
             )
+            if plugin_id in selected.search:
+                for term in excluded_terms:
+                    _, negative_ids = plugin_manager.filter_clips(plugin_id, term, clip_rows)
+                    omitted.update(negative_ids)
         except DisabledSearchPluginError:
             if plugin_id in selected.included or plugin_id in selected.excluded:
                 raise
@@ -482,6 +501,7 @@ def clip_plugin_query_data(
         "clip_facet_memberships": clip_facet_memberships,
         "clip_search_match_ids": clip_search_match_ids,
         "clip_search_match_memberships": clip_search_match_memberships,
+        "omitted": omitted,
     }
 
 
@@ -1315,7 +1335,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
     def _handle_video_collection(self, params: dict[str, list[str]], *, playlist_id: str | None = None) -> None:
         scope = "playlist" if playlist_id is not None else (params.get("scope") or ["playlist"])[0]
         request = parse_search_request(params, collection=scope, playlist_id=playlist_id)
-        query = request.query
+        query, excluded = split_search_query(request.query)
         if (
             scope == "channel"
             and query.strip()
@@ -1335,7 +1355,9 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
                 )
                 return
         try:
-            evidence = video_plugin_query_data(self.plugin_manager, params, query, isolate_errors=True)
+            evidence = video_plugin_query_data(
+                self.plugin_manager, params, query, isolate_errors=True, excluded_terms=excluded,
+            )
         except (LookupError, RuntimeError, TypeError, ValueError) as exc:
             self.send_json({"error": "Video filter unavailable", "message": plugin_message(exc)}, status=503)
             return
@@ -1378,7 +1400,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
                 params.pop(key, None)
             params.update(kinds=["video"], limit=["1"], offset=["0"])
         request = parse_search_request(params, display_timezone=effective_display_timezone(self.config_data))
-        query = request.query
+        query, excluded = split_search_query(request.query)
         video_channel_id = request.scope.channel_id
         scoped_video_ids = None
         if video_channel_id:
@@ -1388,7 +1410,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
         channel_group_key = request.scope.channel_group
         known_playlist_ids: frozenset[str] | None = None
         known_channel_ids: frozenset[str] | None = None
-        if playlist_group_key or channel_group_key or (video_channel_id and params.get("result_plugin") and query.strip()):
+        if playlist_group_key or channel_group_key or (video_channel_id and params.get("result_plugin") and request.query.strip()):
             conn = connect(self.db_path)
             try:
                 if video_channel_id:
@@ -1436,6 +1458,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
                 query,
                 include_projections=not video_channel_id,
                 isolate_errors=True,
+                excluded_terms=excluded,
             )
         except (LookupError, RuntimeError, TypeError, ValueError) as exc:
             self.send_json(
@@ -1447,8 +1470,32 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             self.plugin_manager, params, query,
             unavailable_plugins={error["id"] for error in plugin_data["errors"]},
             video_ids=scoped_video_ids,
+            excluded_terms=excluded,
         )
         search_cards["errors"].extend(plugin_data["errors"])
+        if excluded:
+            # Video facets already looked up their own hits. Query only the remaining providers.
+            negative_params = {**params, "result_plugin": [
+                key for key in params.get("result_plugin", ())
+                if key not in plugin_data["video_search_match_memberships"]
+            ]}
+            omitted_cards = set()
+            for term in excluded:
+                negative = plugin_search_card_query_data(
+                    self.plugin_manager, negative_params, term, video_ids=scoped_video_ids,
+                )
+                if negative["errors"]:
+                    self.send_json({"error": "Search exclusions unavailable", "message": negative["errors"][0]["message"]},
+                                   status=503)
+                    return
+                for row in negative["descriptors"]:
+                    if row.get("video_id"):
+                        plugin_data["omitted"].add(row["video_id"])
+                    else:
+                        omitted_cards.add((row["pluginId"], row["id"]))
+            search_cards["descriptors"] = [
+                row for row in search_cards["descriptors"] if (row["pluginId"], row.get("id")) not in omitted_cards
+            ]
         option_keys = {key: f"{count_provider}:{key}" for key in option_memberships}
         plugin_data["video_facet_memberships"].update({
             option_keys[key]: ids for key, ids in option_memberships.items()
@@ -1469,6 +1516,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
                     params,
                     query,
                     library_clip_descriptors(conn) if not video_channel_id else (),
+                    excluded_terms=excluded,
                 )
             except (LookupError, RuntimeError, TypeError, ValueError) as exc:
                 self.send_json(

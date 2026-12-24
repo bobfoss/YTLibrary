@@ -377,6 +377,15 @@ with scope, fields, filters and paging. Omitted selections are unrestricted;
 An empty required membership is not the absence of a restriction. Do not share
 provider matches, history indexes or temporary SQL tables between libraries.
 
+`split_search_query` separates whitespace-delimited `-word` exclusions from
+the remaining literal phrase. A leading `\-` quotes a minus. The URL and cache
+key retain the expression. `matchQuery` carries the positive text for links
+and highlights. Exclusions use the same selected fields and matching rules
+as positive searches. Apply them to each result identity before counts and
+paging, including all contributions to a grouped playable. A query containing
+only exclusions starts from the current browse scope. History applies the
+same expression to occurrence rows and the heatmap.
+
 `queries.search_omni` prepares playable matches and history, selects candidates,
 combines SQL and supplemental facets, groups and orders eligible results, then
 hydrates the page. The bounded SQL candidate window is not a page or a total:
@@ -1816,6 +1825,16 @@ metadata, video type, availability and broadcast start/end/status. Missing
 metadata stays unknown. The fingerprint includes normalized rows and timezone;
 provider participation and changed source metadata therefore invalidate it.
 The service makes no outbound requests and exposes neither SQL nor connections.
+
+With `search_exclusions_v1`, a plugin declares `search_exclusion_paths` as a
+set of relative GET paths such as `{"collection", "filter-counts"}`. The host
+passes positive text in `q` and a list of excluded words in `excluded_terms`.
+The provider applies these to its result identities before counts and paging.
+Other paths retain their existing query contract. Standalone providers can
+declare `standalone_search_exclusions = True` to accept an optional
+`excluded_terms` tuple when computing descriptors and facet counts. For
+grouped Search the host also resolves excluded IDs with the existing provider
+lookups so that one source cannot restore a match removed by another.
 
 Optional `browser_collection.section` (feature `browser_collection_sections_v1`)
 places a plugin collection under that sidebar heading. Collections without it

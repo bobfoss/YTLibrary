@@ -14,7 +14,7 @@ from yt_library import core, queries, server
 from yt_library.annotations import save_entity_annotation
 from yt_library.history_projection import normalize_events
 from yt_library.plugins import DisabledSearchPluginError, PartialVideoSearchError
-from yt_library.search_request import SearchEvidence, SearchRequest, VideoFilters
+from yt_library.search_request import SearchEvidence, SearchRequest, VideoFilters, split_search_query
 
 
 def descriptor(video_id: str, **changes) -> dict:
@@ -35,6 +35,83 @@ class SearchPipelineTests(unittest.TestCase):
         with self.host.request("/api/" + path, **headers) as response:
             self.assertEqual(response.status, status, path)
             return json.load(response)
+
+    def test_only_an_attached_leading_minus_excludes_one_word(self) -> None:
+        for literal in ("ice-cream", "a - b", "live -", "-", "--long", "New  York"):
+            self.assertEqual(split_search_query(literal), (literal, ()))
+        self.assertEqual(split_search_query("-one New -two York\t-one"), ("New York", ("one", "two")))
+        self.assertEqual(split_search_query(r"\-1EKIIM3ShI"), ("-1EKIIM3ShI", ()))
+        self.assertEqual(split_search_query("-café -x-ray"), ("", ("café", "x-ray")))
+
+    def test_exclusions_across_selected_fields_precede_counts_and_paging(self) -> None:
+        with self.conn:
+            self.conn.execute("UPDATE videos SET description='Café remix' WHERE video_id=?", (VIDEO,))
+            self.conn.execute("UPDATE videos SET title='Amber session II' WHERE video_id='example0002'")
+            self.conn.execute("UPDATE videos SET title='Amber session III' WHERE video_id='example0003'")
+        query = urlencode({"q": "Amber -CAFÉ session -III", "limit": 1, "offset": 1})
+        for route in ("search?kinds=video", "search?video_channel_id=" + CHANNEL,
+                      "videos?scope=channel&channel_id=" + CHANNEL, f"playlists/{PLAYLIST}/videos?sort=title"):
+            with self.subTest(route=route):
+                page = self.api(route + "&" + query)
+                self.assertEqual((page["total"], page["offset"], page["matchQuery"]), (1, 0, "Amber session"))
+                row, = page["results"]
+                item = row.get("item", row)
+                self.assertEqual(item["video_id"], "example0002")
+                self.assertEqual(item["searchHits"][0]["field"], "titles")
+                self.assertGreater(self.api(route + "&" + query + "&search_fields=titles")["total"], 1)
+        self.assertEqual(self.api("search?kinds=video&q=-session&search_fields=titles")["total"], 1)
+        self.assertEqual(self.api("search?kinds=video&q=-session+-unavailable&search_fields=titles")["total"], 0)
+        self.assertEqual(self.api("search?kinds=video&q=session+-note&search_fields=titles,notes")["total"], 2)
+        self.assertEqual(self.api("search?kinds=video&q=session+-amber&search_fields=descriptions,tags")["total"], 0)
+        self.assertEqual(self.api("search?kinds=video&q=remix+-amber&search_fields=descriptions,tags")["total"], 0)
+        self.assertEqual(self.api("search?kinds=video&q=session+-0001&search_fields=titles,ids")["total"], 2)
+
+    def test_other_entities_history_and_heatmap_share_the_exclusion(self) -> None:
+        for kind, word in (("channel", "channel"), ("playlist", "collection"), ("clip", "excerpt")):
+            with self.subTest(kind=kind):
+                route = "search?kinds=" + kind + "&q=amber"
+                self.assertEqual(self.api(route + "+-absent")["total"], 1)
+                self.assertEqual(self.api(route + "+-" + word)["total"], 0)
+        for route in ("channels", "playlists"):
+            self.assertEqual(self.api(route + "?q=amber+-amber")["total"], 0)
+        for q, count in (("amber -absent", 2), ("-session", 0), ("session -channel", 0)):
+            params = urlencode({"q": q, "channel_id": CHANNEL})
+            page = self.api("history/search?" + params)
+            self.assertEqual(page["totals"]["filtered_watch_rows"], count)
+            self.assertEqual(len(page["watch"]), count)
+            activity = self.api("history/activity?" + params)
+            self.assertEqual(sum(row["watch_count"] for row in activity["activity"]), count)
+
+    def test_provider_exclusions_apply_to_the_whole_playable_and_only_hydrate_positive_hits(self) -> None:
+        self.manager.supports_grouped_search_matches = Mock(return_value=True)
+        self.manager.playable_search_lines = Mock(return_value={"example0002": [{"target": "yes"}]})
+        self.manager.filter_videos = Mock(side_effect=lambda key, q: (
+            {VIDEO, "example0002"}, {VIDEO} if q == "skip" else {"example0002"},
+        ))
+        self.manager.search_result_descriptors = Mock(return_value=[descriptor("example0002")])
+        route = "search?q=session+-skip&kinds=video&video_search_plugin=panel&group_video_matches=1&result_plugin=panel"
+        page = self.api(route)
+        self.assertEqual(page["total"], 1)
+        self.assertEqual(page["results"][0]["item"]["video_id"], "example0002")
+        self.manager.playable_search_lines.assert_called_once_with("panel", ["example0002"], "session")
+        playlist = self.api(f"playlists/{PLAYLIST}/videos?q=amber+-skip&search_fields=titles&video_search_plugin=panel")
+        self.assertEqual([row["video_id"] for row in playlist["results"]], ["example0002"])
+        self.manager.channel_search_descriptors = Mock(side_effect=lambda key, q, **opts: (
+            [descriptor(VIDEO)] if q == "skip" else []
+        ))
+        self.assertEqual(self.api(route + "&video_channel_id=" + CHANNEL)["total"], 0)
+        self.manager.filter_clips = Mock(return_value=({CLIP}, {CLIP}))
+        self.assertEqual(self.api("search?q=amber+-skip&kinds=clip&clip_search_plugin=panel")["total"], 0)
+        self.manager.filter_videos.side_effect = RuntimeError("unavailable")
+        self.api(route, 503)
+
+    def test_excluded_tracks_cannot_return_through_another_result_type(self) -> None:
+        self.manager.standalone_search_result_descriptors = Mock(side_effect=lambda key, q, **opts: (
+            [descriptor(VIDEO, standalone=True, play_count=1)] if q in {"skip", "session"} else [], {}
+        ))
+        for term in ("skip", "amber"):
+            page = self.api(f"search?q=session+-{term}&kinds=video&standalone_result_plugin=tracks&group_video_matches=1")
+            self.assertEqual(page["total"], 0)
 
     def test_omitted_empty_and_bounded_parameters_are_route_specific(self) -> None:
         page = self.api("search?kinds=video&sort=recently_subscribed&limit=bad&offset=2")

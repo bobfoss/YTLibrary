@@ -34,6 +34,7 @@ from .links import youtube_video_url
 from .plugin_storage import hosted_plugin_settings
 from .plugin_transport import PluginYoutubeSession as PluginYoutubeSession, YOUTUBE_VIDEO_ID
 from .request_pacing import QueueRateLimitStop, reports_http_429, stop_on_http_429
+from .search_request import split_search_query
 from .sources.youtube_access import YouTubeAuthenticationError
 from .sources.ytdlp import youtube_ytdlp_access_error, ytdlp_session
 from .search_hits import normalize_search_hit
@@ -70,6 +71,7 @@ PLUGIN_HOST_FEATURES = frozenset(
         "search_hit_segments_v1",
         "standalone_search_cards_v1",
         "browser_collections_v1",
+        "search_exclusions_v1",
         "browser_collection_item_details_v1",
         "plugin_search_filters_v1",
         "youtube_account_identity_v1",
@@ -1993,6 +1995,10 @@ class PluginManager:
                     return 400, {"error": "Choose one of the listed options"}
                 value = save(setting["id"], body["value"])
                 return 200, {"value": value}
+            paths = getattr(record.instance, "search_exclusion_paths", None)
+            if method == "GET" and isinstance(paths, (set, frozenset)) and path in paths:
+                positive, excluded = split_search_query((query.get("q") or [""])[0])
+                query = {**query, "q": [positive], "excluded_terms": list(excluded)}
             if body is None:
                 response = record.instance.handle_api(method, path, query)
             else:
@@ -2087,11 +2093,13 @@ class PluginManager:
 
     def standalone_search_result_descriptors(
         self, plugin_id: str, query: str, *, filters: Mapping[str, bool] | None = None,
-        search_fields: set[str] | None = None,
+        search_fields: set[str] | None = None, excluded_terms: tuple[str, ...] = (),
     ) -> tuple[list[dict[str, Any]], dict[str, int]]:
         instance = self._search_instance(plugin_id)
         options = self._search_filter_kwargs(plugin_id, filters)
         declared_fields = getattr(instance, "standalone_search_fields", None)
+        if excluded_terms and getattr(instance, "standalone_search_exclusions", False) is True:
+            options["excluded_terms"] = excluded_terms
         if search_fields is not None and isinstance(declared_fields, (set, frozenset)):
             options["search_fields"] = search_fields & declared_fields
         payload = self._search_card_handler(plugin_id, "standalone_search_result_descriptors")(query, **options)

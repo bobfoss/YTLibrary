@@ -124,6 +124,17 @@ test('search renders grouped matches, History keeps both watches', async t => {
   assert.equal($('[data-search-meta-filter]'), null);
 });
 
+test('Search keeps the full expression in the URL and only carries positive hits into details', async t => {
+  const { $, last, window } = await open(t, '/search?q=session+-remix');
+  assert.equal(last('search').params.get('q'), 'session -remix');
+  last('search').reply(searchResult('Amber session', { matchQuery: 'session' }));
+  await settle();
+  assert.equal($('#search').value, 'session -remix');
+  assert.equal(new URL(window.location).searchParams.get('q'), 'session -remix');
+  assert.equal(new URL($('#grid a[href*="/videos/example0001"]').href).searchParams.get('match'), 'session');
+  assert.match($('#grid mark').textContent, /session/i);
+});
+
 test('Search and History use the same mixed playback marks without adding occurrences', async t => {
   const { $, click, last, window } = await open(t, '/search?q=session');
   const day = '2026-11-29';

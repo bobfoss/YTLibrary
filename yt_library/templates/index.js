@@ -6768,8 +6768,9 @@ async function renderCurrentView() {
       appendPluginSearchWarnings(meta, pluginErrors);
       renderPager(pageInfo);
       applyCardLayout(layoutContext);
-      const cards = searchResults.map(result => query
-        ? groupedVideoCard(result, query, payload.searchFields || [], cardLayoutFor(layoutContext))
+      const matchQuery = payload.matchQuery ?? query;
+      const cards = searchResults.map(result => matchQuery
+        ? groupedVideoCard(result, matchQuery, payload.searchFields || [], cardLayoutFor(layoutContext))
         : searchResultCardFor(result));
       const decoration = decorateEntityCardBatch(
         [
@@ -7042,7 +7043,7 @@ async function renderCurrentView() {
     const resultPresentations = await prepareBrowserSearchResultPresentations(
       rows,
       pluginErrors,
-      query,
+      payload.matchQuery ?? query,
       generation,
     );
     if (generation !== browserState.generation) return;
@@ -7082,7 +7083,7 @@ async function renderCurrentView() {
     renderPager({ ...pageInfo, resultsIncomplete: Boolean(payload.resultsIncomplete) });
     applyCardLayout('search');
     const cards = rows.map(result => searchResultCardFor(result, {
-      query,
+      query: payload.matchQuery ?? query,
       searchFields: payload.searchFields,
       groupMatches: !collection,
       layout: cardLayoutFor('search'),
@@ -7187,7 +7188,7 @@ async function renderCurrentView() {
     const resultPresentations = await prepareBrowserSearchResultPresentations(
       searchResults,
       pluginErrors,
-      query,
+      payload.matchQuery ?? query,
       generation,
     );
     if (generation !== browserState.generation) return;
@@ -7225,8 +7226,9 @@ async function renderCurrentView() {
     const cards = searchResults.map(result => {
       const layout = cardLayoutFor('playlist');
       const options = { showPosition: true, showAddedDate: true };
-      const card = query && result.item.channelMatches
-        ? groupedVideoCard({...result, channelMatches: result.item.channelMatches}, query,
+      const matchQuery = payload.matchQuery ?? query;
+      const card = matchQuery && result.item.channelMatches
+        ? groupedVideoCard({...result, channelMatches: result.item.channelMatches}, matchQuery,
           payload.searchFields || [...activeSearchFields()], layout, options)
         : applyCardSearchHits(playlistVideoCardFor(result.item, options), result.item, layout);
       return SearchResultPresentations.apply(card, resultPresentations.get(result));

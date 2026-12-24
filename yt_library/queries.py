@@ -23,7 +23,7 @@ from .annotations import (
 from .search_request import (
     CHANNEL_SEARCH_SORTS, OMNI_SEARCH_KIND_ORDER, SEARCH_SORTS,
     EntityFilters, ProviderMatches, SearchEvidence, SearchPage, SearchRequest, SearchScope, VideoFilters,
-    bounded_partial_min_percent as _bounded_partial_min_percent,
+    bounded_partial_min_percent as _bounded_partial_min_percent, split_search_query,
 )
 from .history_projection import (
     apply_history_metadata, history_video_metadata, listen_summaries, occurrence_day, prepare_history,
@@ -363,12 +363,15 @@ def playlist_list_data(
 ) -> dict[str, Any]:
     limit = max(1, min(int(limit), 500))
     offset = max(0, int(offset))
+    query, excluded = split_search_query(query)
     params: dict[str, Any] = {
-        "term": query.strip().casefold(),
+        "term": query.casefold(), "excluded_terms": _excluded_terms(excluded),
         "owner_channel_id": owner_channel_id.strip(),
         "group_key": group_key.strip(),
         "unavailable_only": int(unavailable_only),
     }
+    match = _search_text_match(":term", "p.title", "ch.title", "p.owner_channel_id",
+                               "p.visibility", "p.description", "p.playlist_id")
     filtered_cte = f"""
         WITH {_playlist_unavailable_counts_ctes()},
         playlist_rows AS (
@@ -390,11 +393,7 @@ def playlist_list_data(
           LEFT JOIN playlist_unavailable_counts puc
             ON puc.playlist_id = p.playlist_id
           LEFT JOIN channels ch ON ch.channel_id = p.owner_channel_id
-          WHERE (
-              :term = ''
-              OR {_search_text_match(":term", "p.title", "ch.title", "p.owner_channel_id",
-                                     "p.visibility", "p.description", "p.playlist_id")}
-            )
+          WHERE (:term = '' OR {match}) {_text_exclusion(params, match)}
             AND (
               :owner_channel_id = ''
               OR p.owner_channel_id = :owner_channel_id
@@ -535,27 +534,67 @@ def _title_or_id_match(
     return _search_text_match(term, *columns) if columns else "0"
 
 
+def _matches_excluded_text(*matches: str) -> str:
+    """Reuse the positive field expressions with bound exclusions instead of the positive literal."""
+    predicate = " OR ".join(matches).replace(":term", "omitted.value")
+    return f"EXISTS (SELECT 1 FROM json_each(:excluded_terms) omitted WHERE {predicate})"
+
+
+def _text_exclusion(params: dict[str, Any], *matches: str) -> str:
+    return " AND NOT " + _matches_excluded_text(*matches) if params.get("excluded_terms") and matches else ""
+
+
+def _video_exclusion(params: dict[str, Any], ids: Collection[str]) -> str:
+    if not ids:
+        return ""
+    params["omitted_videos"] = json.dumps(list(ids))
+    return " AND COALESCE(v.video_id, '') NOT IN (SELECT value FROM json_each(:omitted_videos))"
+
+
+def _video_text_matches(fields: Collection[str]) -> tuple[str, str, str]:
+    return (
+        _title_or_id_match(":term", fields, "v.title", "v.video_id"),
+        _search_text_match(":term", "ch.title", "ch.aliases") if "channel_names" in fields else "0",
+        _search_text_match(":term", "v.description") if "descriptions" in fields else "0",
+    )
+
+
+def _excluded_annotations(
+    conn: sqlite3.Connection, terms: Sequence[str], fields: Collection[str], kinds: Collection[str],
+) -> dict[str, set[str]]:
+    excluded = defaultdict(set)
+    if "notes" in fields or "tags" in fields:
+        for term in terms:
+            matches = annotation_search_matches(
+                conn, term, search_notes="notes" in fields, search_tags="tags" in fields, entity_kinds=kinds,
+            )
+            for kind, ids in matches.items():
+                excluded[kind].update(ids)
+    return excluded
+
+
+def _excluded_terms(terms: Sequence[str]) -> str:
+    return json.dumps([term.casefold() for term in terms]) if terms else ""
+
+
 def _video_candidate_query(
     *,
     scope: str,
     playlist_id: str = "",
     channel_id: str = "",
     query: str = "",
+    excluded_terms: Sequence[str] = (),
+    omitted: Collection[str] = (),
     search_fields: set[str] | None = None,
     has_video_search_matches: bool = False,
     has_annotation_search_matches: bool = False,
 ) -> tuple[str, dict[str, Any]]:
-    params: dict[str, Any] = {"query": query.strip().casefold()}
+    params: dict[str, Any] = {"term": query.strip().casefold(), "excluded_terms": _excluded_terms(excluded_terms)}
     active_search_fields = {"titles", "descriptions", "ids"} if search_fields is None else search_fields
     if search_fields is None and scope != "channel":
         active_search_fields.add("channel_names")
-    search_clauses = []
-    if active_search_fields & {"titles", "ids"}:
-        search_clauses.append(_title_or_id_match(":query", active_search_fields, "v.title", "v.video_id"))
-    if "channel_names" in active_search_fields:
-        search_clauses.append(_search_text_match(":query", "ch.title", "ch.aliases"))
-    if "descriptions" in active_search_fields:
-        search_clauses.append(_search_text_match(":query", "v.description"))
+    search_clauses = list(_video_text_matches(active_search_fields))
+    exclusion = _text_exclusion(params, *search_clauses) + _video_exclusion(params, omitted)
     if has_video_search_matches:
         search_clauses.append(
             "EXISTS (SELECT 1 FROM temp.video_collection_search_matches matches "
@@ -567,7 +606,7 @@ def _video_candidate_query(
             "WHERE matches.video_id = v.video_id)"
         )
     query_match_sql = " OR ".join(search_clauses) or "0"
-    query_clause = f"AND (:query = '' OR ({query_match_sql}))"
+    query_clause = f"AND (:term = '' OR ({query_match_sql})){exclusion}"
     history_scope_clause = ""
     if playlist_id:
         params["playlist_id"] = playlist_id
@@ -938,10 +977,16 @@ def search_collection(
     conn: sqlite3.Connection, request: SearchRequest, matches: ProviderMatches,
 ) -> dict[str, Any]:
     scope, playlist_id = request.scope.collection, request.scope.playlist_id
-    query, search_fields = request.query, request.fields
+    query, excluded = split_search_query(request.query)
+    request = replace(request, query=query)
+    search_fields = request.fields
     filters = _video_filters(request.video, collection=True)
     included_video_ids = set.intersection(*(set(ids) for ids in matches.included)) if matches.included else None
     excluded_video_ids = set().union(*matches.excluded)
+    omitted = set(matches.omitted)
+    if excluded:
+        fields = OMNI_SEARCH_FIELDS if search_fields is None else search_fields
+        omitted.update(_excluded_annotations(conn, excluded, fields, {"video"})["video"])
     active_video_search_match_memberships = {
         str(plugin_id): {
             str(video_id).strip()
@@ -1029,6 +1074,8 @@ def search_collection(
         playlist_id=playlist_id,
         channel_id=request.scope.channel_id,
         query=query,
+        excluded_terms=excluded,
+        omitted=omitted,
         search_fields=search_fields,
         has_video_search_matches=bool(query.strip() and active_search_match_ids),
         has_annotation_search_matches=bool(query.strip() and annotation_matches),
@@ -1303,6 +1350,7 @@ def search_collection(
         "results": results,
         "total": total,
         "distinctTotal": distinct_total,
+        "matchQuery": query,
         "counts": counts,
         "completionCounts": completion_counts,
         "reactionCounts": reaction_counts,
@@ -1412,10 +1460,12 @@ def channel_list_data(
 ) -> dict[str, Any]:
     limit = max(1, min(int(limit), 500))
     offset = max(0, int(offset))
+    query, excluded = split_search_query(query)
     params: dict[str, Any] = {
-        "term": query.strip().casefold(),
+        "term": query.casefold(), "excluded_terms": _excluded_terms(excluded),
         "subscribed_only": int(subscribed_only),
     }
+    match = _search_text_match(":term", "title", "channel_id", "aliases", "description", "status", "status_reason")
     category_sql = """
         CASE
           WHEN lower(COALESCE(status, '')) IN ('terminated', 'deleted') THEN 'terminated'
@@ -1427,10 +1477,7 @@ def channel_list_data(
         WITH filtered AS (
           SELECT channels.*, {category_sql} AS list_category
           FROM channels
-          WHERE (
-              :term = ''
-              OR {_search_text_match(":term", "title", "channel_id", "aliases", "description", "status", "status_reason")}
-            )
+          WHERE (:term = '' OR {match}) {_text_exclusion(params, match)}
             AND (:subscribed_only = 0 OR subscribed = 1)
         )
     """
@@ -2275,21 +2322,14 @@ def _omni_video_sql_data(
     )
     _populate_omni_video_facet_table(conn, matches.facets)
 
-    video_title_match = _title_or_id_match(":term", search_fields, "v.title", "v.video_id")
-    video_channel_match = _search_text_match(":term", "ch.title", "ch.aliases")
-    video_description_match = _search_text_match(":term", "v.description")
-    video_matches = []
+    video_title_match, video_channel_match, video_description_match = _video_text_matches(search_fields)
+    video_matches = [video_title_match, video_channel_match, video_description_match]
+    exclusion = _text_exclusion(params, *video_matches) + _video_exclusion(params, matches.omitted)
     if query:
-        if search_fields & {"titles", "ids"}:
-            video_matches.append(video_title_match)
-        if "channel_names" in search_fields:
-            video_matches.append(video_channel_match)
-        if "descriptions" in search_fields:
-            video_matches.append(video_description_match)
         if has_annotation_search_matches:
             video_matches.append(annotation_search_match_sql)
     else:
-        video_matches.append("1 = 1")
+        video_matches = ["1 = 1"]
     native_text_match = " OR ".join(f"({match})" for match in video_matches) or "0"
     if video_search_match_sql:
         video_matches.append(video_search_match_sql)
@@ -2336,7 +2376,7 @@ def _omni_video_sql_data(
         deterministic=True,
     )
     candidate_channel_join = (
-        "LEFT JOIN channels ch ON ch.channel_id = v.channel_id" if query else ""
+        "LEFT JOIN channels ch ON ch.channel_id = v.channel_id" if query or params["excluded_terms"] else ""
     )
     video_source_clause = "1"
     if video_source == "liked":
@@ -2422,6 +2462,7 @@ def _omni_video_sql_data(
           FROM videos v
           {candidate_channel_join}
           WHERE ({' OR '.join(f'({match})' for match in video_matches) or '0'})
+            {exclusion}
             AND ({video_source_clause})
             {channel_scope_clause}
         ),
@@ -2903,7 +2944,7 @@ def _match_sets(matches: ProviderMatches) -> ProviderMatches:
         excluded=tuple(frozenset(ids) for ids in matches.excluded),
         facets={str(key): frozenset(ids) for key, ids in matches.facets.items()},
         match_ids=frozenset(matches.match_ids).union(*by_plugin.values()),
-        matches=by_plugin,
+        matches=by_plugin, omitted=frozenset(matches.omitted),
     )
 
 
@@ -3154,20 +3195,19 @@ def _clip_candidates(
         ":term", "owner.title", "c.owner_title", "owner.aliases",
         "source_channel.title", "source_channel.aliases",
     )
-    clip_matches = []
+    clip_matches = [clip_title_match]
+    if "channel_names" in request.fields:
+        clip_matches.append(clip_channel_match)
+    exclusion = _text_exclusion(params, *clip_matches)
     if query:
-        if request.fields & {"titles", "ids"}:
-            clip_matches.append(clip_title_match)
-        if "channel_names" in request.fields:
-            clip_matches.append(clip_channel_match)
         if clip_search_match_sql:
             clip_matches.append(clip_search_match_sql)
         if has_annotations:
             clip_matches.append(annotation_sql)
     else:
-        clip_matches.append("1 = 1")
+        clip_matches = ["1 = 1"]
     clip_title_hit = "1" if not query else clip_title_match
-    where_sql = " OR ".join(f"({match})" for match in clip_matches)
+    where_sql = "(" + " OR ".join(clip_matches) + ")" + exclusion
     evidence_sql = f""",
         CASE WHEN {clip_title_hit} THEN 1 ELSE 0 END AS title_hit,
         CASE WHEN {clip_search_match_sql or '0'} THEN 1 ELSE 0 END AS plugin_search_hit,
@@ -3202,18 +3242,17 @@ def _playlist_candidates(
     )
     playlist_channel_match = _search_text_match(":term", "owner.title", "owner.aliases")
     playlist_description_match = _search_text_match(":term", "p.description")
-    playlist_matches = []
+    playlist_matches = [playlist_title_match]
+    if "channel_names" in request.fields:
+        playlist_matches.append(playlist_channel_match)
+    if "descriptions" in request.fields:
+        playlist_matches.append(playlist_description_match)
+    exclusion = _text_exclusion(params, *playlist_matches)
     if query:
-        if request.fields & {"titles", "ids"}:
-            playlist_matches.append(playlist_title_match)
-        if "channel_names" in request.fields:
-            playlist_matches.append(playlist_channel_match)
-        if "descriptions" in request.fields:
-            playlist_matches.append(playlist_description_match)
         if has_annotations:
             playlist_matches.append(annotation_sql)
     else:
-        playlist_matches.append("1 = 1")
+        playlist_matches = ["1 = 1"]
     playlist_title_hit = "1" if not query else playlist_title_match
     playlist_channel_hit = playlist_channel_match if query and "channel_names" in request.fields else "0"
     for row in conn.execute(
@@ -3237,6 +3276,7 @@ def _playlist_candidates(
           ON puc.playlist_id = p.playlist_id
         LEFT JOIN channels owner ON owner.channel_id = p.owner_channel_id
         WHERE ({' OR '.join(f'({match})' for match in playlist_matches)})
+          {exclusion}
           AND ({playlist_group_filter_sql})
         """,
         params,
@@ -3271,17 +3311,18 @@ def _channel_candidates(
     channel_name_match = _search_text_match(":term", "ch.title", "ch.aliases")
     channel_description_match = _search_text_match(":term", "ch.description", "ch.status_reason")
     channel_matches = []
+    if "ids" in request.fields:
+        channel_matches.append(channel_id_match)
+    if "channel_names" in request.fields:
+        channel_matches.append(channel_name_match)
+    if "descriptions" in request.fields:
+        channel_matches.append(channel_description_match)
+    exclusion = _text_exclusion(params, *channel_matches)
     if query:
-        if "ids" in request.fields:
-            channel_matches.append(channel_id_match)
-        if "channel_names" in request.fields:
-            channel_matches.append(channel_name_match)
-        if "descriptions" in request.fields:
-            channel_matches.append(channel_description_match)
         if has_annotations:
             channel_matches.append(annotation_sql)
     else:
-        channel_matches.append("1 = 1")
+        channel_matches = ["1 = 1"]
     channel_id_hit = (
         "1" if not query else (channel_id_match if "ids" in request.fields else "0")
     )
@@ -3293,6 +3334,7 @@ def _channel_candidates(
                CASE WHEN {annotation_sql} THEN 1 ELSE 0 END AS annotation_search_hit
         FROM channels ch
         WHERE ({' OR '.join(f'({match})' for match in channel_matches)})
+          {exclusion}
           AND ({channel_group_filter_sql})
           AND (
             :channel_source = ''
@@ -3440,13 +3482,14 @@ def _hidden_slot_candidates(conn: sqlite3.Connection, params: dict[str, Any]) ->
 
 def _select_omni_candidates(
     conn: sqlite3.Connection, request: SearchRequest, evidence: SearchEvidence,
-    playables: _PlayableMatches,
+    playables: _PlayableMatches, excluded: Sequence[str],
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     query, active_search_fields, active_result_kinds = request.query, request.fields, request.scope.kinds
     video_channel_id = request.scope.channel_id
     video_source = request.scope.video_source
     params = {
         "term": query.casefold(),
+        "excluded_terms": _excluded_terms(excluded),
         "playlist_group_key": request.scope.playlist_group,
         "channel_group_key": request.scope.channel_group,
         "video_source": video_source,
@@ -3526,6 +3569,7 @@ def _select_omni_candidates(
         and not video_channel_id
         and video_source != "liked"
         and (not query or search_titles)
+        and not (search_titles and any(term.casefold() in "unavailable video" for term in excluded))
     ):
         results.extend(_hidden_slot_candidates(conn, params))
     return results, video_sql_data
@@ -3938,21 +3982,59 @@ def _hydrate_omni_page(
         result.pop("_like_count", None)
 
 
+def _exclude_playables(
+    conn: sqlite3.Connection, request: SearchRequest, evidence: SearchEvidence,
+    excluded: Sequence[str], omitted: set[str],
+) -> SearchEvidence:
+    """Don't let a track or projection bring back an excluded canonical video."""
+    ids = {row["video_id"] for row in evidence.descriptors if row.get("standalone") and row.get("video_id")}
+    for projections in evidence.projections.values():
+        ids.update(projections)
+    if ids:
+        params = {"ids": json.dumps(list(ids)), "excluded_terms": _excluded_terms(excluded)}
+        blocked = _matches_excluded_text(*_video_text_matches(request.fields))
+        omitted.update(row[0] for row in conn.execute(f"""
+            SELECT v.video_id FROM videos v LEFT JOIN channels ch ON ch.channel_id = v.channel_id
+            WHERE v.video_id IN (SELECT value FROM json_each(:ids)) AND {blocked}
+        """, params))
+    for projections in evidence.projections.values():
+        for video_id, item in projections.items():
+            if any(("titles" in request.fields and term.casefold() in (item.get("title") or "").casefold())
+                   or ("ids" in request.fields and term.casefold() in video_id.casefold()) for term in excluded):
+                omitted.add(video_id)
+    return replace(
+        evidence, videos=replace(evidence.videos, omitted=omitted),
+        descriptors=[row for row in evidence.descriptors if row["video_id"] not in omitted],
+    )
+
+
 def search_omni(
     conn: sqlite3.Connection, request: SearchRequest, evidence: SearchEvidence,
 ) -> dict[str, Any]:
+    raw_query = request.query.strip()
+    positive, excluded = split_search_query(raw_query)
     categories = _known_uploader_categories(conn)
     request = _normalize_search(request, categories)
+    request = replace(request, query=positive)
+    omitted = _excluded_annotations(conn, excluded, request.fields, request.scope.kinds)
+    omitted["video"].update(evidence.videos.omitted)
+    omitted["clip"].update(evidence.clips.omitted)
+    if excluded:
+        evidence = _exclude_playables(conn, request, evidence, excluded, omitted["video"])
     evidence, playables = _prepare_playables(conn, request, evidence)
     evidence = replace(evidence, videos=_match_sets(evidence.videos), clips=_match_sets(evidence.clips))
-    candidates, sql_videos = _select_omni_candidates(conn, request, evidence, playables)
+    candidates, sql_videos = _select_omni_candidates(conn, request, evidence, playables, excluded)
+    if excluded:
+        candidates = [row for row in candidates
+                      if row["item"].get(row["kind"] + "_id") not in omitted[row["kind"]]]
     eligible, facets = _filter_omni_candidates(conn, request, evidence, candidates, sql_videos, categories)
     page, counts, total, offset = _group_omni_page(request, evidence, playables, eligible, sql_videos)
     zone = ZoneInfo(request.display_timezone or "UTC")
     _hydrate_omni_page(conn, request, evidence, playables, page, zone)
     scope = request.scope
     return {
-        "query": request.query,
+        "query": raw_query,
+        "matchQuery": positive,
         "searchFields": sorted(request.fields),
         "resultKinds": sorted(scope.kinds),
         "playlistGroupKey": scope.playlist_group,
@@ -4005,30 +4087,33 @@ def _history_filter_conditions(
     query: str,
     channel_id: str,
     search_fields: set[str] | None = None,
-) -> tuple[list[str], list[Any]]:
+) -> tuple[list[str], dict[str, Any]]:
     conditions: list[str] = []
-    params: list[Any] = []
-    normalized_query = query.strip()
-    if normalized_query:
+    params: dict[str, Any] = {}
+    normalized_query, excluded = split_search_query(query)
+    if normalized_query or excluded:
         active_search_fields = _active_history_search_fields(search_fields)
         search_conditions: list[str] = []
         if active_search_fields & {"titles", "ids"}:
             search_conditions.append(_title_or_id_match(
-                "?1", active_search_fields, "COALESCE(NULLIF(v.title, ''), he.provider_title)", "he.video_id",
+                ":term", active_search_fields, "COALESCE(NULLIF(v.title, ''), he.provider_title)", "he.video_id",
             ))
         if "channel_names" in active_search_fields:
             search_conditions.append(_search_text_match(
-                "?1", "COALESCE(NULLIF(ch.title, ''), he.provider_channel)", "ch.aliases",
+                ":term", "COALESCE(NULLIF(ch.title, ''), he.provider_channel)", "ch.aliases",
             ))
         if "descriptions" in active_search_fields:
-            search_conditions.append(_search_text_match("?1", "v.description"))
-        if search_conditions:
-            params.append(normalized_query.casefold())
-        conditions.append(f"({' OR '.join(search_conditions)})" if search_conditions else "0")
+            search_conditions.append(_search_text_match(":term", "v.description"))
+        if not search_conditions:
+            conditions.append("0")
+        else:
+            clause = f"(:term = '' OR {' OR '.join(search_conditions)})"
+            params.update(term=normalized_query.casefold(), excluded_terms=_excluded_terms(excluded))
+            conditions.append(clause + _text_exclusion(params, *search_conditions))
     normalized_channel_id = channel_id.strip()
     if normalized_channel_id:
-        conditions.append("v.channel_id = ?")
-        params.append(normalized_channel_id)
+        conditions.append("v.channel_id = :channel_id")
+        params["channel_id"] = normalized_channel_id
     return conditions, params
 
 
@@ -4076,7 +4161,7 @@ def history_search_data(
               LEFT JOIN channels ch ON ch.channel_id = v.channel_id
               {where}
               ORDER BY {ordering}
-              LIMIT ? OFFSET ?
+              LIMIT :limit OFFSET :offset
             ),
             page_video_ids AS MATERIALIZED (
               SELECT DISTINCT video_id FROM page_events
@@ -4162,7 +4247,7 @@ def history_search_data(
             JOIN counts ON counts.video_id = he.video_id
             ORDER BY {ordering}
             """,
-            [*params, limit, offset],
+            {**params, "limit": limit, "offset": offset},
         )
     ]
     _add_video_playlist_links(conn, rows)
@@ -4188,7 +4273,8 @@ def history_search_data(
             for value in (row["time_quality_label"],)
             if value
         ]
-    attach_search_hits(conn, "video", rows, query, _active_history_search_fields(search_fields), history=True)
+    positive, _ = split_search_query(query)
+    attach_search_hits(conn, "video", rows, positive, _active_history_search_fields(search_fields), history=True)
     totals = dict(
         conn.execute(
             """

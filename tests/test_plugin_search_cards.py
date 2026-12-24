@@ -290,6 +290,21 @@ class PluginSearchBoundaryTests(unittest.TestCase):
         self.descriptor = {"id": "one", "video_id": "abcdefghijk", "title": "Title",
                            "newest_at": "2026-01-01T02:00:00+02:00", "oldest_at": None, "like_count": 0}
 
+    def test_only_opted_in_search_routes_receive_separate_exclusions(self):
+        self.plugin.handle_api.side_effect = lambda method, path, params: (200, params)
+        original = {"q": ["New -live York -mix"], "offset": ["1"]}
+        get = lambda route: self.manager.handle_api("example", "GET", route, original)[1]
+        self.assertEqual(get("collection"), original)
+        self.plugin.search_exclusion_paths = {"collection"}
+        self.assertEqual(get("collection"), {"q": ["New York"], "excluded_terms": ["live", "mix"], "offset": ["1"]})
+        self.assertEqual(get("messages"), original)
+        self.plugin.standalone_search_result_descriptors.return_value = {"descriptors": []}
+        for opt_in in (False, True):
+            self.plugin.standalone_search_exclusions = opt_in
+            self.manager.standalone_search_result_descriptors("example", "song", excluded_terms=("mix",))
+            options = {"excluded_terms": ("mix",)} if opt_in else {}
+            self.plugin.standalone_search_result_descriptors.assert_called_with("song", **options)
+
     def test_descriptors_are_bounded_validated_and_blank_queries_do_not_call_plugin(self):
         self.assertEqual(self.manager.search_result_descriptors("example", "  "), [])
         self.plugin.search_result_descriptors.assert_not_called()

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
+import re
 from typing import Any
 
 
@@ -15,6 +16,19 @@ SEARCH_SORTS = frozenset(
     {"relevance", "title", "title_desc", "newest", "oldest", "most_watched", "most_liked", "type"}
 )
 CHANNEL_SEARCH_SORTS = SEARCH_SORTS | {"recently_subscribed"}
+
+
+def split_search_query(query: str) -> tuple[str, tuple[str, ...]]:
+    """Keep the positive phrase literal. A backslash quotes a leading minus (e.g. a video ID)."""
+    text = query.strip()
+    excluded = []
+
+    def take_word(match: re.Match[str]) -> str:
+        excluded.append(match[1])
+        return ""
+
+    text = re.sub(r"(?<!\S)-([^\s-]\S*)\s*", take_word, text)
+    return re.sub(r"(?<!\S)\\-", "-", text.rstrip()), tuple(dict.fromkeys(excluded))
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,6 +124,7 @@ class ProviderMatches:
     facets: Mapping[str, Collection[str]] = field(default_factory=dict)
     match_ids: Collection[str] = ()
     matches: Mapping[str, Collection[str]] = field(default_factory=dict)
+    omitted: Collection[str] = ()
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

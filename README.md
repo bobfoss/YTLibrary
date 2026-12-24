@@ -21,6 +21,11 @@ YT Library Manager is a local Python web app for browsing, enriching, and reconc
 
 - Start in Search or narrow it to Videos, Playlists or Channels. A matching
   video can show multiple reasons for a match on one card.
+- Exclude a word with a leading minus sign. For example, `festival -live -remix`
+  searches for `festival` and drops results matching either exclusion in any
+  selected field. Use `-remix` alone to browse everything else. The minus
+  sign must touch the word. `- live` and `live-stream` stay literal. Type
+  `\-example` to search for a literal leading minus, including in an ID.
 - Browse playlist members, including unavailable entries retained as evidence.
 - See the last known playlist change on playlist cards without treating a
   routine scan as a change.
