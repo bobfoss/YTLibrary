@@ -2309,26 +2309,24 @@ class AdminServerTests(unittest.TestCase):
         self.assertTrue(status["lastQueuedAt"].endswith("Z"))
         handler.send_json.assert_called_once_with({"ok": True, **update_result})
 
-    def test_recent_broadcast_poll_runs_with_regular_updates_off(self) -> None:
+    def test_startup_and_idle_ticks_do_not_plan_broadcast_retries(self) -> None:
         scheduler = server.UpdateScheduler(workers.WorkerQueueDispatcher())
         scheduler._paths = LibraryPaths.from_config(load_config(Path("missing-test-config.json")))
-        scheduler._config_data = {"update_frequency": "off", "archivarix_auto_retry": False}
         scheduler._plugin_manager = Mock()
-        waits = iter((False, False, True))
-
-        def wait(_seconds):
-            if next(waits):
-                scheduler._stop.set()
-
-        with (
-            patch.object(server.time, "monotonic", side_effect=[10, 309, 310]),
-            patch.object(scheduler._wake, "wait", side_effect=wait),
-            patch.object(server, "enqueue_recent_broadcast_retries") as retry,
-            patch.object(server, "enqueue_library_update") as update,
-        ):
-            scheduler._run()
-        self.assertEqual(retry.call_args_list, [call(scheduler._paths.database, scheduler._plugin_manager)] * 2)
-        update.assert_not_called()
+        scheduler._next_run_at = datetime(2100, 1, 1, tzinfo=timezone.utc)
+        for frequency in ("off", "hourly", "daily"):
+            scheduler._config_data = {"update_frequency": frequency, "archivarix_auto_retry": False}
+            with (
+                self.subTest(frequency=frequency),
+                patch.object(scheduler._stop, "is_set", side_effect=[False] * 7 + [True]),
+                patch.object(scheduler._wake, "wait") as wait,
+                patch.object(server, "enqueue_library_update") as update,
+            ):
+                scheduler._run()
+                self.assertEqual(wait.call_args_list, [call(60)] * 7)
+                scheduler._plugin_manager.process_definitions.assert_not_called()
+                scheduler._plugin_manager.enqueue_hook.assert_not_called()
+                update.assert_not_called()
 
     def test_update_scheduler_records_scheduled_result(self) -> None:
         scheduler = server.UpdateScheduler(workers.WorkerQueueDispatcher())

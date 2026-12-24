@@ -30,7 +30,6 @@ class SchedulerTests(unittest.TestCase):
         self.thread = self.enterContext(patch.object(server.threading, "Thread"))
         self.scheduler.start(*self.args)
         self.addCleanup(self.scheduler.stop)
-        self.broadcast = self.enterContext(patch.object(server, "enqueue_recent_broadcast_retries"))
         self.retry = self.enterContext(patch.object(server, "retry_archivarix_queue"))
         self.plan = self.enterContext(patch.object(server, "enqueue_library_update"))
         self.plan.return_value = {"queue": {"inserted": 3}, "dispatcher": {"started": True}}
@@ -78,7 +77,6 @@ class SchedulerTests(unittest.TestCase):
         wait.assert_called_once_with(1)
         self.plan.assert_not_called()
         self.retry.assert_not_called()
-        self.broadcast.assert_not_called()
         installer.transition(operation, "verifying", "ready")
         plugin_installation.Installer(self.args[0].config_file.parent).transition(operation, "armed", "unrelated")
         with patch.object(plugin_installation, "ROOT", checkout):
@@ -118,12 +116,9 @@ class SchedulerTests(unittest.TestCase):
         self.tick()
         self.assertEqual(self.scheduler.status(self.config)["lastError"], "")
 
-    def test_failed_optional_retry_does_not_hide_blocked_dispatch_or_queued_count(self) -> None:
-        self.broadcast.side_effect = RuntimeError("provider unavailable")
+    def test_blocked_dispatch_preserves_queued_count_and_cause(self) -> None:
         self.plan.return_value["dispatcher"] = {"blocked": True, "message": "check proxy settings"}
-        with self.assertLogs(server.__name__, level="ERROR") as messages:
-            self.tick()
-        self.assertIn("provider unavailable", messages.output[0])
+        self.tick()
         status = self.scheduler.status(self.config)
         self.assertEqual(status["lastError"], "check proxy settings")
         self.assertEqual(status["lastErrorKind"], "update")

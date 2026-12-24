@@ -40,7 +40,6 @@ PROTECTED = {
     "yt_library/server.py::LibraryHandler.service_status", "yt_library/server.py::LibraryHandler._start_bound_queue",
     "yt_library/server.py::LibraryHandler._start_worker_queue",
     "yt_library/server.py::LibraryRuntime", "yt_library/server.py::_start_library_queue",
-    "yt_library/server.py::enqueue_recent_broadcast_retries",
     "yt_library/server.py::_queue_integer", "yt_library/server.py::LibraryHandler._handle_admin_action_post",
     "yt_library/server.py::LibraryHandler._handle_plugin_toggle.update_plugin_state",
     "yt_library/server.py::LibraryHandler._handle_plugin_toggle", "yt_library/server.py::LibraryHandler._handle_plugin_process",

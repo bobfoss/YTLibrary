@@ -26,7 +26,7 @@ ADDED = {"task_id": "additional", "title": "Additional"}
 
 class PlanningPlugin(StatePlugin):
     worker_processes = (
-        {"id": "collect", "name": "Collect", "service": "local", "hooks": ["video_scan"]},
+        {"id": "collect", "name": "Collect", "service": "local", "hooks": ["video_scan", "recent_broadcast_retry"]},
         {"id": "other", "name": "Other", "service": "local"},
     )
 
@@ -81,6 +81,20 @@ class PluginPlanTests(unittest.TestCase):
         self.assertIn("late planning failure", self.post(400)["error"])
         self.start.assert_not_called()
         self.assertEqual(self.snapshot(), before)
+
+    def test_failed_retry_rolls_back_only_plugin_tasks_and_keeps_update_dispatch(self) -> None:
+        self.provider.plan_worker.return_value = self.incomplete_plan()
+        self.start.return_value = {"blocked": True, "message": "check proxy settings"}
+        result = self.post(url="/api/admin/update/start")
+        self.start.assert_called_once()
+        self.assertEqual(result["dispatcher"]["message"], "check proxy settings")
+        self.assertIn("late planning failure", result["pluginQueue"][0]["error"])
+        queue, events, logs = self.snapshot()
+        self.assertGreater(len(queue), 0)
+        self.assertEqual(len(queue), result["queue"]["inserted"])
+        self.assertTrue(all(row["worker_type"] != "plugin" for row in queue))
+        self.assertEqual({event["queue_id"] for event in events}, {row["queue_id"] for row in queue})
+        self.assertIn("recent_broadcast_retry hook planning failed", logs[0]["message"])
 
     def test_provider_io_failure_uses_the_same_error_boundary_during_lazy_iteration(self) -> None:
         def failing_plan():

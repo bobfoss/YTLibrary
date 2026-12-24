@@ -7,7 +7,7 @@ from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
-from unittest.mock import ANY, patch
+from unittest.mock import ANY, call, patch
 
 from tests.library_fixture import CHANNEL, CLIP, PLAYLIST, VIDEO, create_library
 from tests.offline_service import OfflineService
@@ -207,7 +207,10 @@ class LibraryRouteTests(unittest.TestCase):
                         with patch.object(scheduler._stop, "is_set", side_effect=[False, True]):
                             scheduler._run()
                         scheduler.stop()
-                    hook.assert_called_once_with(ANY, "library_update", manual=manual)
+                    self.assertEqual(hook.call_args_list, [
+                        call(ANY, "library_update", manual=manual),
+                        call(ANY, "recent_broadcast_retry", manual=False, refresh_existing=False),
+                    ])
                 status = scheduler.status(cfg)
                 self.assertEqual(status["lastError"], "")
                 self.assertEqual(status["lastResult"]["source"], origin)

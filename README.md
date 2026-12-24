@@ -335,6 +335,14 @@ system-playlist scan is reserved for Initialize and the explicit **Scan all
 playlists** action. Set `update_frequency` to `off`, `hourly` (at
 `update_hour_minute`) or `daily` (at `update_time`) in the display timezone.
 Older daily schedule settings are migrated when the configuration is loaded.
+
+Each manual or scheduled **Update** also checks for missing captions and
+recorded chat on recently ended streams when those plugins are enabled.
+Both plugins can retry after six hours by default, within the same 72-hour
+window from the end of the broadcast. The first Update after the cooldown
+can queue the retry if the stream is still within that window. With scheduling
+off, click **Update** to run this check. **Start queue** processes queued work.
+
 Set `use_proxy` to `true` and `proxy` to a URL such as
 `socks5h://127.0.0.1:1080` to route every outbound YouTube and Archivarix page,
 API, stream, thumbnail, and yt-dlp request through a SOCKS5 proxy. Use a port

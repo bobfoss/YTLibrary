@@ -7,13 +7,14 @@ import threading
 import time
 import unittest
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from http.cookiejar import CookieJar
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from yt_library import core, server
+from yt_library.application.paths import LibraryPaths
 from yt_library.config import load_config
 from yt_library.plugins import (
     PLUGIN_API_VERSION,
@@ -1201,15 +1202,18 @@ class PluginManagerTests(unittest.TestCase):
             finally:
                 conn.close()
 
-    def test_recent_broadcast_retry_queues_once_without_restarting_dispatch(self) -> None:
+    def test_update_commits_due_broadcast_retries_once_before_normal_dispatch(self) -> None:
+        self.assertIn("broadcast_retry_window_v1", PLUGIN_HOST_FEATURES)
+
         class RetryPlugin(FakePlugin):
             worker_processes = ({**FakePlugin.worker_processes[0], "hooks": ["recent_broadcast_retry"]},)
 
             def plan_worker(self, worker_id, context, params):
                 self.planned_params = params
+                self.retry_window = context.broadcast_retry_window
+                now = datetime(2026, 12, 9, tzinfo=timezone.utc)
                 videos = list(context.recently_ended_videos(
-                    since=datetime(2026, 12, 6, tzinfo=timezone.utc),
-                    through=datetime(2026, 12, 9, tzinfo=timezone.utc),
+                    since=now - self.retry_window, through=now,
                 ))
                 self.candidates = [video["video_id"] for video in videos]
                 self.outcomes = context.latest_worker_outcomes(worker_id, subject_ids=self.candidates)
@@ -1237,17 +1241,36 @@ class PluginManagerTests(unittest.TestCase):
                 plugin = RetryPlugin()
                 manager = PluginManager({"plugins": {"subtitles": {"enabled": True}}},
                                         db_path=db_path, entry_points=[FakeEntryPoint(lambda: plugin)])
-                with patch.object(server.WorkerQueueDispatcher, "start") as start:
-                    first = server.enqueue_recent_broadcast_retries(db_path, manager)
-                    row = dict(core.worker_queue_rows(conn)[0])
-                    second = server.enqueue_recent_broadcast_retries(db_path, manager)
-                    start.assert_not_called()
+                config = load_config(Path(temp_dir) / "config.json")
+                config["database"] = str(db_path)
+                paths = LibraryPaths.from_config(config)
+                dispatcher = WorkerQueueDispatcher()
+                observed = []
+
+                def dispatch(*args):
+                    observed.append([dict(r) for r in conn.execute(
+                        "SELECT * FROM worker_queue WHERE worker_type = 'plugin'"
+                    )])
+                    return {"started": True}
+
+                with patch.object(dispatcher, "start", side_effect=dispatch):
+                    first, second = [
+                        server.enqueue_library_update(
+                            paths, config, queue_dispatcher=dispatcher, scheduled=scheduled, plugin_manager=manager,
+                        )["pluginQueue"][0]
+                        for scheduled in (True, False)
+                    ]
+                self.assertEqual(plugin.retry_window, timedelta(hours=72))
                 self.assertEqual(plugin.candidates, ["abcdefghijk"])
                 self.assertEqual(list(plugin.outcomes), ["abcdefghijk"])
-                self.assertFalse(plugin.planned_params["manual"])
-                self.assertEqual((first[0]["inserted"], second[0]["alreadyQueued"]), (1, 1))
-                self.assertEqual([dict(r) for r in core.worker_queue_rows(conn)], [row])
-                self.assertEqual(conn.execute("SELECT COUNT(*) FROM worker_queue_events").fetchone()[0], 1)
+                self.assertEqual(plugin.planned_params, {"hook": "recent_broadcast_retry", "manual": False})
+                self.assertEqual((first["inserted"], second["alreadyQueued"]), (1, 1))
+                [row] = observed[0]
+                self.assertEqual((row["video_id"], row["manual"]), ("abcdefghijk", 0))
+                self.assertEqual(observed, [[row], [row]])
+                self.assertEqual(conn.execute(
+                    "SELECT COUNT(*) FROM worker_queue_events WHERE queue_id = ?", (row["queue_id"],)
+                ).fetchone()[0], 1)
                 self.assertEqual(conn.execute("SELECT COUNT(*) FROM plugin_worker_log").fetchone()[0], 1)
             finally:
                 conn.close()

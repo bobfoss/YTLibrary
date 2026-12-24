@@ -8,7 +8,6 @@ from datetime import datetime, timezone
 import html
 import http.server
 import json
-import logging
 import math
 import os
 import re
@@ -583,15 +582,13 @@ def enqueue_library_update(
     try:
         with conn:
             queue_stats = enqueue_update_tasks(conn, config_data)
-            plugin_queue = (
-                plugin_manager.enqueue_hook(
-                    conn,
-                    "library_update",
-                    manual=not scheduled,
-                )
-                if plugin_manager is not None
-                else []
-            )
+            plugin_queue = []
+            if plugin_manager is not None:
+                plugin_queue = plugin_manager.enqueue_hook(conn, "library_update", manual=not scheduled)
+                # Even a manual Update respects retry cooldowns and existing queued work.
+                plugin_queue.extend(plugin_manager.enqueue_hook(
+                    conn, "recent_broadcast_retry", manual=False, refresh_existing=False,
+                ))
             log_worker_queue_event(
                 conn,
                 "info",
@@ -613,30 +610,6 @@ def enqueue_library_update(
         "pluginQueue": plugin_queue,
         "dispatcher": dispatcher,
     }
-
-
-RECENT_BROADCAST_RETRY_HOOK = "recent_broadcast_retry"
-RECENT_BROADCAST_RETRY_INTERVAL_SECONDS = 300
-
-
-def enqueue_recent_broadcast_retries(
-    db_path: Path, plugin_manager: PluginManager | None,
-) -> list[dict[str, Any]]:
-    """Let opted-in plugins requeue due work without changing dispatcher intent."""
-    if plugin_manager is None or not any(
-        RECENT_BROADCAST_RETRY_HOOK in process["hooks"]
-        for process in plugin_manager.process_definitions().values()
-    ):
-        return []
-    conn = connect(db_path)
-    try:
-        with conn:
-            begin_write(conn)
-            return plugin_manager.enqueue_hook(
-                conn, RECENT_BROADCAST_RETRY_HOOK, refresh_existing=False,
-            )
-    finally:
-        conn.close()
 
 
 class UpdateScheduler:
@@ -757,7 +730,6 @@ class UpdateScheduler:
         return next_update_at(config_data)
 
     def _run(self) -> None:
-        next_broadcast_retry_check = 0.0
         while not self._stop.is_set():
             with self._lock:
                 config_data = self._config_data
@@ -768,13 +740,6 @@ class UpdateScheduler:
             if maintenance_pending():
                 self._stop.wait(1)
                 continue
-            tick = time.monotonic()
-            if paths and tick >= next_broadcast_retry_check:
-                next_broadcast_retry_check = tick + RECENT_BROADCAST_RETRY_INTERVAL_SECONDS
-                try:
-                    enqueue_recent_broadcast_retries(paths.database, plugin_manager)
-                except Exception:
-                    logging.getLogger(__name__).exception("Recent broadcast retry planning failed")
             current_utc_date = datetime.now(timezone.utc).date().isoformat()
             if (
                 config_data

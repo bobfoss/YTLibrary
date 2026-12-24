@@ -1992,6 +1992,11 @@ side effects in a plugin's own storage.
 `PluginPlanningContext`:
 
 - `context.plugin_id` identifies the current plugin.
+- With `broadcast_retry_window_v1`, `context.broadcast_retry_window` is the
+  shared `timedelta` for early retries after a known broadcast end (72 hours,
+  inclusive). Use it for both the candidate query and the age check on any
+  planning path, including metadata scans. Measure from the end of the
+  stream. A failed attempt restarts the cooldown without extending this window.
 - `context.library_videos()` streams dictionaries with `video_id`, `title`,
   `channel_id`, `upload_date`, `availability`, `is_playable`, `video_type`,
   `broadcast_status`,
@@ -2136,13 +2141,16 @@ events are:
 - `library_initialize`: emitted when Admin Initialize plans the first library
   work.
 - `library_update`: emitted for manual and scheduled Update planning.
-- `recent_broadcast_retry`: emitted at startup and roughly every five minutes,
-  independently of Update. Only subscribed workers plan; use
-  `context.recently_ended_videos(since=..., through=...)` for canonical ended,
-  non-unavailable video candidates and `latest_worker_outcomes(subject_ids=...)`
-  to scope outcome reads. The plugin owns its negative results, window, and
-  cooldown; only previously attempted missing items belong in this hook.
-  Periodic plans do not refresh existing queue rows or start a stopped queue.
+- `recent_broadcast_retry`: emitted once after `library_update` in the same
+  manual or scheduled Update transaction. This hook always uses
+  `manual=False` and leaves existing queue rows untouched. Update starts
+  dispatch once after commit. Neither startup nor an idle scheduler tick
+  emits this hook. Use
+  `context.recently_ended_videos(since=now - context.broadcast_retry_window, through=now)`
+  for canonical ended streams that are still available and
+  `latest_worker_outcomes(subject_ids=...)` to scope outcome reads. The plugin
+  owns its negative results and cooldown. Only previously attempted missing
+  items belong in this hook.
 - `video_scan`: emitted when Admin resolves an individual video ID or direct
   video URL through the common add-target control, and after a metadata worker
   successfully saves video metadata. Channel targets and failed or unavailable

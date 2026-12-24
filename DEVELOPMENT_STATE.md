@@ -153,9 +153,12 @@ core to implement. Availability depends on the installed package and settings.
 - [Initialize, Update and Rebuild](design.md#worker-model) share one planner.
   Update promotes its batch ahead of older backlog. It does not poll Liked
   videos or rescan ordinary playlists just because time passed. New history
-  occurrences can refresh metadata and reactions. Rebuild replaces only
-  regenerable plan rows. Hooks can fire from more than one path; planning
-  must be idempotent.
+  occurrences can refresh metadata and reactions. Manual and scheduled
+  Update both plan recent broadcast retries with automatic plugin cooldowns.
+  Live Chat and Subtitles require `broadcast_retry_window_v1` and share the
+  host's 72-hour window from broadcast end. Upgrade core first.
+  Rebuild replaces only regenerable plan rows. Hooks can fire from more
+  than one path, so planning must be idempotent.
 - HTTP 429 stops a run with interrupted work retained. YouTube cookie rejection,
   expiry or a bot challenge holds the queue until **Start queue**. Archivarix
   daily quota has a separate retry policy. File validity, last authentication

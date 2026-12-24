@@ -20,7 +20,7 @@ import sqlite3
 import threading
 import uuid
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable, NoReturn
 
@@ -85,6 +85,7 @@ PLUGIN_HOST_FEATURES = frozenset(
         "browser_worker_actions_v1",
         "admin_select_settings_v1",
         "worker_outcome_scopes_v1",
+        "broadcast_retry_window_v1",
         "browser_video_card_artwork_v1",
     }
 )
@@ -286,6 +287,8 @@ def _library_videos_by_id(
 
 class PluginPlanningContext:
     """Bounded read-only library information available while planning tasks."""
+
+    broadcast_retry_window = timedelta(hours=72)
 
     def __init__(self, conn: sqlite3.Connection, plugin_id: str) -> None:
         self._conn = conn
