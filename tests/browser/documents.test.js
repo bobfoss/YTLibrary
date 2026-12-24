@@ -227,6 +227,162 @@ test('newer queries win even when the old request finishes last', async t => {
   assert.ok($('#loading-status').hidden);
 });
 
+test('empty nested filters leave sibling types eligible on first load', async t => {
+  for (const [route, kinds] of [
+    ['/videos?vt=short%2Cunknown&vbs=__none__&co=__none__&csub=__none__&cnotif=__none__&pm=__none__', 'video'],
+    ['/videos?vt=short', 'video'],
+    ['/channels?csub=non_subscribed&cnotif=__none__', 'channel'],
+    ['/videos?vt=__none__', '__none__'],
+    ['/videos?vt=short&vr=__none__', '__none__'],
+  ]) {
+    const { last } = await open(t, route);
+    assert.equal(last('search').params.get('kinds'), kinds, route);
+  }
+});
+
+test('clearing livestreams or their last status retains other videos through edits and reload', async t => {
+  const page = await open(t, '/search?vt=short,livestream&vbs=live,ended');
+  const { $, click, last } = page;
+  const streams = '[data-search-meta-filter="videoType:livestream"]';
+  const live = '[data-search-meta-filter="broadcastStatus:live"]';
+  const ended = '[data-search-meta-filter="broadcastStatus:ended"]';
+  const reply = async () => {
+    last('search').reply({ ...responses['/api/search'],
+      videoTypeCounts: { total: 3, short: 1, livestream: 2 },
+      broadcastStatusCounts: { total: 2, live: 1, ended: 1 },
+    });
+    await settle();
+  };
+  const checkShorts = request => {
+    assert.ok(request.params.get('kinds').split(',').includes('video'));
+    assert.equal(request.params.get('video_type'), 'short');
+    assert.equal(request.params.get('video_broadcast_status'), '__none__');
+  };
+  await reply();
+  click(streams);
+  await settle();
+  checkShorts(last('search'));
+  await reply();
+  assert.equal($(live).checked, false);
+  click(live);
+  await settle();
+  assert.equal(last('search').params.get('video_broadcast_status'), 'live');
+  await reply();
+  assert.equal($(streams).checked, true);
+  assert.equal($(streams).indeterminate, true);
+  assert.equal($(ended).checked, false);
+  click(live);
+  await settle();
+  assert.equal($(streams).checked, false);
+  click('[data-search-meta-filter="reactions:liked"]');
+  await settle();
+  checkShorts(last('search'));
+  const reload = await open(t, page.window.location.pathname + page.window.location.search);
+  checkShorts(reload.last('search'));
+});
+
+test('notification selections affect only the subscribed branch', async t => {
+  const { $, click, last } = await open(t, '/channels?cnotif=all');
+  const subscribed = '[data-search-meta-filter="channelSubscription:subscribed"]';
+  const all = '[data-search-meta-filter="channelNotification:all"]';
+  const reply = async () => {
+    last('search').reply({ ...responses['/api/search'], metaCounts: {
+      channels: { total: 3, subscribed: 2, non_subscribed: 1, all: 1, none: 1, active: 3 },
+    } });
+    await settle();
+  };
+  await reply();
+  assert.ok($(subscribed).indeterminate);
+  click(all);
+  await settle();
+  assert.equal(last('search').params.get('kinds'), 'channel');
+  assert.equal(last('search').params.get('channel_subscription'), 'non_subscribed');
+  assert.equal(last('search').params.get('channel_notification'), '__none__');
+  await reply();
+  assert.equal($(subscribed).checked, false);
+  click(subscribed);
+  await settle();
+  assert.equal($(all).checked, true);
+  assert.ok(last('search').params.get('channel_notification').includes('personalized'));
+});
+
+test('nested provider options narrow matches without disabling unrelated videos', async t => {
+  const { window, $, last, click, tick } = await open(t, '/videos?q=session', { holdBootstrap: true });
+  window.YTLibraryBrowserPlugins.register({ id: 'example', search: {
+    label: 'Example', videoFacet: {},
+    filters: ['first', 'second'].map(key => ({
+      key, label: key, hashParam: 'example-' + key, disabledPreferenceKey: 'plugins.example.filters.hide_' + key,
+    })),
+  } });
+  last('bootstrap').reply({ ...responses['/api/bootstrap'],
+    plugins: [{ id: 'example', enabled: true, state: 'ready' }] });
+  await settle();
+  await tick(16);
+  const reply = async () => {
+    const payload = structuredClone(responses['/api/search']);
+    payload.metaCounts.videoPlugins = { example: { present: 1, absent: 1 } };
+    last('search').reply(payload);
+    await settle();
+  };
+  const present = '[data-search-plugin-facet-filter="video:example:present"]';
+  await reply();
+  click(present);
+  await settle();
+  assert.equal(last('search').params.get('kinds'), 'video');
+  assert.equal(last('search').params.get('video_exclude_filter_plugin'), 'example');
+  assert.deepEqual(JSON.parse(last('search').params.get('plugin_filters_example')), { first: false, second: false });
+  await reply();
+  click('[data-plugin-search-option="example:first"]');
+  await settle();
+  assert.equal($(present).checked, true);
+  assert.ok($(present).indeterminate);
+  assert.deepEqual(JSON.parse(last('search').params.get('plugin_filters_example')), { first: true, second: false });
+  await reply();
+  click('[data-plugin-search-option="example:first"]');
+  await settle();
+  assert.equal($(present).checked, true);
+  assert.equal(last('search').params.get('kinds'), 'video');
+  assert.equal(last('search').params.has('video_exclude_filter_plugin'), false);
+});
+
+test('restoring empty roots cascades through their branches in Search', async t => {
+  const { last, click, $, window, tick } = await open(t,
+    '/search?vt=__none__&vbs=__none__&vr=none&co=__none__&cn=without_note'
+    + '&plugin-vdemo-present=0&plugin-vdemo-absent=0&plugin-cdemo-clip-present=0&plugin-cdemo-clip-absent=0',
+    { holdBootstrap: true });
+  const plugins = [];
+  for (const [id, facet] of [['vdemo', 'videoFacet'], ['cdemo', 'clipFacet']]) {
+    window.YTLibraryBrowserPlugins.register({ id, search: {
+      label: id, [facet]: {},
+      filters: [{ group: 'Example', key: 'one', label: 'One', hashParam: id + '-one',
+        disabledPreferenceKey: 'plugins.' + id + '.filters.hide_one' }],
+    } });
+    plugins.push({ id, enabled: true, state: 'ready' });
+  }
+  last('bootstrap').reply({ ...responses['/api/bootstrap'], plugins });
+  await settle();
+  await tick(16);
+  const payload = structuredClone(responses['/api/search']);
+  payload.metaCounts.clips = { total: 2, mine: 2, with_note: 1, without_note: 1 };
+  payload.metaCounts.videoPlugins = { vdemo: { present: 1, absent: 1 } };
+  payload.metaCounts.clipPlugins = { cdemo: { present: 1, absent: 1 } };
+  assert.doesNotMatch(last('search').params.get('kinds'), /video|clip/);
+  last('search').reply(payload);
+  await settle();
+  click('[data-search-meta-filter="reactions:liked"]');
+  await settle();
+  assert.match(last('search').params.get('kinds'), /video/);
+  assert.doesNotMatch(last('search').params.get('kinds'), /clip/);
+  assert.match(last('search').params.get('video_broadcast_status'), /ended/);
+  assert.ok($('[data-search-plugin-facet-filter="video:vdemo:present"]').checked);
+  last('search').reply(payload);
+  await settle();
+  click('[data-search-meta-filter="clipNotes:with_note"]');
+  await settle();
+  assert.match(last('search').params.get('kinds'), /clip/);
+  assert.ok($('[data-search-plugin-facet-filter="clip:cdemo:absent"]').checked);
+});
+
 test('rapid filter changes retain counts and reuse the original page', async t => {
   const { $, click, last, requests } = await open(t, '/search?q=session');
   last('search').reply();

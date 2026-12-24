@@ -293,8 +293,7 @@ test('browser plugins are loaded through a generic registration contract', () =>
   assert.doesNotMatch(indexSource, /decorateCoreResults|decorateCoreResultCard|legacySearch/i);
   assert.match(indexSource, /search-plugin-facet-filter/);
   assert.match(indexSource, /browserVideoFacetState/);
-  assert.match(indexSource, /facetSelections\.push\([\s\S]*browserVideoFilterPlugins/);
-  assert.match(indexSource, /restoreEmptySearchKindFacets[\s\S]*Object\.assign\(state, \{ present: true, absent: true \}\)/);
+  assert.match(indexSource, /restoreEmptySearchKindFacets[\s\S]*setMetaFilterGroup\(groupName, true\)/);
   assert.match(indexSource, /appendVideoSearchFacetParams\(requestParams\)/);
   assert.match(indexSource, /params\.append\('video_facet_plugin', plugin\.id\)/);
   assert.match(indexSource, /params\.append\('video_filter_plugin', plugin\.id\)/);

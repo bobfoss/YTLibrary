@@ -356,6 +356,12 @@ Use the same recursive tree, controls, event handling and preference store
 for native and plugin filters. Toggling a parent cascades through descendants;
 partial selection, disabled state, disclosure and restored expansion must work
 at every depth. A change to one branch's mechanics belongs in the tree.
+Only top-level facets determine whether a result kind is enabled. Use the
+same rule for the sidebar and the search request, including before counts
+arrive. Clearing all broadcast statuses deselects Livestreams alone, just as
+clearing all notification settings deselects Subscribed alone. Restoring an
+unrelated filter must leave those branches off. Plugin text options can
+narrow matches independently of the presence filter.
 Hide inapplicable options immediately. Do not invent leaf counts while loading.
 **Hide empty filters** hides known zeros, not unknown counts.
 

@@ -1763,8 +1763,8 @@ function searchKindEnabled(kind) {
     }
     return pluginSearchVisibility.get(plugin.id) === true;
   }
-  const nativeFacetsEnabled = searchKindFacetKeys(kind).every(
-    key => key === 'channelNotification' || Object.values(searchMetaVisibility[key]).some(Boolean)
+  const nativeFacetsEnabled = searchKindFacetKeys(kind, { rootsOnly: true }).every(
+    key => Object.values(searchMetaVisibility[key]).some(Boolean)
   );
   if (!nativeFacetsEnabled) return false;
   const filterPlugins = kind === 'videos'
@@ -2341,7 +2341,9 @@ function syncFilterGroup(parent, childFilters, dimChildrenWhenUnchecked = true) 
   if (!parent || !childFilters.length) return;
   const checkedCount = childFilters.filter(input => input.checked).length;
   parent.checked = checkedCount > 0;
-  parent.indeterminate = checkedCount > 0 && checkedCount < childFilters.length;
+  parent.indeterminate = checkedCount > 0 && (
+    checkedCount < childFilters.length || childFilters.some(input => input.indeterminate)
+  );
   setFilterDimmed(childFilters, dimChildrenWhenUnchecked && !parent.checked);
 }
 
@@ -2444,6 +2446,7 @@ function setRenderedMetaFilterGroup(groupName, checked) {
   const root = groupName.startsWith('search-') ? searchFilterRegion : meta;
   for (const input of root.querySelectorAll(`[data-meta-child-filter="${groupName}"]`)) {
     input.checked = checked;
+    input.indeterminate = false;
   }
 }
 
@@ -2465,18 +2468,24 @@ function setRenderedMetaFilterBranch(groupName, filterName, checked) {
   }
 }
 
-function enableMetaFilterAncestors(groupName, visited = new Set()) {
+function syncMetaFilterAncestors(groupName, visited = new Set()) {
   if (visited.has(groupName)) return;
   visited.add(groupName);
-  const parents = renderedMetaFilterTreeGroups.get(groupName)?.parents || [];
-  for (const parent of parents) {
+  const branch = renderedMetaFilterTreeGroups.get(groupName);
+  if (!branch?.parents.length) return;
+  const checked = Object.entries(branch.visibility).some(([key, enabled]) => (
+    enabled && (!branch.selectionKeys || branch.selectionKeys.has(key))
+  ));
+  // Plugin options refine text matches independently of the presence filter.
+  if (!checked && branch.pluginId) return;
+  for (const parent of branch.parents) {
     const parentGroup = metaFilterGroupVisibility(parent.groupName);
     if (!parentGroup || !Object.prototype.hasOwnProperty.call(parentGroup, parent.filterName)) {
       continue;
     }
-    parentGroup[parent.filterName] = true;
-    setRenderedMetaFilterBranch(parent.groupName, parent.filterName, true);
-    enableMetaFilterAncestors(parent.groupName, visited);
+    parentGroup[parent.filterName] = checked;
+    setRenderedMetaFilterBranch(parent.groupName, parent.filterName, checked);
+    syncMetaFilterAncestors(parent.groupName, visited);
   }
 }
 
@@ -2490,10 +2499,7 @@ function setMetaFilterBranch(groupName, filterName, checked) {
     .get(groupName)
     ?.childGroups.get(filterName);
   if (childGroupName) setMetaFilterGroup(childGroupName, checked);
-  if (checked) enableMetaFilterAncestors(groupName);
-  if (!checked && groupName === 'search-channelNotification' && !Object.values(group).some(Boolean)) {
-    setMetaFilterBranch('search-channelSubscription', 'subscribed', false);
-  }
+  syncMetaFilterAncestors(groupName);
   return true;
 }
 
@@ -2504,13 +2510,15 @@ function allMetaFilterChildrenChecked(groupName) {
   const visibleChildren = [
     ...root.querySelectorAll(`[data-meta-child-filter="${groupName}"]`),
   ];
-  if (visibleChildren.length) return visibleChildren.every(input => input.checked);
+  if (visibleChildren.length) return visibleChildren.every(input => input.checked && !input.indeterminate);
   const excludedKeys = metaFilterGroupExcludedKeys(groupName);
   const children = Object.entries(group).filter(([key]) => !excludedKeys.has(key));
   return children.length > 0 && children.every(([, checked]) => checked);
 }
 
-function syncMetaFilterGroup(groupName, assumeAllChecked = false) {
+function syncMetaFilterGroup(groupName, assumeAllChecked = false, visited = new Set()) {
+  if (visited.has(groupName)) return;
+  visited.add(groupName);
   const root = groupName.startsWith('search-') ? searchFilterRegion : meta;
   const parent = root.querySelector(`[data-meta-all-filter="${groupName}"]`);
   if (assumeAllChecked && parent instanceof HTMLInputElement) {
@@ -2519,37 +2527,35 @@ function syncMetaFilterGroup(groupName, assumeAllChecked = false) {
     return;
   }
   const children = [...root.querySelectorAll(`[data-meta-child-filter="${groupName}"]`)];
-  if (groupName === 'search-channelNotification') {
-    syncFilterGroup(root.querySelector('[data-search-meta-filter="channelSubscription:subscribed"]'), children, false);
+  syncFilterGroup(parent, children, false);
+  for (const branch of renderedMetaFilterTreeGroups.get(groupName)?.parents || []) {
+    const input = root.querySelector(
+      `[data-meta-tree-group="${branch.groupName}"][data-meta-tree-key="${branch.filterName}"]`
+    );
+    if (!input) continue;
+    input.indeterminate = input.checked && children.some(child => !child.checked || child.indeterminate);
+    syncMetaFilterGroup(branch.groupName, assumeAllChecked, visited);
   }
-  syncFilterGroup(
-    parent,
-    children,
-    false,
-  );
 }
 
-const searchVideoFacetKeys = [
-  'videoType',
-  'broadcastStatus',
-  'aiDisclosure',
-  'videos',
-  'reactions',
-  'completion',
-  'membership',
-  'uploaderCategory',
-  'videoNotes',
-];
-const searchPlaylistFacetKeys = ['playlistAvailability', 'playlistOwnership', 'playlistNotes'];
-const searchChannelFacetKeys = ['channelSubscription', 'channelNotification', 'channelStatus', 'channelNotes'];
-const searchClipFacetKeys = ['clipOwnership', 'clipNotes'];
+const searchFacetRoots = {
+  videos: ['videoType', 'aiDisclosure', 'videos', 'reactions', 'completion', 'membership', 'uploaderCategory', 'videoNotes'],
+  playlists: ['playlistAvailability', 'playlistOwnership', 'playlistNotes'],
+  channels: ['channelSubscription', 'channelStatus', 'channelNotes'],
+  clips: ['clipOwnership', 'clipNotes'],
+};
 
-function searchKindFacetKeys(kind) {
-  if (kind === 'videos') return searchVideoFacetKeys;
-  if (kind === 'clips') return searchClipFacetKeys;
-  if (kind === 'playlists') return searchPlaylistFacetKeys;
-  if (kind === 'channels') return searchChannelFacetKeys;
-  return [];
+// Eligibility uses roots even before the tree renders. Presets and URLs also need descendants.
+function searchKindFacetKeys(kind, { rootsOnly = false } = {}) {
+  const roots = searchFacetRoots[kind] || [];
+  if (rootsOnly) return roots;
+  const keys = new Set(roots);
+  for (const key of keys) {
+    for (const { childFacetKey } of searchBranchDefinitions[key] || []) {
+      if (childFacetKey) keys.add(childFacetKey);
+    }
+  }
+  return [...keys];
 }
 
 function setSearchKindFilter(kind, checked) {
@@ -2566,7 +2572,7 @@ function setSearchKindFilter(kind, checked) {
     }
     return true;
   }
-  const facetKeys = searchKindFacetKeys(kind);
+  const facetKeys = searchKindFacetKeys(kind, { rootsOnly: true });
   if (!facetKeys.every(key => searchMetaVisibility[key])) return false;
   const groupNames = facetKeys.map(key => `search-${key}`);
   if (kind === 'videos') {
@@ -2582,40 +2588,14 @@ function setSearchKindFilter(kind, checked) {
 }
 
 function renderedSearchKindSelectionState(kind) {
-  const facetKeys = searchKindFacetKeys(kind);
-  if (!facetKeys.length) return null;
-  const facetSelections = facetKeys.map(key => {
-    const inputs = [
-      ...searchFilterRegion.querySelectorAll(`[data-meta-child-filter="search-${key}"]`),
-    ];
-    if (
-      !inputs.length
-      || inputs.every(input => input.closest('.meta-filter-nested-content'))
-    ) return [];
-    return inputs.map(input => input.checked);
-  }).filter(values => values.length);
-  if (kind === 'videos') {
-    facetSelections.push(
-      ...browserVideoFilterPlugins().map(plugin => (
-        [...searchFilterRegion.querySelectorAll(
-          `[data-meta-child-filter="search-plugin-${plugin.id}"]`
-        )].map(input => input.checked)
-      )).filter(values => values.length),
-    );
-  }
-  if (kind === 'clips') {
-    facetSelections.push(
-      ...browserClipFilterPlugins().map(plugin => (
-        [...searchFilterRegion.querySelectorAll(
-          `[data-meta-child-filter="search-clip-plugin-${plugin.id}"]`
-        )].map(input => input.checked)
-      )).filter(values => values.length),
-    );
-  }
-  if (!facetSelections.length) return null;
+  if (browserSearchPlugin(kind)) return null;
+  const inputs = [...searchFilterRegion.querySelectorAll(
+    `[data-search-kind-facet="${kind}"] [data-meta-child-filter]`
+  )];
+  if (!inputs.length) return null;
   return {
-    enabled: facetSelections.every(values => values.some(Boolean)),
-    allSelected: facetSelections.every(values => values.every(Boolean)),
+    enabled: searchKindEnabled(kind),
+    allSelected: inputs.every(input => input.checked && !input.indeterminate),
   };
 }
 
@@ -2654,11 +2634,7 @@ function syncSearchKindFilter(kind, applyDisabledStyles = true, assumeAllChecked
 }
 
 function searchKindForFacet(facetKey) {
-  if (searchVideoFacetKeys.includes(facetKey)) return 'videos';
-  if (searchClipFacetKeys.includes(facetKey)) return 'clips';
-  if (searchPlaylistFacetKeys.includes(facetKey)) return 'playlists';
-  if (searchChannelFacetKeys.includes(facetKey)) return 'channels';
-  return facetKey;
+  return Object.keys(searchFacetRoots).find(kind => searchKindFacetKeys(kind).includes(facetKey)) || facetKey;
 }
 
 function refreshSearchAfterFilterChange(groupName, activatedFromSelection) {
@@ -2684,14 +2660,15 @@ function refreshSearchAfterFilterChange(groupName, activatedFromSelection) {
 
 function restoreEmptySearchKindFacets(facetKey) {
   const kind = searchKindForFacet(facetKey);
-  const facetKeys = searchKindFacetKeys(kind);
+  const facetKeys = searchKindFacetKeys(kind, { rootsOnly: true });
   if (!facetKeys.length) return;
   for (const siblingKey of facetKeys) {
-    if (siblingKey === facetKey || siblingKey === 'channelNotification') continue;
+    if (siblingKey === facetKey) continue;
     if (Object.values(searchMetaVisibility[siblingKey]).some(Boolean)) continue;
     const defaults = defaultSearchMetaVisibility[siblingKey];
     Object.assign(searchMetaVisibility[siblingKey], defaults);
-    if (siblingKey === 'channelSubscription') setMetaFilterGroup('search-channelNotification', defaults.subscribed);
+    const children = renderedMetaFilterTreeGroups.get(`search-${siblingKey}`)?.childGroups;
+    for (const [key, child] of children || []) setMetaFilterGroup(child, defaults[key]);
     for (const input of searchFilterRegion.querySelectorAll(`[data-search-meta-filter^="${siblingKey}:"]`)) {
       const filterName = input.dataset.searchMetaFilter.split(':')[1];
       input.checked = Boolean(defaults[filterName]);
@@ -2705,14 +2682,9 @@ function restoreEmptySearchKindFacets(facetKey) {
     const clipFacet = kind === 'clips';
     const state = clipFacet ? browserClipFacetState(plugin) : browserVideoFacetState(plugin);
     if (Object.values(state).some(Boolean)) continue;
-    Object.assign(state, { present: true, absent: true });
-    for (const input of searchFilterRegion.querySelectorAll(
-      `[data-search-plugin-facet-filter^="${clipFacet ? 'clip' : 'video'}:${plugin.id}:"]`
-    )) {
-      const filterName = input.dataset.searchPluginFacetFilter.split(':')[2];
-      input.checked = Boolean(state[filterName]);
-    }
-    syncMetaFilterGroup(`${clipFacet ? 'search-clip-plugin' : 'search-plugin'}-${plugin.id}`);
+    const groupName = `${clipFacet ? 'search-clip-plugin' : 'search-plugin'}-${plugin.id}`;
+    setMetaFilterGroup(groupName, true);
+    syncMetaFilterGroup(groupName);
   }
 }
 
@@ -4061,6 +4033,10 @@ const channelSubscriptionMetaFilterDefinitions = [
   { key: 'subscribed', label: 'subscribed', childFacetKey: 'channelNotification' },
   { key: 'non_subscribed', label: 'non-subscribed' },
 ];
+const searchBranchDefinitions = {
+  videoType: videoTypeMetaFilterDefinitions,
+  channelSubscription: channelSubscriptionMetaFilterDefinitions,
+};
 const terminatedChannelMetaFilterDefinition = {
   key: 'terminated',
   label: 'terminated',

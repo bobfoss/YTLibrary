@@ -1580,8 +1580,7 @@ test('single-facet result kinds use the same parent state calculation', () => {
   const end = indexSource.indexOf('\nfunction searchKindForFacet(', start);
   const functionSource = indexSource.slice(start, end);
 
-  assert.match(indexSource, /function renderedSearchKindSelectionState\(kind\)[\s\S]*?const facetSelections = facetKeys\.map/);
-  assert.match(indexSource, /function renderedSearchKindSelectionState\(kind\)[\s\S]*?inputs\.every\(input => input\.closest\('\.meta-filter-nested-content'\)\)/);
+  assert.match(namedFunctionSource(indexSource, 'renderedSearchKindSelectionState'), /enabled: searchKindEnabled\(kind\)/);
   assert.match(functionSource, /parent\.checked = selectionState\.enabled/);
   assert.match(functionSource, /parent\.indeterminate = selectionState\.enabled && !selectionState\.allSelected/);
   assert.doesNotMatch(functionSource, /facetKeys\.length > 1/);
@@ -1735,7 +1734,7 @@ test('filter tree recursively renders broadcast status under livestreams', () =>
   assert.match(indexSource, /nestedExpanded \? '' : 'hidden'/);
   assert.match(indexSource, /function registerMetaFilterTreeGroup\(\{[\s\S]*?childGroups\.set\(definition\.key, childFacet\.groupName\)[\s\S]*?registerMetaFilterTreeGroup\(childFacet, nextAncestors, \{/);
   assert.match(indexSource, /function setMetaFilterGroupState\(groupName, checked, visited = new Set\(\)\)[\s\S]*?setMetaFilterGroupState\(childGroupName, checked, visited\)/);
-  assert.match(indexSource, /function enableMetaFilterAncestors\(groupName, visited = new Set\(\)\)[\s\S]*?parentGroup\[parent\.filterName\] = true[\s\S]*?enableMetaFilterAncestors\(parent\.groupName, visited\)/);
+  assert.match(namedFunctionSource(indexSource, 'syncMetaFilterAncestors'), /syncMetaFilterAncestors\(parent\.groupName, visited\)/);
   assert.match(indexSource, /function setMetaFilterBranch\(groupName, filterName, checked\)[\s\S]*?setMetaFilterGroup\(childGroupName, checked\)/);
   assert.match(indexSource, /setMetaFilterBranch\(treeGroupName, filterName, target\.checked\)/);
   assert.match(indexHtml, /\.meta-filter-nested-option > \.search-tree-toggle \{[^}]*left: -18px;/);

@@ -618,7 +618,7 @@ test('the shared video facet tree cascades to provider controls and search optio
     'searchFilterTreeNodeId', 'searchFilterTreeToggleHtml', 'filterCountText', 'searchFacetHtml', 'searchMetaFiltersHtml',
     'visibleMetaFilterDefinitions', 'metaFilterChildrenHtml', 'metaFilterCount', 'registerMetaFilterTreeGroup',
     'metaFilterGroupVisibility', 'metaFilterGroupExcludedKeys', 'setMetaFilterGroupState', 'setMetaFilterGroup',
-    'setRenderedMetaFilterBranch', 'setRenderedMetaFilterGroup', 'enableMetaFilterAncestors', 'setMetaFilterBranch',
+    'setRenderedMetaFilterBranch', 'setRenderedMetaFilterGroup', 'syncMetaFilterAncestors', 'setMetaFilterBranch',
     'setSearchKindFilter');
   const pluginCounts = present => ({videoPlugins: {example: {present, absent: 3}}});
   const loading = context.searchMetaFiltersHtml();
@@ -894,7 +894,7 @@ test('rapid provider toggles reset pagination and remain inside the active colle
     syncSearchUrlAndRender: () => urls.push(context.browserPluginSearchFilters(plugin).first),
   });
   load(context, 'browserSearchFilterGroups', 'registerMetaFilterTreeGroup', 'setMetaFilterBranch',
-    'metaFilterGroupVisibility', 'metaFilterGroupExcludedKeys', 'setRenderedMetaFilterBranch', 'enableMetaFilterAncestors',
+    'metaFilterGroupVisibility', 'metaFilterGroupExcludedKeys', 'setRenderedMetaFilterBranch', 'syncMetaFilterAncestors',
     'savePluginOptions', 'handleMetaChange');
   context.registerMetaFilterTreeGroup(context.browserSearchFilterGroups(plugin)[0]);
   for (const checked of [false, true, false]) context.handleMetaChange({target: new Input(checked)});
