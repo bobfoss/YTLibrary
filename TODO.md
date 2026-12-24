@@ -7,20 +7,50 @@ This is the backlog for unfinished work and deferred decisions. See
 ## Library isolation follow-up
 
 On the isolated refactor branch, follow the [post-refactor review](CODE_REVIEW.md#post-refactor-review).
-The existing application's cleanup and coverage pass has met the
-[coverage goals](tests/README.md#coverage-contract). Start with a high-level
-architecture review before making multi-profile implementation decisions.
-Keep account enrollment, profile selection and rollout policy out of this
-cleanup. Do not treat coverage as evidence that profiles are implemented.
+The cleanup pass met the [coverage goals](tests/README.md#coverage-contract).
+The initial multi-profile architecture review is complete. Keep profile
+implementation separate from the remaining cleanup.
 
-- Keep one process pacing budget (P7); choose how simultaneous settings are reconciled before
+- Keep one process pacing budget (P7). Resolve conflicting settings before
   allowing different profiles to change it.
   Run the [storage check](tests/README.md#offline-libraries)
   before exercising multiple libraries together.
 - Reduce large workflow owners behind stronger behavioral tests and coverage
   gates (P9). Keep reader, transaction and dispatch responsibilities distinct.
-- Decide expected-account and mismatch policy when designing profiles.
-  Keep the [two-runtime acceptance test](tests/test_concurrent_libraries.py) passing.
+- Keep the [two-runtime acceptance test](tests/test_concurrent_libraries.py) passing.
+
+### Multi-profile support (deferred)
+
+YTL still serves one library per service. Revisit the open decisions below
+before starting implementation.
+
+**Agreed direction**
+
+- One person runs a server and controls all its YouTube identities. Use the
+  supplied YouTube cookies for each identity. Skip Google sign-in and separate
+  YTL logins. Keep optional YouTube Data API authorization independent.
+- During profile creation, show the identity YouTube reports and ask the
+  owner to confirm it. Use YouTube's channel name as the profile display name,
+  with no local rename field. Track the channel ID independently of the name.
+- Keep metadata and artwork separate for each profile. Expect little overlap
+  in watched videos, so there is no need for a shared cache or deduplication.
+
+**Proposed architecture to revisit**
+
+- One listener and a registry of stable profile IDs, each pointing to a
+  [library runtime](yt_library/server.py) with its own SQLite database,
+  configuration, credentials, queue, scheduler and plugin data. Install plugin
+  packages once and manage enablement per profile.
+- Keep the existing library in place as the default and preserve old links.
+  Consider profile-specific URLs and independent browser tabs. Bind requests,
+  jobs and CLI operations to their original profile.
+- Reuse the [YouTube identity check](yt_library/youtube_identity.py) to verify
+  replacement cookies before saving. Decide how to handle mismatches and
+  unverifiable sessions, including My Activity and optional API grants.
+  Keep local browsing available when credentials expire.
+- Decide how simultaneous schedules share pacing fairly, which failures stop
+  multiple queues, and how restarts restore each queue's intent. Resolve
+  whether proxy settings, Archivarix credentials and annotations are shared.
 
 ## Ranked Remaining Cleanup
 
