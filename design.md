@@ -1045,7 +1045,13 @@ Nested options follow their parent facet's count-loading state;
 they remain available when search reports that counts are unavailable.
 Generated Search URLs omit these text-matching options when the query is blank;
 saved preferences still restore them, and existing explicit URL options still
-override preferences. Nonblank searches and collection URLs retain the options.
+override preferences. Nonblank global searches and collection URLs retain the
+options. Scoped Search links, including playlist and channel video searches,
+omit standalone providers and options outside the current category. Omit an
+applicable provider's all-checked options only when saved preferences would
+restore that selection. Keep the complete set for a restriction or an override.
+Apply the same rule to incoming scoped links and generated URLs. API requests
+still carry the effective filter values.
 With `browser_collection_filter_groups_v1`, options may declare a `group` label.
 Collections may return `filterCounts`, keyed by option key. Use the same
 unit as the collection (for example, distinct tracks, not listen occurrences).

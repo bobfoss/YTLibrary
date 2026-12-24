@@ -16,7 +16,7 @@ const scopes = {
     'suspendAdminPage', 'resumeAdminPage',
   ],
   '/index.js': ['loadData', 'fetchViewData', 'scheduleAdjacentPagePrefetch',
-    'searchKindFacetKeys', 'searchKindEnabled', 'renderedSearchKindSelectionState',
+    'pruneScopedSearchParams', 'searchKindFacetKeys', 'searchKindEnabled', 'renderedSearchKindSelectionState',
     'syncMetaFilterAncestors', 'syncMetaFilterGroup', 'restoreEmptySearchKindFacets',
     'clipViewsLabel', 'clipDurationLabel',
     'channelTabCountKey', 'cachedChannelTabCount', 'storeChannelTabCount',

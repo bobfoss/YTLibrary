@@ -1851,10 +1851,19 @@ function applyMetaFilterParam(visibility, value, excludedKeys = []) {
   }
 }
 
-function removeStandaloneSearchParams(params) {
+function pruneScopedSearchParams(params, kind) {
   for (const plugin of browserResultSearchPlugins()) {
     params.delete(plugin.search.hashParam || `plugin-${plugin.id}`);
-    for (const option of plugin.search.filters || []) params.delete(option.hashParam);
+  }
+  for (const plugin of browserSearchPlugins()) {
+    const options = plugin.search.filters || [];
+    const applies = (kind === 'videos' && browserVideoFacetDefinition(plugin))
+      || (kind === 'clips' && browserClipFacetDefinition(plugin));
+    // Keep the full selection if it restricts matches or overrides a saved restriction.
+    if (applies && options.some(option => (
+      params.get(option.hashParam) !== '1' || filterPreferenceEnabled(option.disabledPreferenceKey)
+    ))) continue;
+    for (const option of options) params.delete(option.hashParam);
   }
 }
 
@@ -1931,7 +1940,7 @@ function searchUrl() {
       params.set(plugin.search.hashParam || `plugin-${plugin.id}`, searchKindEnabled(plugin.id) ? '1' : '0');
     }
   }
-  if (!homeSearch) removeStandaloneSearchParams(params);
+  if (!homeSearch) pruneScopedSearchParams(params, scope);
   if (searchSortExplicit || searchResultsSort !== preferredSearchResultsSort(query)) {
     params.set('sort', searchResultsSort);
   }
@@ -1995,7 +2004,7 @@ function applySearchLocation(pathname, params, fieldScope = '') {
   applySearchPresetState(appliedPreset, params.get('group') || '');
   if (activeSearchScope || activeSearchPreset) {
     const paramCount = params.size;
-    removeStandaloneSearchParams(params);
+    pruneScopedSearchParams(params, activeSearchScope || requestedDefinition?.kind);
     if (params.size !== paramCount || params.get('in') !== searchInParam) {
       acceptedBrowserUrl = appendUrlParams(window.location.pathname, params);
       history.replaceState(history.state, '', acceptedBrowserUrl);

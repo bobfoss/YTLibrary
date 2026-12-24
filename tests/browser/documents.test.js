@@ -306,6 +306,77 @@ test('notification selections affect only the subscribed branch', async t => {
   assert.ok(last('search').params.get('channel_notification').includes('personalized'));
 });
 
+test('scoped searches omit redundant provider options without losing restrictions or API filters', async t => {
+  const videos = '/videos?vt=short%2Cunknown&vbs=__none__';
+  const query = '/videos?q=savage&vt=short%2Cunknown&vbs=__none__';
+  const all = '&video-first=1&video-second=1';
+  const restricted = '&video-first=1&video-second=0';
+  async function visit(route, filterPreferences = {}) {
+    const page = await open(t, route, { holdBootstrap: true, config: { filterPreferences } });
+    const plugins = [];
+    for (const id of ['video', 'clip']) {
+      page.window.YTLibraryBrowserPlugins.register({ id, search: {
+        label: id, [id + 'Facet']: {},
+        filters: ['first', 'second'].map(key => ({
+          key, label: key, hashParam: id + '-' + key, disabledPreferenceKey: 'plugins.' + id + '.hide_' + key,
+        })),
+      } });
+      plugins.push({ id, enabled: true, state: 'ready' });
+    }
+    page.last('bootstrap').reply({ ...responses['/api/bootstrap'], plugins });
+    await settle();
+    await page.tick(16);
+    return page;
+  }
+  const url = page => page.window.location.pathname + page.window.location.search;
+  const filters = page => JSON.parse(page.last('search').params.get('plugin_filters_video'));
+  const page = await visit(videos);
+  await input(page, 'savage');
+  assert.equal(url(page), query);
+  assert.deepEqual(filters(page), { first: true, second: true });
+  assert.equal(page.last('search').params.get('video_broadcast_status'), '__none__');
+  assert.equal(page.last('search').params.get('kinds'), 'video');
+
+  const legacy = await visit(query + all + '&clip-first=0&page=2');
+  assert.equal(url(legacy), query + '&page=2');
+  assert.deepEqual(filters(legacy), filters(page));
+  const partial = await visit(query + restricted);
+  await input(partial, 'new');
+  assert.equal(url(partial), query.replace('savage', 'new') + restricted);
+  assert.deepEqual(filters(await visit(url(partial))), { first: true, second: false });
+
+  const saved = { 'plugins.video.hide_second': true };
+  const override = await visit(query + all, saved);
+  assert.equal(url(override), query + all);
+  assert.deepEqual(filters(override), { first: true, second: true });
+  assert.deepEqual(filters(await visit(query, saved)), { first: true, second: false });
+  const clips = await visit('/clips?q=savage&clip-first=0&clip-second=1' + restricted);
+  assert.equal(url(clips), '/clips?q=savage&clip-first=0&clip-second=1');
+  for (const path of ['/channels/@example', '/playlists/PLexample']) {
+    const route = path + '?q=session';
+    assert.equal(url(await visit(route + all)), route);
+    assert.equal(url(await visit(route + restricted)), route + restricted);
+  }
+});
+
+test('scoped links remove standalone switches and options regardless of their parameter names', async t => {
+  const route = '/channels?q=session&page=2';
+  const page = await open(t, route + '&plugin-basic=1&include-extra=1&extra-first=0', { holdBootstrap: true });
+  const { register } = page.window.YTLibraryBrowserPlugins;
+  register({ id: 'basic', search: { label: 'Basic', serverCollectionResults: true } });
+  register({ id: 'extra', search: {
+    label: 'Extra', hashParam: 'include-extra', serverCollectionResults: true,
+    filters: [{ key: 'first', label: 'First', hashParam: 'extra-first', disabledPreferenceKey: 'plugins.extra.hide_first' }],
+  } });
+  page.last('bootstrap').reply({ ...responses['/api/bootstrap'],
+    plugins: ['basic', 'extra'].map(id => ({ id, enabled: true, state: 'ready' })) });
+  await settle();
+  await page.tick(16);
+  assert.equal(page.window.location.pathname + page.window.location.search, route);
+  await input(page, 'new');
+  assert.equal(page.window.location.search, '?q=new');
+});
+
 test('nested provider options narrow matches without disabling unrelated videos', async t => {
   const { window, $, last, click, tick } = await open(t, '/videos?q=session', { holdBootstrap: true });
   window.YTLibraryBrowserPlugins.register({ id: 'example', search: {

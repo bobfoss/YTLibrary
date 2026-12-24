@@ -182,7 +182,7 @@ function setupSearch() {
     searchKindEnabled: () => false, preferredSearchResultsSort: () => 'newest',
   });
   load(context, 'appendUrlParams', 'searchFieldDefaultChecked', 'browserResultSearchPlugins', 'nativeSearchFieldApplies',
-    'removeStandaloneSearchParams', 'searchUrl');
+    'pruneScopedSearchParams', 'searchUrl');
   return {plugin, context};
 }
 
