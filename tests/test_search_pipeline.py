@@ -43,6 +43,54 @@ class SearchPipelineTests(unittest.TestCase):
         self.assertEqual(split_search_query(r"\-1EKIIM3ShI"), ("-1EKIIM3ShI", ()))
         self.assertEqual(split_search_query("-café -x-ray"), ("", ("café", "x-ray")))
 
+    def test_positive_and_negative_phrases_remain_intact(self) -> None:
+        self.assertEqual(split_search_query('festival -"live stream" -mix'), ('festival', ('"live stream"', 'mix')))
+        self.assertEqual(split_search_query('festival "live -stream" -"after party"'),
+                         ('festival "live -stream"', ('"after party"',)))
+        for literal in ('festival - "live stream"', 'festival -"live stream', 'x-"live stream"', '-""', '12" screen'):
+            self.assertEqual(split_search_query(literal), (literal, ()))
+
+    def test_phrases_require_all_parts_in_one_field_and_highlight_each_part(self) -> None:
+        with self.conn:
+            self.conn.executemany("UPDATE videos SET title=?,description=? WHERE video_id=?", [
+                ("Live stream from a Festival", "Live stream", VIDEO),
+                ("Festival live new stream", "", "example0002"),
+                ("Festival", "Live stream", "example0003"),
+            ])
+            save_entity_annotation(self.conn, "video", VIDEO, "Live stream from a festival", ["festival live stream"])
+            save_entity_annotation(self.conn, "video", "example0002", "festival live new stream", ["festival", "live stream"])
+        mixed = 'festival "live stream"'
+        for fields in ("titles,descriptions", "notes", "tags"):
+            page = self.api("search?" + urlencode({"kinds": "video", "q": mixed, "search_fields": fields}))
+            self.assertEqual((page["query"], page["matchQuery"], page["total"]), (mixed, mixed, 1))
+            row, = page["results"]
+            self.assertEqual(row["item"]["video_id"], VIDEO)
+            hits = row["item"]["searchHits"]
+            self.assertEqual([hit["field"] for hit in hits], [fields.split(",")[0]])
+            self.assertCountEqual([s["text"].casefold() for s in hits[0]["segments"] if s.get("match")],
+                                  ["live stream", "festival"])
+        title_query = urlencode({"q": 'festival -"live stream"', "search_fields": "titles"})
+        for path in ("search?kinds=video", "search?video_channel_id=" + CHANNEL,
+                     f"playlists/{PLAYLIST}/videos?sort=title"):
+            page = self.api(path + "&" + title_query)
+            self.assertEqual(page["matchQuery"], "festival")
+            self.assertCountEqual([r.get("item", r)["video_id"] for r in page["results"]], ["example0002", "example0003"])
+        self.assertEqual(self.api("search?kinds=video&" + title_query + ",descriptions")["total"], 1)
+        for query, count in ((mixed, 2), ('"live stream" -"from a"', 0), ('"stream from" "live stream"', 2)):
+            params = urlencode({"q": query, "search_fields": "titles"})
+            self.assertEqual(self.api("history/search?" + params)["totals"]["filtered_watch_rows"], count)
+            self.assertEqual(sum(d["watch_count"] for d in self.api("history/activity?" + params)["activity"]), count)
+
+    def test_provider_receives_one_expression_per_positive_and_excluded_phrase(self) -> None:
+        self.manager.filter_videos = Mock(side_effect=lambda key, q: (
+            {VIDEO, "example0002"}, {VIDEO} if q == '"live stream"' else {VIDEO, "example0002"},
+        ))
+        expression = 'festival "main stage" -"live stream"'
+        page = self.api("search?kinds=video&video_search_plugin=panel&" + urlencode({"q": expression}))
+        self.assertEqual([r["item"]["video_id"] for r in page["results"]], ["example0002"])
+        self.assertEqual([call.args[1] for call in self.manager.filter_videos.call_args_list],
+                         ['festival "main stage"', '"live stream"'])
+
     def test_exclusions_across_selected_fields_precede_counts_and_paging(self) -> None:
         with self.conn:
             self.conn.execute("UPDATE videos SET description='Café remix' WHERE video_id=?", (VIDEO,))

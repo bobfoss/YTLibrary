@@ -20,6 +20,7 @@ from .annotations import (
     attach_annotations,
     attach_search_hits,
 )
+from .search_hits import text_matcher
 from .search_request import (
     CHANNEL_SEARCH_SORTS, OMNI_SEARCH_KIND_ORDER, SEARCH_SORTS,
     EntityFilters, ProviderMatches, SearchEvidence, SearchPage, SearchRequest, SearchScope, VideoFilters,
@@ -3425,9 +3426,12 @@ def _projected_candidates(
         yield result
 
 
-def _hidden_slot_candidates(conn: sqlite3.Connection, params: dict[str, Any]) -> Iterable[dict[str, Any]]:
+def _hidden_slot_candidates(
+    conn: sqlite3.Connection, params: dict[str, Any], search_titles: bool,
+) -> Iterable[dict[str, Any]]:
+    match = "ytl_contains('Unavailable video', :term)"
     for row in conn.execute(
-        """
+        f"""
         SELECT pi.playlist_id,
                pi.position,
                pi.membership_state,
@@ -3441,7 +3445,7 @@ def _hidden_slot_candidates(conn: sqlite3.Connection, params: dict[str, Any]) ->
         FROM playlist_items pi
         JOIN playlists p ON p.playlist_id = pi.playlist_id
         WHERE pi.video_id IS NULL
-          AND ytl_contains('Unavailable video', :term)
+          AND {match} {_text_exclusion(params, match) if search_titles else ""}
         """,
         params,
     ):
@@ -3569,9 +3573,8 @@ def _select_omni_candidates(
         and not video_channel_id
         and video_source != "liked"
         and (not query or search_titles)
-        and not (search_titles and any(term.casefold() in "unavailable video" for term in excluded))
     ):
-        results.extend(_hidden_slot_candidates(conn, params))
+        results.extend(_hidden_slot_candidates(conn, params, search_titles))
     return results, video_sql_data
 
 
@@ -3987,6 +3990,7 @@ def _exclude_playables(
     excluded: Sequence[str], omitted: set[str],
 ) -> SearchEvidence:
     """Don't let a track or projection bring back an excluded canonical video."""
+    contains = text_matcher()
     ids = {row["video_id"] for row in evidence.descriptors if row.get("standalone") and row.get("video_id")}
     for projections in evidence.projections.values():
         ids.update(projections)
@@ -3999,8 +4003,8 @@ def _exclude_playables(
         """, params))
     for projections in evidence.projections.values():
         for video_id, item in projections.items():
-            if any(("titles" in request.fields and term.casefold() in (item.get("title") or "").casefold())
-                   or ("ids" in request.fields and term.casefold() in video_id.casefold()) for term in excluded):
+            if any(("titles" in request.fields and contains(item.get("title"), term.casefold()))
+                   or ("ids" in request.fields and contains(video_id, term.casefold())) for term in excluded):
                 omitted.add(video_id)
     return replace(
         evidence, videos=replace(evidence.videos, omitted=omitted),

@@ -298,6 +298,10 @@ class PluginSearchBoundaryTests(unittest.TestCase):
         self.plugin.search_exclusion_paths = {"collection"}
         self.assertEqual(get("collection"), {"q": ["New York"], "excluded_terms": ["live", "mix"], "offset": ["1"]})
         self.assertEqual(get("messages"), original)
+        original["q"] = ['festival "main stage" -"live stream"']
+        self.assertEqual(get("collection"), {
+            "q": ['festival "main stage"'], "excluded_terms": ['"live stream"'], "offset": ["1"],
+        })
         self.plugin.standalone_search_result_descriptors.return_value = {"descriptors": []}
         for opt_in in (False, True):
             self.plugin.standalone_search_exclusions = opt_in

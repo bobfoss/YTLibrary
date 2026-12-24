@@ -125,13 +125,15 @@ test('search renders grouped matches, History keeps both watches', async t => {
 });
 
 test('Search keeps the full expression in the URL and only carries positive hits into details', async t => {
-  const { $, last, window } = await open(t, '/search?q=session+-remix');
-  assert.equal(last('search').params.get('q'), 'session -remix');
-  last('search').reply(searchResult('Amber session', { matchQuery: 'session' }));
+  const positive = '"amber session"';
+  const expression = positive + ' -remix -"live stream"';
+  const { $, last, window } = await open(t, '/search?q=' + encodeURIComponent(expression));
+  assert.equal(last('search').params.get('q'), expression);
+  last('search').reply(searchResult('Amber session', { matchQuery: positive }));
   await settle();
-  assert.equal($('#search').value, 'session -remix');
-  assert.equal(new URL(window.location).searchParams.get('q'), 'session -remix');
-  assert.equal(new URL($('#grid a[href*="/videos/example0001"]').href).searchParams.get('match'), 'session');
+  assert.equal($('#search').value, expression);
+  assert.equal(new URL(window.location).searchParams.get('q'), expression);
+  assert.equal(new URL($('#grid a[href*="/videos/example0001"]').href).searchParams.get('match'), positive);
   assert.match($('#grid mark').textContent, /session/i);
 });
 

@@ -7,6 +7,8 @@ from dataclasses import dataclass, field
 import re
 from typing import Any
 
+from .search_hits import QUOTED_TERM
+
 
 Params = Mapping[str, list[str]]
 Selection = set[str] | None
@@ -19,15 +21,17 @@ CHANNEL_SEARCH_SORTS = SEARCH_SORTS | {"recently_subscribed"}
 
 
 def split_search_query(query: str) -> tuple[str, tuple[str, ...]]:
-    """Keep the positive phrase literal. A backslash quotes a leading minus (e.g. a video ID)."""
+    """Keep quotes for matching. A backslash quotes a leading minus (e.g. a video ID)."""
     text = query.strip()
     excluded = []
 
-    def take_word(match: re.Match[str]) -> str:
-        excluded.append(match[1])
+    def take_exclusion(match: re.Match[str]) -> str:
+        if not match[1]:
+            return match[0]  # A minus inside a positive phrase is literal.
+        excluded.append(match[2])
         return ""
 
-    text = re.sub(r"(?<!\S)-([^\s-]\S*)\s*", take_word, text)
+    text = re.sub(rf'(?<!\S)(-?)({QUOTED_TERM}|[^\s"-]\S*)\s*', take_exclusion, text)
     return re.sub(r"(?<!\S)\\-", "-", text.rstrip()), tuple(dict.fromkeys(excluded))
 
 

@@ -4,16 +4,58 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
+from functools import lru_cache
 
 
 FTS_MARK_START = "\ufdd0"
 FTS_MARK_END = "\ufdd1"
+QUOTED_TERM = r'"\s*[^\s"][^"]*"(?=\s|$)'
+_PHRASE = re.compile(rf"(?<!\S){QUOTED_TERM}")
 
 
-def contains_search_term(value: str | None, folded_term: str) -> bool:
-    """Match the original field with the highlighter's Unicode rules, not SQLite's ASCII lower()."""
-    return folded_term in (value or "").casefold()
+def search_parts(query: str) -> tuple[tuple[str, bool], ...]:
+    """Return (text, quoted) pairs. Preserve the original literal when there are no phrases."""
+    parts = []
+    start = 0
+    for match in _PHRASE.finditer(query):
+        parts.extend((word, False) for word in query[start:match.start()].split())
+        parts.append((match[0][1:-1].strip(), True))
+        start = match.end()
+    if not parts:
+        return ((query, False),)
+    parts.extend((word, False) for word in query[start:].split())
+    return tuple(parts)
+
+
+def search_terms(query: str) -> tuple[str, ...]:
+    return tuple(text for text, _ in search_parts(query))
+
+
+def fts_expression(query: str, prefix_tokens: re.Pattern[str] | None = None) -> str:
+    """Build a bound FTS5 expression. Only unquoted tokens are eligible for prefix matching."""
+    terms = []
+    for text, quoted in search_parts(query):
+        if quoted:
+            terms.append('"' + text.replace('"', '""') + '"')
+        elif prefix_tokens:
+            terms.extend('"' + token.replace('"', '""') + '"*' for token in prefix_tokens.findall(text))
+        else:
+            terms.extend('"' + word.replace('"', '""') + '"' for word in text.split())
+    return " AND ".join(terms)
+
+
+def text_matcher() -> Callable[[str | None, str], bool]:
+    """Parse each quoted expression once per connection, not once per candidate field."""
+    terms = lru_cache(maxsize=32)(search_terms)
+
+    def contains(value: str | None, folded_term: str) -> bool:
+        folded = (value or "").casefold()
+        if '"' not in folded_term:
+            return folded_term in folded
+        return all(term in folded for term in terms(folded_term))
+
+    return contains
 
 
 def marked_segments(value: str, start: str = FTS_MARK_START, end: str = FTS_MARK_END) -> list[dict]:
@@ -94,6 +136,7 @@ def native_search_hits(kind: str, row: Mapping, query: str, fields: set[str], *,
     term = query.strip().casefold()
     if not term:
         return []
+    terms = search_terms(term)
     if kind == "video":
         columns = {
             "titles": (row.get("metadata_title") or (row.get("provider_title") if history else None),),
@@ -131,18 +174,21 @@ def native_search_hits(kind: str, row: Mapping, query: str, fields: set[str], *,
         if field not in fields:
             continue
         for value in dict.fromkeys(value for value in values if value):
-            segments = text_segments(value, [term])
+            folded = value.casefold()
+            if not all(text in folded for text in terms):
+                continue
+            segments = text_segments(value, terms)
             if any(segment.get("match") for segment in segments):
                 if field == "descriptions":
                     hits.extend({"field": field, "segments": line} for line in matching_lines(segments))
                 else:
                     hits.append({"field": field, "segments": segments})
     if "tags" in fields:
-        normalized_query = unicodedata.normalize("NFKC", query.strip()).casefold()
+        normalized_terms = search_terms(unicodedata.normalize("NFKC", query.strip()).casefold())
         for tag in row.get("tags", ()):
             normalized = unicodedata.normalize("NFKC", tag)
-            if normalized_query in normalized.casefold():
-                segments = text_segments(tag, [normalized_query]) if tag == normalized else [
+            if all(text in normalized.casefold() for text in normalized_terms):
+                segments = text_segments(tag, normalized_terms) if tag == normalized else [
                     {"text": tag, "match": True}
                 ]
                 hits.append({"field": "tags", "segments": segments})

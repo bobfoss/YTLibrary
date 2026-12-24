@@ -377,14 +377,22 @@ with scope, fields, filters and paging. Omitted selections are unrestricted;
 An empty required membership is not the absence of a restriction. Do not share
 provider matches, history indexes or temporary SQL tables between libraries.
 
-`split_search_query` separates whitespace-delimited `-word` exclusions from
-the remaining literal phrase. A leading `\-` quotes a minus. The URL and cache
+`split_search_query` separates attached `-word` and `-"quoted phrase"`
+exclusions, retaining the quotes on each phrase for the field matcher. A
+leading `\-` quotes a minus. The URL and cache
 key retain the expression. `matchQuery` carries the positive text for links
 and highlights. Exclusions use the same selected fields and matching rules
 as positive searches. Apply them to each result identity before counts and
 paging, including all contributions to a grouped playable. A query containing
 only exclusions starts from the current browse scope. History applies the
 same expression to occurrence rows and the heatmap.
+
+In a positive expression containing double-quoted phrases, all phrases and
+remaining words must occur in the same field value, in any order. Each phrase
+requires consecutive words in order. Native text uses case-folded substring
+matching. Indexed text uses FTS5 phrases with its usual tokenizer and no prefix
+expansion inside quotes. Keep unquoted queries on their existing matching
+rules. The SQLite connection caches only its own parsed expressions.
 
 `queries.search_omni` prepares playable matches and history, selects candidates,
 combines SQL and supplemental facets, groups and orders eligible results, then
@@ -1826,9 +1834,18 @@ metadata stays unknown. The fingerprint includes normalized rows and timezone;
 provider participation and changed source metadata therefore invalidate it.
 The service makes no outbound requests and exposes neither SQL nor connections.
 
+With `search_phrases_v1`, use the public helpers in `yt_library.search_hits` for
+both positive queries and individual exclusions. `search_parts(query)` returns
+`(text, quoted)` pairs, keeping unquoted input as a single literal when no
+phrase occurs. `fts_expression(query, prefix_tokens)` builds a parameter value
+for FTS5 MATCH. Supply a token pattern for prefix searches or omit it for
+whole words. Use the same expression for eligibility, excerpts and detail
+highlights. Preserve the quotes through provider calls and detail links.
+
 With `search_exclusions_v1`, a plugin declares `search_exclusion_paths` as a
 set of relative GET paths such as `{"collection", "filter-counts"}`. The host
-passes positive text in `q` and a list of excluded words in `excluded_terms`.
+passes positive text in `q` and a list of excluded words or quoted phrases
+in `excluded_terms`.
 The provider applies these to its result identities before counts and paging.
 Other paths retain their existing query contract. Standalone providers can
 declare `standalone_search_exclusions = True` to accept an optional

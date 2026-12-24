@@ -10,7 +10,7 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from .search_hits import FTS_MARK_END, FTS_MARK_START, marked_segments, matching_lines, native_search_hits
+from .search_hits import FTS_MARK_END, FTS_MARK_START, fts_expression, marked_segments, matching_lines, native_search_hits
 from .time_utils import utc_now
 
 
@@ -249,7 +249,7 @@ def annotation_search_matches(
             ):
                 matches[str(row["entity_kind"])].add(str(row["entity_id"]))
     if search_tags:
-        pattern = f"%{_like_pattern(unicodedata.normalize('NFKC', query).casefold())}%"
+        term = unicodedata.normalize("NFKC", query).casefold()
         for kind in kinds:
             config = ENTITY_ANNOTATIONS[kind]
             for row in conn.execute(
@@ -257,9 +257,9 @@ def annotation_search_matches(
                 SELECT et.{config.id_column} AS entity_id
                 FROM {config.tag_table} et
                 JOIN tags t ON t.tag_id = et.tag_id
-                WHERE t.normalized_name LIKE ? ESCAPE '\\'
+                WHERE ytl_contains(t.normalized_name, ?)
                 """,
-                (pattern,),
+                (term,),
             ):
                 matches[kind].add(str(row["entity_id"]))
     return matches
@@ -307,8 +307,7 @@ def annotation_presence(item: Mapping[str, Any]) -> str:
 
 
 def _fts_query(value: str) -> str:
-    tokens = re.findall(r"\w+", unicodedata.normalize("NFKC", value), flags=re.UNICODE)
-    return " AND ".join(f'"{token.replace(chr(34), chr(34) * 2)}"*' for token in tokens)
+    return fts_expression(unicodedata.normalize("NFKC", value), re.compile(r"\w+"))
 
 
 def _like_pattern(value: str) -> str:
