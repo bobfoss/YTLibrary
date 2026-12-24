@@ -387,12 +387,13 @@ paging, including all contributions to a grouped playable. A query containing
 only exclusions starts from the current browse scope. History applies the
 same expression to occurrence rows and the heatmap.
 
-In a positive expression containing double-quoted phrases, all phrases and
-remaining words must occur in the same field value, in any order. Each phrase
-requires consecutive words in order. Native text uses case-folded substring
-matching. Indexed text uses FTS5 phrases with its usual tokenizer and no prefix
-expansion inside quotes. Keep unquoted queries on their existing matching
-rules. The SQLite connection caches only its own parsed expressions.
+All positive words and phrases must occur in the same field value in any
+order. Unquoted words match word prefixes. Double quotes require consecutive
+whole words in order. IDs are opaque, so unquoted fragments match anywhere
+and a quoted ID must match the complete value. Apply the same rules to
+each exclusion independently. Native fields use Unicode case folding and
+indexed fields keep their FTS5 tokenizer. The SQLite connection caches
+only its own parsed expressions.
 
 `queries.search_omni` prepares playable matches and history, selects candidates,
 combines SQL and supplemental facets, groups and orders eligible results, then
@@ -444,9 +445,9 @@ the card shell. Keep optional slots empty when evidence is missing.
   and its source. Use the same decorator type, size and spacing; vary glyphs
   or colors for meaning. Place native decorators before ordered plugin slots.
 - Emit match evidence for visible results; use the same highlighting for
-  cards, History and provider content. Native text matching is a literal
-  substring within one field after Unicode case folding. Highlight the
-  original characters, including when one expands (for example, ß to ss).
+  cards, History and provider content. Mark each matching word or phrase in
+  the original text, including when case folding expands a character (for
+  example, ß to ss). Mark the matching fragment for a partial ID.
   Keep note full-text matching, tag normalization and provider-owned
   matching distinct. Highlight visible fields in place or
   show a labeled excerpt. Group related matches by playable and type: compact
@@ -1834,13 +1835,18 @@ metadata stays unknown. The fingerprint includes normalized rows and timezone;
 provider participation and changed source metadata therefore invalidate it.
 The service makes no outbound requests and exposes neither SQL nor connections.
 
-With `search_phrases_v1`, use the public helpers in `yt_library.search_hits` for
-both positive queries and individual exclusions. `search_parts(query)` returns
-`(text, quoted)` pairs, keeping unquoted input as a single literal when no
-phrase occurs. `fts_expression(query, prefix_tokens)` builds a parameter value
-for FTS5 MATCH. Supply a token pattern for prefix searches or omit it for
-whole words. Use the same expression for eligibility, excerpts and detail
-highlights. Preserve the quotes through provider calls and detail links.
+With `search_prefixes_v1`, use the public helpers in `yt_library.search_hits`
+for both positive queries and individual exclusions. Register the callable
+from `text_matcher()` once per connection and pass it a field value and the
+case-folded query. Use `search_segments(value, query)` for the same field's
+highlighted text. Both accept `identifier=True` for ID matching. A field
+that fails any term yields no segments.
+
+For indexed fields, `fts_expression(query, PREFIX_TOKENS)` builds a bound
+FTS5 MATCH value using the `search_phrases_v1` syntax. Scope each complete
+expression to one column before combining columns with OR. Use the same
+expression for eligibility, excerpts and detail highlights. Preserve quotes
+through provider calls and detail links.
 
 With `search_exclusions_v1`, a plugin declares `search_exclusion_paths` as a
 set of relative GET paths such as `{"collection", "filter-counts"}`. The host

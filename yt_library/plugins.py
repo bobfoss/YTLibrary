@@ -73,6 +73,7 @@ PLUGIN_HOST_FEATURES = frozenset(
         "browser_collections_v1",
         "search_exclusions_v1",
         "search_phrases_v1",
+        "search_prefixes_v1",
         "browser_collection_item_details_v1",
         "plugin_search_filters_v1",
         "youtube_account_identity_v1",

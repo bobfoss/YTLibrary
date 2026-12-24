@@ -88,7 +88,9 @@ class UnifiedSearchCardTests(unittest.TestCase):
         events = history_search_data(self.conn, "Needle Alias", search_fields={"channel_names"})["watch"]
         self.assertEqual(len(events), 2)
         self.assertEqual(events[0]["searchHits"], events[1]["searchHits"])
-        self.assertEqual(events[0]["searchHits"][0]["segments"], [{"text": "Needle Alias", "match": True}])
+        self.assertEqual(events[0]["searchHits"][0]["segments"], [
+            {"text": "Needle", "match": True}, {"text": " "}, {"text": "Alias", "match": True},
+        ])
 
     def test_native_and_plugin_cards_sort_and_paginate_together(self):
         expected = {

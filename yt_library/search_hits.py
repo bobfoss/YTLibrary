@@ -12,6 +12,8 @@ FTS_MARK_START = "\ufdd0"
 FTS_MARK_END = "\ufdd1"
 QUOTED_TERM = r'"\s*[^\s"][^"]*"(?=\s|$)'
 _PHRASE = re.compile(rf"(?<!\S){QUOTED_TERM}")
+PREFIX_TOKENS = re.compile(r"[^\W_]+(?:['’-][^\W_]+)*")
+_WORD = r"[^\W_]"
 
 
 def search_parts(query: str) -> tuple[tuple[str, bool], ...]:
@@ -28,10 +30,6 @@ def search_parts(query: str) -> tuple[tuple[str, bool], ...]:
     return tuple(parts)
 
 
-def search_terms(query: str) -> tuple[str, ...]:
-    return tuple(text for text, _ in search_parts(query))
-
-
 def fts_expression(query: str, prefix_tokens: re.Pattern[str] | None = None) -> str:
     """Build a bound FTS5 expression. Only unquoted tokens are eligible for prefix matching."""
     terms = []
@@ -45,17 +43,60 @@ def fts_expression(query: str, prefix_tokens: re.Pattern[str] | None = None) -> 
     return " AND ".join(terms)
 
 
-def text_matcher() -> Callable[[str | None, str], bool]:
-    """Parse each quoted expression once per connection, not once per candidate field."""
-    terms = lru_cache(maxsize=32)(search_terms)
+def _search_patterns(query: str, identifier: bool) -> tuple[tuple[str, re.Pattern[str]], ...]:
+    """Pair each expression with a cheap literal check for long fields."""
+    parts = search_parts(query)
+    if identifier:
+        if len(parts) == 1 and parts[0][1]:
+            value = parts[0][0]
+            return ((value, re.compile(r"\A" + re.escape(value) + r"\Z")),)
+        return ((query, re.compile(re.escape(query))),)
+    patterns = []
+    for text, quoted in parts:
+        for term in (text,) if quoted else text.split():
+            words = term.split()
+            pattern = re.escape(words[0])
+            for left, right in zip(words, words[1:]):
+                gap = r"[\W_]+" if left[-1].isalnum() and right[0].isalnum() else r"\s+"
+                pattern += gap + re.escape(right)
+            if term[0].isalnum():
+                pattern = rf"(?<!{_WORD})" + pattern
+            if term[-1].isalnum():
+                pattern += rf"(?!{_WORD})" if quoted else _WORD + "*"
+            patterns.append((max(words, key=len), re.compile(pattern)))
+    return tuple(patterns)
+
+
+def text_matcher(*, identifier: bool = False) -> Callable[[str | None, str], bool]:
+    """Compile expressions once per connection. Each field must match every part."""
+    patterns = lru_cache(maxsize=32)(_search_patterns)
 
     def contains(value: str | None, folded_term: str) -> bool:
         folded = (value or "").casefold()
-        if '"' not in folded_term:
+        if not folded_term or (identifier and '"' not in folded_term):
             return folded_term in folded
-        return all(term in folded for term in terms(folded_term))
+        for literal, pattern in patterns(folded_term, identifier):
+            if literal not in folded or not pattern.search(folded):
+                return False
+        return True
 
     return contains
+
+
+def search_segments(value: str, query: str, *, identifier: bool = False) -> list[dict]:
+    """Return original text and marks only if this field satisfies the whole query."""
+    if not value or not query.strip():
+        return []
+    folded = value.casefold()
+    ranges = []
+    for literal, pattern in _search_patterns(query.strip().casefold(), identifier):
+        if literal not in folded:
+            return []
+        before = len(ranges)
+        ranges.extend(match.span() for match in pattern.finditer(folded))
+        if len(ranges) == before:
+            return []
+    return _range_segments(value, folded, ranges, str.casefold)
 
 
 def marked_segments(value: str, start: str = FTS_MARK_START, end: str = FTS_MARK_END) -> list[dict]:
@@ -79,6 +120,10 @@ def text_segments(value: str, terms: Iterable[str], *, fold=str.casefold) -> lis
     for term in set(terms):
         if term:
             ranges.extend((match.start(), match.end()) for match in re.finditer(re.escape(term), folded))
+    return _range_segments(value, folded, ranges, fold)
+
+
+def _range_segments(value: str, folded: str, ranges: list[tuple[int, int]], fold: Callable[[str], str]) -> list[dict]:
     if not ranges:
         return [{"text": value}] if value else []
     if len(folded) != len(value) or any(len(fold(char)) != 1 for char in value if not char.isascii()):
@@ -136,7 +181,6 @@ def native_search_hits(kind: str, row: Mapping, query: str, fields: set[str], *,
     term = query.strip().casefold()
     if not term:
         return []
-    terms = search_terms(term)
     if kind == "video":
         columns = {
             "titles": (row.get("metadata_title") or (row.get("provider_title") if history else None),),
@@ -174,23 +218,19 @@ def native_search_hits(kind: str, row: Mapping, query: str, fields: set[str], *,
         if field not in fields:
             continue
         for value in dict.fromkeys(value for value in values if value):
-            folded = value.casefold()
-            if not all(text in folded for text in terms):
-                continue
-            segments = text_segments(value, terms)
-            if any(segment.get("match") for segment in segments):
+            segments = search_segments(value, term, identifier=field == "ids")
+            if segments:
                 if field == "descriptions":
                     hits.extend({"field": field, "segments": line} for line in matching_lines(segments))
                 else:
                     hits.append({"field": field, "segments": segments})
     if "tags" in fields:
-        normalized_terms = search_terms(unicodedata.normalize("NFKC", query.strip()).casefold())
+        normalized_query = unicodedata.normalize("NFKC", query.strip())
         for tag in row.get("tags", ()):
             normalized = unicodedata.normalize("NFKC", tag)
-            if all(text in normalized.casefold() for text in normalized_terms):
-                segments = text_segments(tag, normalized_terms) if tag == normalized else [
-                    {"text": tag, "match": True}
-                ]
+            if segments := search_segments(normalized, normalized_query):
+                if tag != normalized:
+                    segments = [{"text": tag, "match": True}]
                 hits.append({"field": "tags", "segments": segments})
     return hits
 

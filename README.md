@@ -21,13 +21,18 @@ YT Library Manager is a local Python web app for browsing, enriching, and reconc
 
 - Start in Search or narrow it to Videos, Playlists or Channels. A matching
   video can show multiple reasons for a match on one card.
-- Put a phrase in double quotes to keep its words together and in order.
+- Unquoted words match the beginnings of words, in any order within one field.
+  For example, `live str` matches “Streaming live” and “Live music stream”.
+  It skips “Olive stream” because “live” starts inside “olive”.
+- Put a phrase in double quotes to require consecutive whole words in order.
   `festival "live stream"` requires both parts in the same field, in either
-  order. It matches a title like “Live stream from the festival”. You can use
-  several phrases together. Searches without quotes retain their usual behavior.
+  order. It matches a title like “Live stream from the festival”. Use
+  `"stream"` to find that single word and skip “streaming”.
+- **IDs** accepts a fragment anywhere in an identifier. Put the complete ID
+  in double quotes to require an exact match.
 - Use `festival -"live stream"` to exclude that phrase in any selected field.
   A title like “Festival live video stream” still qualifies.
-- Exclude a word with a leading minus sign. For example, `festival -live -remix`
+- Exclude a prefix with a leading minus sign. For example, `festival -live -remix`
   searches for `festival` and drops results matching either exclusion in any
   selected field. Use `-remix` alone to browse everything else. The minus
   sign must touch the word. `- live` and `live-stream` stay literal. Type

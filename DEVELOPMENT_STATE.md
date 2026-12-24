@@ -59,8 +59,9 @@ green. The next architecture review precedes any multi-profile work.
 - `search_request.py` owns search inputs; `queries.search_omni` and
   `queries.search_collection` share video predicates and hydrate visible pages.
   The sidebar keeps the full query. The host separates `-word` and `-"a phrase"`
-  exclusions and keeps positive quotes in detail links. Core and plugin
-  indexes use the shared phrase helpers in `search_hits.py`.
+  exclusions and keeps positive quotes in detail links. `search_hits.py`
+  owns word prefixes, quoted whole phrases and ID matching. Music requires
+  `search_prefixes_v1`. Update core before installing this plugin version.
   Omni-search and nonblank channel searches group related matches before
   sorting and paging. Blank channel browsing and playlist detail keep their
   scoped video population. Missing optional matches can leave visible native

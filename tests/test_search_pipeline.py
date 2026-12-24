@@ -91,6 +91,24 @@ class SearchPipelineTests(unittest.TestCase):
         self.assertEqual([call.args[1] for call in self.manager.filter_videos.call_args_list],
                          ['festival "main stage"', '"live stream"'])
 
+    def test_provider_prefix_hits_cannot_restore_a_negative_native_or_provider_match(self) -> None:
+        from yt_library.search_hits import text_matcher
+
+        contains = text_matcher()
+        messages = {VIDEO: "Streaming live from the beach", "example0002": "Streaming live at home",
+                    "example0003": "An olive stream"}
+        self.manager.filter_videos = Mock(side_effect=lambda key, q: (
+            set(messages), {video for video, text in messages.items() if contains(text, q)},
+        ))
+        with self.conn:
+            self.conn.execute("UPDATE videos SET title='Live concert streaming' WHERE video_id=?", (VIDEO,))
+            self.conn.execute("UPDATE videos SET title='Streaming outside live' WHERE video_id='example0002'")
+        path = "search?kinds=video&search_fields=titles&video_search_plugin=panel&"
+        for query, expected in (("liv str", [VIDEO, "example0002"]), ("str liv -bea", ["example0002"]),
+                                ("str liv -out", [VIDEO]), ('"live stream"', [])):
+            page = self.api(path + urlencode({"q": query}))
+            self.assertCountEqual([row["item"]["video_id"] for row in page["results"]], expected)
+
     def test_exclusions_across_selected_fields_precede_counts_and_paging(self) -> None:
         with self.conn:
             self.conn.execute("UPDATE videos SET description='Café remix' WHERE video_id=?", (VIDEO,))

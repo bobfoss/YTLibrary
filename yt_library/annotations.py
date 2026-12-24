@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 import json
-import re
 import sqlite3
 import unicodedata
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from .search_hits import FTS_MARK_END, FTS_MARK_START, fts_expression, marked_segments, matching_lines, native_search_hits
+from .search_hits import (
+    FTS_MARK_END, FTS_MARK_START, PREFIX_TOKENS, fts_expression, marked_segments, matching_lines, native_search_hits,
+)
 from .time_utils import utc_now
 
 
@@ -307,7 +308,7 @@ def annotation_presence(item: Mapping[str, Any]) -> str:
 
 
 def _fts_query(value: str) -> str:
-    return fts_expression(unicodedata.normalize("NFKC", value), re.compile(r"\w+"))
+    return fts_expression(unicodedata.normalize("NFKC", value), PREFIX_TOKENS)
 
 
 def _like_pattern(value: str) -> str:

@@ -1,4 +1,4 @@
-"""Literal native matches, field evidence and provider excerpts share one presentation."""
+"""Native word and ID matches, field evidence and provider excerpts share one presentation."""
 
 from contextlib import closing
 import json
@@ -57,7 +57,7 @@ class NativeSearchTests(unittest.TestCase):
         descriptions = self.api("search", "à BIENTÔT", search_fields="descriptions")
         self.assertEqual({r["kind"] for r in descriptions["results"]}, {"video", "playlist", "channel"})
         for row in descriptions["results"]:
-            self.assertEqual(self.matched(row["item"]), [("descriptions", "À bientôt")])
+            self.assertEqual(self.matched(row["item"]), [("descriptions", "À"), ("descriptions", "bientôt")])
         aliases = self.api("search", "ÉTÉ", search_fields="channel_names")
         self.assertEqual({r["kind"] for r in aliases["results"]}, {"video", "playlist", "channel", "clip"})
         for row in aliases["results"]:
@@ -65,7 +65,7 @@ class NativeSearchTests(unittest.TestCase):
 
     def test_history_heatmap_collections_and_paged_lists_agree_with_search(self) -> None:
         for query, field, mark in (
-            ("strasse", "titles", "Straße"), ("à bientôt", "descriptions", "À bientôt"),
+            ("strasse", "titles", "Straße"), ('"à bientôt"', "descriptions", "À bientôt"),
         ):
             with self.subTest(field=field):
                 search = self.api("search", query, search_fields=field, kinds="video", video_channel_id=CHANNEL)
@@ -86,6 +86,44 @@ class NativeSearchTests(unittest.TestCase):
                 for path in ("channels", "playlists"):
                     self.assertEqual(self.api(path, query)["total"], 1)
         self.assertEqual(self.api("search", "cafe", search_fields="titles")["total"], 0)
+
+    def test_word_prefixes_and_quoted_words_have_the_same_boundaries_across_views(self) -> None:
+        with self.conn:
+            self.conn.execute("UPDATE videos SET title='Olive stream, streaming live',description='festival' WHERE video_id=?", (VIDEO,))
+            save_entity_annotation(self.conn, "video", VIDEO, "Streaming live", ["Olive streaming live", "festival"])
+        for field in ("titles", "tags", "notes"):
+            for query, total in (("live stream", 1), ("STR LIV", 1), ("ive", 0), ('"streaming live"', 1),
+                                 ('"live stream"', 0), ('"stream live"', 0), ("str -liv", 0),
+                                 ('stream -"streaming live"', 0)):
+                with self.subTest(field=field, query=query):
+                    page = self.api("search", query, search_fields=field, kinds="video")
+                    self.assertEqual(page["total"], total)
+        for fields in ("titles,descriptions", "tags"):
+            self.assertEqual(self.api("search", "liv fest", kinds="video", search_fields=fields)["total"], 0)
+        for route in ("search", "videos", f"playlists/{PLAYLIST}/videos", "history/search"):
+            data = self.api(route, "liv str", search_fields="titles")
+            rows = data.get("results", data.get("watch"))
+            self.assertTrue(rows)
+            for row in rows:
+                self.assertEqual(self.matched(row.get("item", row)), [
+                    ("titles", "stream"), ("titles", "streaming"), ("titles", "live"),
+                ])
+        self.assertEqual(sum(day["watch_count"] for day in self.api(
+            "history/activity", "liv str", search_fields="titles",
+        )["activity"]), 2)
+
+    def test_id_fragments_match_anywhere_and_quoted_ids_require_the_entire_value(self) -> None:
+        for kind, identity in (("video", VIDEO), ("channel", CHANNEL), ("playlist", PLAYLIST)):
+            middle = identity[2:-2]
+            for query, present in ((middle, True), (f'"{middle}"', False), (f'"{identity}"', True)):
+                rows = self.api("search", query, kinds=kind, search_fields="ids")["results"]
+                self.assertEqual(any(row["item"][kind + "_id"] == identity for row in rows), present)
+                if present:
+                    self.assertIn(("ids", query.strip('"')), self.matched(rows[0]["item"]))
+        with self.conn:
+            self.conn.execute("UPDATE videos SET title='session' WHERE video_id=?", (VIDEO,))
+        for query, count in (('session -"0001"', 1), ('session -0001', 0), (f'session -"{VIDEO}"', 0)):
+            self.assertEqual(self.api("search", query, kinds="video", search_fields="ids,titles")["total"], count)
 
     def test_wildcards_are_literal_and_fields_cannot_match_across_a_boundary(self) -> None:
         literal = "%_\\"

@@ -371,8 +371,8 @@ def playlist_list_data(
         "group_key": group_key.strip(),
         "unavailable_only": int(unavailable_only),
     }
-    match = _search_text_match(":term", "p.title", "ch.title", "p.owner_channel_id",
-                               "p.visibility", "p.description", "p.playlist_id")
+    match = _search_text_match(":term", "p.title", "ch.title", "p.visibility", "p.description",
+                               identifiers=("p.owner_channel_id", "p.playlist_id"))
     filtered_cte = f"""
         WITH {_playlist_unavailable_counts_ctes()},
         playlist_rows AS (
@@ -521,22 +521,22 @@ def playlist_detail_data(conn: sqlite3.Connection, playlist_id: str) -> dict[str
     return next((row for row in _playlist_rows(conn) if row.get("playlist_id") == playlist_id), None)
 
 
-def _search_text_match(term: str, *fields: str) -> str:
-    """Match the folded literal within a single field, just as the highlighter does."""
-    return "(" + " OR ".join(f"ytl_contains({field}, {term})" for field in fields) + ")"
+def _search_text_match(term: str, *fields: str, identifiers: tuple[str, ...] = ()) -> str:
+    """Evaluate each selected field separately, keeping identifiers opaque."""
+    clauses = [f"ytl_contains({field}, {term})" for field in fields]
+    clauses.extend(f"ytl_id_matches({field}, {term})" for field in identifiers)
+    return "(" + " OR ".join(clauses) + ")" if clauses else "0"
 
 
 def _title_or_id_match(
     term: str, search_fields: Collection[str], title: str, *identifiers: str,
 ) -> str:
     columns = [title] if title and "titles" in search_fields else []
-    if "ids" in search_fields:
-        columns.extend(identifiers)
-    return _search_text_match(term, *columns) if columns else "0"
+    return _search_text_match(term, *columns, identifiers=identifiers if "ids" in search_fields else ())
 
 
 def _matches_excluded_text(*matches: str) -> str:
-    """Reuse the positive field expressions with bound exclusions instead of the positive literal."""
+    """Reuse the positive field expressions with bound exclusions."""
     predicate = " OR ".join(matches).replace(":term", "omitted.value")
     return f"EXISTS (SELECT 1 FROM json_each(:excluded_terms) omitted WHERE {predicate})"
 
@@ -1466,7 +1466,8 @@ def channel_list_data(
         "term": query.casefold(), "excluded_terms": _excluded_terms(excluded),
         "subscribed_only": int(subscribed_only),
     }
-    match = _search_text_match(":term", "title", "channel_id", "aliases", "description", "status", "status_reason")
+    match = _search_text_match(":term", "title", "aliases", "description", "status", "status_reason",
+                               identifiers=("channel_id",))
     category_sql = """
         CASE
           WHEN lower(COALESCE(status, '')) IN ('terminated', 'deleted') THEN 'terminated'
@@ -3308,7 +3309,7 @@ def _channel_candidates(
     *, has_annotations: bool, annotation_sql: str,
 ) -> Iterable[dict[str, Any]]:
     query = request.query
-    channel_id_match = _search_text_match(":term", "ch.channel_id")
+    channel_id_match = _search_text_match(":term", identifiers=("ch.channel_id",))
     channel_name_match = _search_text_match(":term", "ch.title", "ch.aliases")
     channel_description_match = _search_text_match(":term", "ch.description", "ch.status_reason")
     channel_matches = []
@@ -3991,6 +3992,7 @@ def _exclude_playables(
 ) -> SearchEvidence:
     """Don't let a track or projection bring back an excluded canonical video."""
     contains = text_matcher()
+    matches_id = text_matcher(identifier=True)
     ids = {row["video_id"] for row in evidence.descriptors if row.get("standalone") and row.get("video_id")}
     for projections in evidence.projections.values():
         ids.update(projections)
@@ -4004,7 +4006,7 @@ def _exclude_playables(
     for projections in evidence.projections.values():
         for video_id, item in projections.items():
             if any(("titles" in request.fields and contains(item.get("title"), term.casefold()))
-                   or ("ids" in request.fields and contains(video_id, term.casefold())) for term in excluded):
+                   or ("ids" in request.fields and matches_id(video_id, term.casefold())) for term in excluded):
                 omitted.add(video_id)
     return replace(
         evidence, videos=replace(evidence.videos, omitted=omitted),

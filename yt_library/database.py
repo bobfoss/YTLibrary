@@ -33,6 +33,7 @@ def connect(db_path: Path) -> sqlite3.Connection:
     conn = sqlite3.connect(db_path, timeout=60)
     conn.row_factory = sqlite3.Row
     conn.create_function("ytl_contains", 2, text_matcher(), deterministic=True)
+    conn.create_function("ytl_id_matches", 2, text_matcher(identifier=True), deterministic=True)
     conn.execute("PRAGMA busy_timeout = 60000")
     conn.execute("PRAGMA journal_mode = WAL")
     conn.execute("PRAGMA synchronous = NORMAL")
