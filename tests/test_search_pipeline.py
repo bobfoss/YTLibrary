@@ -100,6 +100,7 @@ class SearchPipelineTests(unittest.TestCase):
             self.conn.execute("UPDATE history_events SET watched_at='invalid',watch_date=NULL")
         page = self.api("search?kinds=video&watch_timeline=1")
         self.assertIsNone(page["watchTimelineRange"])
+        self.assertIsNone(self.api("bootstrap")["watchTimelineRange"])
         self.assertFalse(any(r["item"].get("watch_dates") for r in page["results"]))
         self.assertEqual(queries._date_only_sort_at("2026-99-15", "UTC"), "2026-99-15")
         self.assertEqual(queries._date_only_sort_at("2026-12-15", "Invalid/Zone"), "2026-12-15")
@@ -314,6 +315,7 @@ class SearchPipelineTests(unittest.TestCase):
         self.assertNotIn(CLIP, [r["item"]["clip_id"] for r in first["results"]])
         target = self.api(path + "&limit=10&offset=20")["results"][0]
         detail = self.api("clips/" + CLIP)
+        self.assertEqual(detail.pop("source_playback"), {"watch_dates": self.api("videos/" + VIDEO)["watch_dates"]})
         self.assertEqual(detail, {**target["item"], "pluginFacets": target["pluginFacets"]})
         self.assertEqual((detail["note"], detail["tags"], detail["source_watch_count"]), ("Check 0:02", ["Saved"], 2))
         self.assertEqual(detail["source_video_id"], VIDEO)
@@ -329,6 +331,7 @@ class SearchPipelineTests(unittest.TestCase):
         detail = self.api("clips/" + key)
         self.assertEqual((detail["note"], detail["tags"], detail["source_video_id"]), ("Orphan", [], None))
         self.assertNotIn("source_watch_count", detail)
+        self.assertNotIn("source_playback", detail)
         self.assertEqual(detail["pluginFacets"], {})
         self.api("clips/UgkxXpartial", 404)
 

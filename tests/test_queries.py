@@ -2300,7 +2300,8 @@ class NormalizedReadModelTests(unittest.TestCase):
 
         data = library_bootstrap_data(self.conn)
 
-        self.assertEqual(set(data), {"groups", "memberships", "counts"})
+        self.assertEqual(set(data), {"groups", "memberships", "counts", "watchTimelineRange"})
+        self.assertEqual(data["watchTimelineRange"]["start"], "2026-01-01")
         self.assertEqual(
             set(data["counts"]),
             {"videos", "clips", "playlists", "history", "channels"},

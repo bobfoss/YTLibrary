@@ -428,7 +428,7 @@ class HistoryProjectionTests(unittest.TestCase):
         unidentified = normalize_events('music', [self.event('unavailable', video_id='')])
         self.assertEqual(exclusive_history_providers(self.conn, [''], unidentified), {})
 
-    def video_detail(self, plugin):
+    def video_detail(self, plugin, path='/api/videos/abcdefghijk'):
         self.conn.commit()
         handler = object.__new__(server.LibraryHandler)
         handler.config_data = {'display_timezone': 'America/Los_Angeles'}
@@ -436,8 +436,32 @@ class HistoryProjectionTests(unittest.TestCase):
         handler.plugin_manager = PluginManager({'plugins': {'subtitles': {'enabled': True}}},
             entry_points=[FakeEntryPoint(lambda: plugin)])
         handler.send_json = Mock()
-        handler._handle_library_get(urllib.parse.urlparse('/api/videos/abcdefghijk'))
+        handler._handle_library_get(urllib.parse.urlparse(path))
         return handler.send_json.call_args.args[0]
+
+    def test_details_share_search_calendar_and_reconcile_clip_source_activity(self):
+        self.conn.execute("INSERT INTO clips(clip_id,source_video_id) VALUES ('UgkxExampleClip','abcdefghijk')")
+        self.conn.execute("""INSERT INTO history_events(event_id,video_id,watched_at,time_precision)
+            VALUES ('new-year','abcdefghijk','2021-01-01T07:30:00Z','exact')""")
+        plugin = FakePlugin()
+        listens = [self.event('old', '2019-01-01T00:01:00Z'), self.event('duplicate', '2026-11-23T01:00:00Z')]
+        plugin.history_occurrences = Mock(return_value=listens)
+        plugin.video_listen_occurrences = Mock(return_value=listens)
+        bootstrap = self.video_detail(plugin, '/api/bootstrap')
+        search = omni_search_data(self.conn, '', plugin_history_events=normalize_events('subtitles', listens),
+                                  display_timezone='America/Los_Angeles')
+        self.assertEqual(bootstrap['watchTimelineRange'], search['watchTimelineRange'])
+        self.assertEqual(bootstrap['watchTimelineRange']['start'], '2018-01-01')
+        video = self.video_detail(plugin)
+        clip = self.video_detail(plugin, '/api/clips/UgkxExampleClip')
+        plugin.history_occurrences.assert_called_once_with()
+        self.assertEqual(plugin.video_listen_occurrences.call_count, 2)
+        plugin.video_listen_occurrences.assert_called_with('abcdefghijk')
+        self.assertEqual(clip['source_watch_count'], 3)
+        self.assertCountEqual(video['watch_dates'], ['2020-12-31', '2026-11-21', '2026-11-22'])
+        self.assertCountEqual(video['listen_dates'], ['2018-12-31', '2026-11-22'])
+        for key in ('watch_dates', 'listen_dates', 'track_activity'):
+            self.assertCountEqual(clip['source_playback'][key], video[key])
 
     def test_video_detail_separates_listens_and_only_counts_unmatched_watches(self):
         self.conn.execute("""INSERT INTO my_activity_watch_events(event_id,video_id,watched_at)

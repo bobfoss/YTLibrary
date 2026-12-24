@@ -32,7 +32,8 @@ YT Library Manager is a local Python web app for browsing, enriching, and reconc
   and filters independent of Search.
 - Compare watches and Music listens on one timeline. Teal circles mark watches
   and amber diamonds mark listens on mixed cards. Hover over a group for dates
-  and counts. Detailed Search cards share a date range.
+  and counts. Video and Music track details use the same all-time scale as
+  detailed Search cards. Clip details show activity for the source video.
 - Import YouTube Takeout history zip files without extracting them first.
 - Collect exact YouTube watch and channel-subscription timestamps from Google My Activity directly into SQLite.
 - Collect subscription, owned-playlist creation, and playlist-item-added timestamps through the YouTube Data API.

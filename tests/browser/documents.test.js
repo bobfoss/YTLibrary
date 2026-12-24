@@ -149,6 +149,63 @@ test('Search and History use the same mixed playback marks without adding occurr
   assert.match($('.history-card .watch-sparkline').getAttribute('aria-label'), /1 watch, 2 listens/);
 });
 
+for (const kind of ['videos', 'clips', 'example']) {
+  test(kind + ' details lay out one all-time timeline with daily watches and listens', async t => {
+    const id = kind === 'clips' ? 'UgkxExampleClip' : 'example0001';
+    const { window, $, last, tick } = await open(t, '/' + kind + '/' + id, {
+      holdBootstrap: true,
+      setup(win) {
+        Object.defineProperty(win.HTMLElement.prototype, 'clientWidth', {
+          get() { return this.classList.contains('watch-timeline') ? 800 : 0; },
+        });
+      },
+    });
+    const day = '2026-11-29';
+    const playback = { watch_dates: [day], listen_dates: [day, day],
+      track_activity: [{pluginId: 'example', latest_at: day, count: 2}] };
+    const bootstrap = { ...responses['/api/bootstrap'], watchTimelineRange: { start: '2020-01-01', end: day } };
+    if (kind === 'example') {
+      window.YTLibraryBrowserPlugins.register({
+        id: 'example',
+        collection: { fetch() {}, itemDetail: {
+          fetch: video_id => ({video_id, title: 'Example', ...playback}),
+          render: (item, host) => host.ui.createVideoDetailCard(item),
+        } },
+        search: { label: 'Example', renderResult() {} },
+      });
+      bootstrap.plugins = [{ id: 'example', enabled: true, state: 'ready',
+        browserCollection: {path: '/example', label: 'Example', itemDetails: true} }];
+    }
+    last('bootstrap').reply(bootstrap);
+    await settle();
+    await tick(16);
+    if (kind !== 'example') {
+      const path = kind + '/' + id;
+      const item = responses['/api/' + path];
+      last(path).reply({ ...item, ...(kind === 'clips' ? {source_playback: playback} : playback) });
+      await settle();
+    }
+    if (kind === 'clips') assert.match($('#grid').textContent, /Source video activity/);
+    assert.equal($('#grid').querySelectorAll('.watch-timeline').length, 1);
+    assert.equal($('#grid .watch-sparkline'), null);
+    assert.match($('.watch-timeline-axis').textContent, /2020.*2026/);
+    assert.match($('.watch-timeline-stack').title, /1 watch, 2 listens/);
+    assert.equal($('.watch-timeline').querySelectorAll('i.listen').length, 2);
+    assert.ok($('.watch-timeline i.watch'));
+  });
+}
+
+test('undated playback keeps the activity count without an empty chart', async t => {
+  const { $, last } = await open(t, '/videos/example0001');
+  last('videos/example0001').reply({
+    ...responses['/api/videos/example0001'], watch_dates: [], listen_dates: [],
+    track_activity: [{pluginId: 'example', latest_at: '', count: 2}],
+  });
+  await settle();
+  assert.match($('.watched-line.listen').textContent, /2 plays/);
+  assert.equal($('#grid .watch-timeline, #grid .watch-sparkline'), null);
+});
+
 test('History keeps the query and explicitly empty fields for rows and the heatmap', async t => {
   const { last, $ } = await open(t, '/history?q=Amber&in=__none__', { config: { pageSize: 'all' } });
   const request = last('history/search');

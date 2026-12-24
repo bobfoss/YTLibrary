@@ -476,7 +476,7 @@ async function renderBrowserCollectionItem(pluginId, itemId, generation) {
     if (!(card instanceof HTMLElement)) throw new TypeError('Item details are unavailable.');
     updateDocumentTitle({ itemTitle: item.title || '' });
     grid.className = 'grid';
-    grid.replaceChildren(card);
+    showDetailCard(card);
   } catch (error) {
     if (generation !== browserState.generation) return;
     grid.replaceChildren();
@@ -6139,6 +6139,21 @@ async function renderBrowserPluginClipPanels(clip) {
   return panels;
 }
 
+function attachWatchTimeline(card, playback, range) {
+  const timeline = VideoCard.createWatchTimeline(playback, range);
+  if (!timeline) return;
+  card.classList.add('has-watch-timeline');
+  card.append(timeline);
+}
+
+function showDetailCard(card, ...panels) {
+  grid.replaceChildren(card, ...panels);
+  if (card.querySelector('.watch-timeline')) {
+    grid.classList.add('layout-detailed');
+    VideoCard.layoutWatchTimelines(grid);
+  }
+}
+
 function videoDetailCardFor(video, options = {}) {
   const titleText = displayVideoTitle(video);
   const watchUrl = options.externalUrl ?? youtubeWatchUrl(video, false);
@@ -6170,13 +6185,14 @@ function videoDetailCardFor(video, options = {}) {
     identifiers: [video.album ? `<span>${escapeHtml(video.album)}</span>` : '', archivarixLinkHtml(video)],
     recoveryHtml: archivarixStatusHtml(video),
     watchedHtml: playbackRowsHtml(video, latestWatchDateLabel(video) || video.played_label),
-    sparklineHtml: watchSparklineHtml(video, true),
+    sparklineHtml: data?.watchTimelineRange ? '' : watchSparklineHtml(video, true),
     reactionHtml: reactionIconsHtml(video),
     uploaderCategory: video.uploader_category,
     playlistSourcesHtml: playlistSourceLinksHtml(video),
     description: video.metadata_description,
     emptyDescriptionHtml: options.externalUrl ? '' : '<div class="empty">No description captured for this video.</div>',
   });
+  attachWatchTimeline(article, video, data?.watchTimelineRange);
   return applyCardSearchHits(article, video, 'detailed', [], {inlineLongFields: true});
 }
 
@@ -6580,13 +6596,14 @@ async function renderCurrentView() {
     hidePager();
     grid.className = 'grid search-grid layout-detailed';
     const card = searchResultCardFor(result);
+    attachWatchTimeline(card, clip.source_playback, data?.watchTimelineRange);
     const decoration = decorateEntityCardBatch(
       [entityCardEntry('clip', clip, card)],
       'clip-detail',
       'detailed',
       generation,
     );
-    grid.replaceChildren(
+    showDetailCard(
       card,
       annotationEditorFor('clip', clip),
       ...pluginPanels,
@@ -6631,7 +6648,7 @@ async function renderCurrentView() {
       'detailed',
       generation,
     );
-    grid.replaceChildren(
+    showDetailCard(
       videoCard,
       annotationEditorFor('video', video),
       ...pluginPanels,
@@ -7076,11 +7093,7 @@ async function renderCurrentView() {
         if (result.error) return;
         if (result.kind !== 'video' && !result.trackSummary) return;
         const playback = result.kind === 'video' ? result.item : trackPlaybackDates(result);
-        const timeline = VideoCard.createWatchTimeline(playback, payload.watchTimelineRange);
-        if (timeline) {
-          cards[index].classList.add('has-watch-timeline');
-          cards[index].append(timeline);
-        }
+        attachWatchTimeline(cards[index], playback, payload.watchTimelineRange);
       });
     }
     const entries = rows.flatMap((result, index) => (
@@ -7585,11 +7598,15 @@ function clipCardFor(clip, options = {}) {
         clippedAt ? `<span class="video-published">${escapeHtml(clippedAt)}</span>` : '',
         videoDurationHtml(clipDurationLabel(clip)),
       ],
-      watchedHtml: watchedLineHtml(
-        {watch_count: clip.source_watch_count},
-        {action: 'Source video watched', noun: 'watch', plural: 'watches'},
-        clip.source_last_watched_at ? `Source video last watched ${cardTimestampLabel(clip.source_last_watched_at)}` : '',
-      ),
+      watchedHtml: clip.source_playback?.track_activity?.length
+        ? '<div class="details">Source video activity</div>' + playbackRowsHtml({
+          ...clip.source_playback, watch_count: clip.source_watch_count, latest_watch_at: clip.source_last_watched_at,
+        })
+        : watchedLineHtml(
+          {watch_count: clip.source_watch_count},
+          {action: 'Source video watched', noun: 'watch', plural: 'watches'},
+          clip.source_last_watched_at ? `Source video last watched ${cardTimestampLabel(clip.source_last_watched_at)}` : '',
+        ),
     },
     bodyHtml: `
       ${badgeRowsHtml(Array.isArray(clip.plugin_badges) ? clip.plugin_badges : [])}

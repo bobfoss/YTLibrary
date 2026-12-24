@@ -443,8 +443,12 @@ the card shell. Keep optional slots empty when evidence is missing.
   A clip keeps its own ID and destination even when its source matches.
 - Plot dated watches and listens together on shared cards. Use circles for
   watches and diamonds for listens, keyed to the activity rows. Both charts
-  group nearby dates and expose daily counts on hover. Detailed Search uses
-  one calendar range across cards. Undated plays count without a mark.
+  group nearby dates and expose daily counts on hover. Detailed Search and
+  playable details use the same calendar range, from January of the first
+  library activity year through today in the display timezone. Bootstrap
+  supplies this range from the history already loaded for counts. Detail
+  requests reconcile listens only for the requested video or clip source.
+  A clip labels its source activity separately. Undated plays count without a mark.
 - Personal notes and tags belong to the entity, not each watch. Protect
   unsaved edits across failed saves and navigation. Link timestamps only in
   rendered playable notes, preserving highlights; the editor remains plain
@@ -1223,6 +1227,7 @@ The browser `host` object passed to extension functions contains:
 - `ui.watchSparklineHtml(video)` renders the shared chart from `watch_dates`
   and `listen_dates`. Pass one calendar date per dated occurrence, including
   repeats. Set `is_listen` on a primary listen row to identify its symbol.
+  `ui.createVideoDetailCard` uses these same fields for the all-time timeline.
 - `ui.formatTime(value)` and `ui.dateKey(value)`: shared display timezone.
 - `ui.offerEarlierRows(container, start, pageSize, fetchRows)`: prepend earlier
   detail rows on demand, with retry. Supply `fetchRows(offset, limit)`.

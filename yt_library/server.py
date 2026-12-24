@@ -1500,6 +1500,20 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
         hydrate_plugin_search_cards(self.plugin_manager, data, query, search_cards["errors"], params)
         self.send_json(data)
 
+    def _detail_playback(
+        self, conn: sqlite3.Connection, video_id: str, zone: str,
+    ) -> tuple[str, dict[str, Any]]:
+        contributions = self.plugin_manager.history_occurrences(listen_video_id=video_id)
+        events = contributions["events"]
+        table, activity = prepare_video_playback(conn, events)
+        playback = {}
+        if activity:
+            playback["track_activity"] = activity
+            playback["listen_dates"] = [day for row in events if (day := occurrence_day(row, zone))]
+        if contributions["errors"]:
+            playback["pluginErrors"] = contributions["errors"]
+        return table, playback
+
     def _handle_library_get(self, parsed: urllib.parse.ParseResult) -> None:
         if parsed.path == "/api/tags":
             params = urllib.parse.parse_qs(parsed.query)
@@ -1564,10 +1578,11 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
         if parsed.path == "/api/bootstrap":
             conn = connect(self.db_path)
             try:
-                data = library_bootstrap_data(conn)
                 contributions = self.plugin_manager.history_occurrences()
+                zone = effective_display_timezone(self.config_data)
+                data = library_bootstrap_data(conn, history=contributions["events"], display_timezone=zone)
                 if contributions["events"]:
-                    prepare_history(conn, contributions["events"], effective_display_timezone(self.config_data))
+                    prepare_history(conn, contributions["events"], zone)
                     data["counts"]["history"] = conn.execute("SELECT COUNT(*) FROM browser_history_events").fetchone()[0]
                 known_playlist_ids = frozenset(
                     str(row[0])
@@ -1631,7 +1646,11 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             params = urllib.parse.parse_qs(parsed.query)
             conn = connect(self.db_path)
             try:
-                data = clip_detail_data(conn, clip_id)
+                zone = effective_display_timezone(self.config_data)
+                data = clip_detail_data(
+                    conn, clip_id, display_timezone=zone,
+                    playback_for=lambda source: self._detail_playback(conn, source, zone),
+                )
             finally:
                 conn.close()
             if data is not None:
@@ -1706,11 +1725,11 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             return
         if parsed.path.startswith("/api/videos/"):
             video_id = urllib.parse.unquote(parsed.path[len("/api/videos/") :])
-            contributions = self.plugin_manager.history_occurrences(listen_video_id=video_id)
+            zone = effective_display_timezone(self.config_data)
             conn = connect(self.db_path)
             try:
-                history_table, activity = prepare_video_playback(conn, contributions["events"])
-                data = video_detail_data(conn, video_id, history_table=history_table)
+                history_table, playback = self._detail_playback(conn, video_id, zone)
+                data = video_detail_data(conn, video_id, history_table=history_table, display_timezone=zone)
                 params = urllib.parse.parse_qs(parsed.query)
                 note_query = (params.get("match_note") or [""])[0]
                 if data and note_query:
@@ -1726,14 +1745,7 @@ class LibraryHandler(http.server.SimpleHTTPRequestHandler):
             if data is None:
                 self.send_json({"error": "Video not found"}, status=404)
             else:
-                if activity:
-                    data["track_activity"] = activity
-                    zone = effective_display_timezone(self.config_data)
-                    data["listen_dates"] = [
-                        day for row in contributions["events"] if (day := occurrence_day(row, zone))
-                    ]
-                if contributions["errors"]:
-                    data["pluginErrors"] = contributions["errors"]
+                data.update(playback)
                 self.send_json(data)
             return
         if parsed.path == "/api/channels/batch":

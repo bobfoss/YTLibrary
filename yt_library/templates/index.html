@@ -513,11 +513,11 @@
     .section-heading { grid-column: 1 / -1; color: var(--muted); font-size: 13px; margin: 8px 0 -4px; text-transform: uppercase; }
     .watched-line { color: var(--muted); font-size: 13px; margin-top: 7px; }
     .watched-progress, .watched-count { white-space: nowrap; }
-    .card:has(.watch-sparkline.has-listens) .watched-line::before {
+    .card:has(:is(.watch-sparkline, .watch-timeline).has-listens) .watched-line::before {
       content: ""; display: inline-block; vertical-align: 2px; width: 7px; height: 7px;
       margin: 0 7px 0 1px; border-radius: 50%; background: var(--accent);
     }
-    .card:has(.watch-sparkline.has-listens) .watched-line.listen::before {
+    .card:has(:is(.watch-sparkline, .watch-timeline).has-listens) .watched-line.listen::before {
       width: 6px; height: 6px; margin-right: 8px; border-radius: 1px; background: var(--listen); transform: rotate(45deg);
     }
     .watch-sparkline { display: block; width: 86px; height: 14px; margin-top: 5px; color: var(--muted); overflow: visible; }
@@ -529,7 +529,7 @@
     .video-detail .watch-sparkline { width: min(260px, 100%); height: 18px; margin-top: 7px; }
     .watch-timeline { display: none; }
     .search-grid.layout-detailed .has-watch-timeline .watch-sparkline { display: none; }
-    .search-grid.layout-detailed .watch-timeline { display: block; grid-column: 1 / -1; margin: 0 12px 10px; min-width: 0; }
+    .grid.layout-detailed .watch-timeline { display: block; grid-column: 1 / -1; margin: 0 12px 10px; min-width: 0; }
     .watch-timeline-plot { display: grid; align-items: end; padding: 3px 0; border-bottom: 1px solid var(--line); }
     .watch-timeline-stack {
       grid-area: 1 / 1; justify-self: start; position: relative; left: var(--watch-x); transform: translateX(-50%);

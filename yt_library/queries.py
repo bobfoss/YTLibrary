@@ -8,7 +8,7 @@ import re
 import sqlite3
 import urllib.parse
 from collections import defaultdict
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, time, timedelta, timezone
 from typing import Any
@@ -77,7 +77,9 @@ def clean_playlist_owner_name(value: str) -> str:
     return value[3:].strip() if value.lower().startswith("by ") else value
 
 
-def library_bootstrap_data(conn: sqlite3.Connection) -> dict[str, Any]:
+def library_bootstrap_data(
+    conn: sqlite3.Connection, *, history: Sequence[Mapping[str, Any]] = (), display_timezone: str = "UTC",
+) -> dict[str, Any]:
     groups = [
         dict(row)
         for row in conn.execute("SELECT * FROM groups ORDER BY COALESCE(parent_key, ''), position, name")
@@ -105,7 +107,10 @@ def library_bootstrap_data(conn: sqlite3.Connection) -> dict[str, Any]:
             """
         ).fetchone()
     )
-    return {"groups": groups, "memberships": memberships, "counts": counts}
+    return {
+        "groups": groups, "memberships": memberships, "counts": counts,
+        "watchTimelineRange": _watch_timeline_range(conn, history, ZoneInfo(display_timezone)),
+    }
 
 
 def _video_collection_category_sql(
@@ -1582,12 +1587,13 @@ def channel_summaries_data(
 
 def video_detail_data(
     conn: sqlite3.Connection, video_id: str, *, history_table: str = "main.history_events",
+    display_timezone: str = "UTC",
 ) -> dict[str, Any] | None:
     exists = conn.execute("SELECT 1 FROM videos WHERE video_id = ?", (video_id,)).fetchone()
     if exists is None:
         return None
     wrappers = [_omni_result("video", 0, {"video_id": video_id}, matched_description=False)]
-    _hydrate_omni_videos(conn, wrappers, history_table=history_table)
+    _hydrate_omni_videos(conn, wrappers, history_table=history_table, watch_zone=ZoneInfo(display_timezone))
     _add_omni_video_links(conn, wrappers)
     video = wrappers[0]["item"]
     video["url"] = youtube_video_url(video_id)
@@ -2043,7 +2049,7 @@ def _watch_calendar_date(value: str | None, zone: ZoneInfo) -> str | None:
         return None
 
 
-def _search_watch_timeline_range(
+def _watch_timeline_range(
     conn: sqlite3.Connection, events: Sequence[Mapping[str, Any]], zone: ZoneInfo,
 ) -> dict[str, str] | None:
     first_day, first_exact = conn.execute("""
@@ -2056,6 +2062,14 @@ def _search_watch_timeline_range(
     first = min(filter(None, (first_day, _watch_calendar_date(first_exact, zone),
                               _watch_calendar_date(first_provider_exact, zone), first_provider_day)), default=None)
     return {"start": f"{first[:4]}-01-01", "end": today} if first and first <= today else None
+
+
+def _watch_dates_sql(conn: sqlite3.Connection, zone: ZoneInfo | None) -> str:
+    day = "substr(watched_at, 1, 10)"
+    if zone is not None:
+        conn.create_function("omni_watch_day", 1, lambda value: _watch_calendar_date(value, zone), deterministic=True)
+        day = "omni_watch_day(watched_at)"
+    return f"GROUP_CONCAT(COALESCE(NULLIF(watch_date, ''), {day}), '|')"
 
 
 def _hydrate_omni_videos(
@@ -2071,10 +2085,6 @@ def _hydrate_omni_videos(
     )
     if not video_ids:
         return
-    watch_day_sql = "substr(watched_at, 1, 10)"
-    if watch_zone is not None:
-        conn.create_function("omni_watch_day", 1, lambda value: _watch_calendar_date(value, watch_zone), deterministic=True)
-        watch_day_sql = "omni_watch_day(watched_at)"
     placeholders = ",".join("?" for _ in video_ids)
     rows = conn.execute(
         f"""
@@ -2094,7 +2104,7 @@ def _hydrate_omni_videos(
         history_stats AS (
           SELECT video_id,
                  {WATCH_SUMMARY_SQL},
-                 GROUP_CONCAT(COALESCE(NULLIF(watch_date, ''), {watch_day_sql}), '|') AS watch_dates,
+                 {_watch_dates_sql(conn, watch_zone)} AS watch_dates,
                  MAX(watch_resume_seconds) AS watch_resume_seconds
           FROM {history_table}
           WHERE video_id IN ({placeholders})
@@ -3788,13 +3798,15 @@ def _group_omni_page(
 
 def _hydrate_clips(
     conn: sqlite3.Connection, clips: list[dict[str, Any]], history_table: str,
+    *, watch_zone: ZoneInfo | None = None,
 ) -> None:
     source_ids = {clip["source_video_id"] for clip in clips if clip.get("source_video_id")}
     if source_ids:
+        dates = f", {_watch_dates_sql(conn, watch_zone)} AS source_watch_dates" if watch_zone else ""
         source_watches = {
             row["video_id"]: row for row in conn.execute(f"""
                 SELECT video_id, COUNT(*) AS source_watch_count,
-                       {LATEST_WATCH_SQL} AS source_last_watched_at
+                       {LATEST_WATCH_SQL} AS source_last_watched_at {dates}
                 FROM {history_table}
                 WHERE video_id IN (SELECT value FROM json_each(?))
                 GROUP BY video_id
@@ -3951,7 +3963,7 @@ def search_omni(
         "limit": request.page.limit,
         "offset": offset,
         "watchTimelineRange": (
-            None if scope.channel_id else _search_watch_timeline_range(conn, evidence.history or (), zone)
+            None if scope.channel_id else _watch_timeline_range(conn, evidence.history or (), zone)
         ),
         **({"sourceVideoTotal": counts["videos"]} if scope.channel_id else {}),
         "total": total,
@@ -3961,11 +3973,22 @@ def search_omni(
     }
 
 
-def clip_detail_data(conn: sqlite3.Connection, clip_id: str) -> dict[str, Any] | None:
+def clip_detail_data(
+    conn: sqlite3.Connection, clip_id: str, *, display_timezone: str = "UTC",
+    playback_for: Callable[[str], tuple[str, dict[str, Any]]] | None = None,
+) -> dict[str, Any] | None:
     item = next(_clip_items(conn, "c.clip_id = :clip_id", {"clip_id": clip_id}), None)
     if item is None:
         return None
-    _hydrate_clips(conn, [item], "main.history_events")
+    table = "main.history_events"
+    playback = {}
+    if item.get("source_video_id") and playback_for:
+        table, playback = playback_for(item["source_video_id"])
+    _hydrate_clips(conn, [item], table, watch_zone=ZoneInfo(display_timezone))
+    if dates := item.pop("source_watch_dates", None):
+        playback["watch_dates"] = dates.split("|")
+    if playback:
+        item["source_playback"] = playback
     attach_search_hits(conn, "clip", [item], clip_id, {"ids"})
     item["pluginFacets"] = {}
     return item

@@ -29,6 +29,7 @@ class AdminServerTests(unittest.TestCase):
     @staticmethod
     def handler() -> server.LibraryHandler:
         handler = object.__new__(server.LibraryHandler)
+        handler.config_data = {}
         handler.library_id = "test-library"
         handler.admin_version = server.AdminVersion()
         handler.dispatcher = workers.WorkerQueueDispatcher()
